@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">KF Mobile</string>
+    <style name="Theme.KF" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">@color/window</item>
+    </style>
+    <color name="window">#FFFAF9</color>
+</resources>

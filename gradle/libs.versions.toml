@@ -1,0 +1,39 @@
+[versions]
+agp = "9.5.3"
+kotlin = "2.5.0"
+compose = "1.13.0"
+ktor = "3.6.3"
+coil = "3.7.0"
+coroutines = "1.11.0"
+lifecycle = "2.11.0"
+compileSdk = "37"
+sdkMinor = "1"
+minSdk = "26"
+
+[plugins]
+androidApp = { id = "com.android.application", version.ref = "agp" }
+androidKmp = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
+kmp = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+compose = { id = "org.jetbrains.compose", version.ref = "compose" }
+composeCompiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+
+[libraries]
+compose-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "compose" }
+compose-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "compose" }
+compose-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "compose" }
+compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose" }
+lifecycle-compose = { module = "org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
+lifecycle-viewmodel = { module = "androidx.lifecycle:lifecycle-viewmodel-ktx", version.ref = "lifecycle" }
+activity-compose = { module = "androidx.activity:activity-compose", version = "1.13.0" }
+ktor-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
+ktor-okhttp = { module = "io.ktor:ktor-client-okhttp", version.ref = "ktor" }
+ktor-darwin = { module = "io.ktor:ktor-client-darwin", version.ref = "ktor" }
+ktor-mock = { module = "io.ktor:ktor-client-mock", version.ref = "ktor" }
+coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
+coil-network = { module = "io.coil-kt.coil3:coil-network-ktor3", version.ref = "coil" }
+ksoup = { module = "com.fleeksoft.ksoup:ksoup", version = "0.2.6" }
+sqlite = { module = "androidx.sqlite:sqlite-bundled", version = "2.7.1" }
+json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version = "1.13.0" }
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }

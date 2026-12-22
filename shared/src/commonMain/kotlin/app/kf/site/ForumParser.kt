@@ -1,0 +1,130 @@
+package app.kf.site
+
+import app.kf.domain.Board
+import app.kf.domain.ForumFailure
+import app.kf.domain.ForumPage
+import app.kf.domain.PageKey
+import app.kf.domain.Post
+import app.kf.domain.Problem
+import app.kf.domain.Topic
+import com.fleeksoft.ksoup.Ksoup
+import com.fleeksoft.ksoup.nodes.Document
+import com.fleeksoft.ksoup.nodes.Element
+import io.ktor.http.Parameters
+import io.ktor.http.Url
+
+internal object ForumParser {
+    private const val loginForm = "form[name=login]"
+
+    fun form(html: String, username: String, password: String): Parameters {
+        val doc = Ksoup.parse(html)
+        val form = doc.selectFirst(loginForm) ?: fail(doc, Problem.FormChanged)
+        if (!form.attr("method").equals("post", true) || form.attr("action").route("login.php") == null) fail(doc, Problem.FormChanged)
+        // Some responses wrap the form in table rows. HTML5 parsers can move the inputs out of it.
+        val fields = doc.select("input[name]")
+        if (!fields.any { it.attr("name") == "pwuser" } ||
+            !fields.any { it.attr("type") == "password" && it.attr("name") == "pwpwd" }) fail(doc, Problem.FormChanged)
+        if (fields.any { it.attr("type") in setOf("text", "password") && it.attr("name") !in setOf("pwuser", "pwpwd") }) {
+            throw ForumFailure(Problem.Verification)
+        }
+        return Parameters.build {
+            fields.filter { it.attr("type") in setOf("hidden", "submit") }.forEach {
+                if (it.attr("name") !in setOf("pwuser", "pwpwd")) append(it.attr("name"), it.attr("value"))
+            }
+            append("pwuser", username)
+            append("pwpwd", password)
+        }
+    }
+
+    fun requireLoginResult(html: String) {
+        val doc = Ksoup.parse(html)
+        if (doc.selectFirst(".indexlbtc") != null) return
+        if (doc.select("meta[http-equiv]").none { it.attr("http-equiv").equals("refresh", true) } ||
+            doc.select("a[href]").none { it.attr("href").route("index.php") != null }) fail(doc, Problem.Login)
+    }
+
+    fun parse(key: PageKey, html: String): ForumPage {
+        val doc = Ksoup.parse(html)
+        if (doc.selectFirst(loginForm) != null) fail(doc, Problem.Expired)
+        return when (key) {
+            PageKey.Home -> home(doc)
+            is PageKey.Listing -> listing(doc, key)
+            is PageKey.Read -> reading(doc, key)
+        }
+    }
+
+    private fun home(doc: Document): ForumPage.Home {
+        val boards = doc.select(".topmenuo2 a[href]").mapNotNull { link ->
+            val id = link.attr("href").route("thread.php")?.number("fid") ?: return@mapNotNull null
+            val name = link.text().nonEmpty() ?: return@mapNotNull null
+            val group = link.closest(".topmenuo3")?.label("a") ?: "其他"
+            Board(id, name, group)
+        }.distinctBy { it.id }
+        val feed = doc.select(".indexlbtc a[href]").mapNotNull { link ->
+            val title = link.attr("title").removeSurrounding("《", "》").nonEmpty()
+                ?: link.selectFirst(".indexlbtc_t")?.ownText()?.nonEmpty() ?: return@mapNotNull null
+            Topic(
+                link.ref() ?: return@mapNotNull null, title, link.label(".indexlbtc_l"),
+                link.attr("uname").nonEmpty(), link.label(".indexlbtc_s"),
+            )
+        }.distinctBy { it.ref.id }
+        fun side(label: String) = doc.select(".rightboxa").firstOrNull { it.label(".k_f18") == label }
+            ?.select("a[href]")?.mapNotNull { link ->
+                Topic(
+                    link.ref() ?: return@mapNotNull null, link.label(".righttita") ?: return@mapNotNull null,
+                    activity = link.label(".k_fr"),
+                )
+            }?.distinctBy { it.ref.id }.orEmpty()
+        if (boards.isEmpty() || feed.isEmpty()) fail(doc)
+        return ForumPage.Home(boards, feed, side("最新主题帖"), side("最新被推帖"))
+    }
+
+    private fun listing(doc: Document, key: PageKey.Listing): ForumPage.Threads {
+        val topics = doc.select(".k_thlist a.k_tt").mapNotNull { link ->
+            val row = link.closest("tr") ?: return@mapNotNull null
+            val cells = row.select("td")
+            val category = row.selectFirst(".k_tt_box a:not(.k_tt) font")?.text()?.nonEmpty()
+            Topic(
+                link.ref() ?: return@mapNotNull null, link.text().nonEmpty() ?: return@mapNotNull null,
+                category, row.label(".bl"), cells.getOrNull(3)?.text()?.nonEmpty(),
+                cells.getOrNull(1)?.label("li a")?.toIntOrNull(), row.select(".k_statusmark").any { "顶" in it.text() },
+            )
+        }.distinctBy { it.ref.id }
+        if (topics.isEmpty()) fail(doc)
+        val next = doc.next("thread.php", key.page).firstOrNull { it.number("fid") == key.boardId &&
+            it.parameters.names().all { name -> name == "page" || name == "fid" }
+        }?.let { key.copy(page = key.page + 1) }
+        return ForumPage.Threads(topics, next)
+    }
+
+    private fun reading(doc: Document, key: PageKey.Read): ForumPage.Reading {
+        val posts = doc.select(".k_flr").mapNotNull { floor ->
+            val body = floor.selectFirst(".k_flr_body") ?: return@mapNotNull null
+            val number = floor.selectFirst(".k_flr_no")?.attr("data-no")?.toIntOrNull()
+            Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body))
+        }
+        if (posts.isEmpty()) fail(doc)
+        val next = doc.next("read.php", key.page).firstNotNullOfOrNull { url ->
+            val ref = url.topicRef()?.takeIf { it.id == key.topic.id } ?: return@firstNotNullOfOrNull null
+            PageKey.Read(ref, key.page + 1, url.parameters["fpage"]?.toIntOrNull())
+        }
+        return ForumPage.Reading(doc.label("h1.k_head_title"), doc.label(".k_head_crumb"), posts, next)
+    }
+
+    private fun Document.next(path: String, page: Int): Sequence<Url> = select(".pages a[href]").asSequence()
+        .mapNotNull { it.attr("href").route(path) }.filter { it.parameters["page"]?.toIntOrNull() == page + 1 }
+
+    private fun Element.ref() = attr("href").route("read.php")?.topicRef()
+    private fun Element.label(selector: String) = selectFirst(selector)?.text()?.nonEmpty()
+    private fun String.nonEmpty() = trim().takeIf { it.isNotBlank() }
+
+    private fun fail(doc: Document, fallback: Problem = Problem.Changed): Nothing {
+        val text = doc.text()
+        throw ForumFailure(when {
+            "验证码" in text || "安全验证" in text -> Problem.Verification
+            "无权" in text || "权限不足" in text -> Problem.Denied
+            "过于频繁" in text -> Problem.Busy
+            else -> fallback
+        })
+    }
+}

@@ -1,0 +1,44 @@
+# KF-Mobile
+
+绯月论坛的非官方原生阅读客户端。使用 Kotlin Multiplatform、Compose Multiplatform 与 Material 3 Expressive，首个可安装目标为 Android 8.0 及以上。
+
+|版块|主题列表|阅读|深色模式|
+|---|---|---|---|
+|![版块](docs/screenshots/boards.png)|![列表](docs/screenshots/listing.png)|![阅读](docs/screenshots/reading.png)|![深色](docs/screenshots/dark.png)|
+
+截图来自 Android 模拟器，个人标识和部分社区内容已遮挡。
+
+## 使用
+
+使用已有论坛账号登录。首页可切换社区动态、新主题与被推帖。版块页支持名称筛选，版块内部支持折叠置顶和连续翻页。阅读页支持原生文本、引用、站内表情、按需加载图片、确认后打开 HTTPS 外链。点书签可收藏到本机。系统支持时可在右上角菜单切换动态色。
+
+没有发帖、购买、回复或站内收藏操作。账号有效时可离线查看已缓存内容，尚未缓存的页需要联网。退出及会话失效会清除本机收藏、会话和页面。请勿将其作为唯一的书签备份。
+
+## 从源码构建
+
+需要 JDK 21、Android SDK Platform 37.1、Build Tools 37.0.0 及 Platform Tools。将 `ANDROID_HOME` 指向 SDK 根目录。新版本 Android CLI 的安装命令为 `android sdk install platforms/android-37.1`。Windows 下使用 PowerShell 运行以下命令。
+
+```powershell
+.\gradlew.bat :shared:testAndroidHostTest :shared:compileCommonMainKotlinMetadata :androidApp:lintDebug
+.\gradlew.bat :shared:check :shared:compileKotlinIosArm64 :shared:compileKotlinIosSimulatorArm64 :androidApp:check
+.\gradlew.bat :androidApp:assembleDebug
+.\gradlew.bat :androidApp:installDebug
+```
+
+第一行运行 Android 主机测试、共享元数据编译及 Lint。第二行做包含 Apple 目标库的扩展检查。后两行分别构建和安装 Android 应用。
+
+macOS 或 Linux 可将 `.\gradlew.bat` 替换为 `sh gradlew`。生成的 APK 在 `androidApp/build/outputs/apk/debug/androidApp-debug.apk`。安装任务需要已连接的 Android 设备。首次构建需要下载依赖。Gradle Wrapper 已固定发行版校验和，依赖版本见 `gradle/libs.versions.toml`。
+
+构建、单元测试及应用运行均不读取 `.env`。无需提供开发者账号。测试固定使用已脱敏片段与内存 HTTP 引擎，禁止提交 Cookie、完整网页、用户信息或带参数的访问日志。
+
+## 维护入口
+
+- [实站调研](docs/SITE_RESEARCH.md) 记录页面证据与未确认行为。
+- [架构](docs/ARCHITECTURE.md) 说明站点边界、缓存和会话生命周期。
+- [产品设计](docs/PRODUCT_DESIGN.md) 说明信息架构和交互。
+- [验证记录](docs/VERIFICATION.md) 区分构建、离线测试、设备实测及已知限制。
+- [路线图](docs/ROADMAP.md) 列出后续优先级。
+
+`shared/src/commonMain/kotlin/app/kf/site` 集中适配页面。优先补充一条只包含必要标签的 `commonTest` 回归用例，使用替换文本、示例 ID 和虚构地址，再修正解析。iOS 目标预留给共享库，目前未提供 iOS 可运行宿主。
+
+项目原创代码采用 [MIT 许可](LICENSE)。第三方依赖、论坛名称、用户内容与截图中的第三方素材各自保留原有权利。本项目与论坛运营方没有官方关联。

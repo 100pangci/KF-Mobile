@@ -1,0 +1,75 @@
+package app.kf.ui
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.kf.presentation.AppState
+
+@Composable
+internal fun SignIn(state: AppState.SignIn, submit: (String, String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    val secret = remember { TextFieldState() }
+    val focus = LocalFocusManager.current
+    val enabled = name.isNotBlank() && secret.text.isNotEmpty() && !state.busy
+    fun login() {
+        if (!enabled) return
+        focus.clearFocus()
+        submit(name, secret.text.toString())
+        secret.clearText()
+    }
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(28.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 400.dp).fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Glyph(Symbol.Moon, size = 38, tint = colors.primary)
+                Text("KF Mobile", fontWeight = FontWeight.SemiBold, fontSize = 22.sp, color = colors.primary)
+            }
+            Spacer(Modifier.height(40.dp))
+            Text("登录绯月", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text("使用已有的论坛账号继续阅读", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(20.dp))
+            OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), enabled = !state.busy,
+                label = { Text("用户名") }, singleLine = true, shape = RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next))
+            Spacer(Modifier.height(12.dp))
+            OutlinedSecureTextField(secret, Modifier.fillMaxWidth(), enabled = !state.busy,
+                label = { Text("密码") }, shape = RoundedCornerShape(14.dp),
+                textObfuscationMode = TextObfuscationMode.Hidden,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                onKeyboardAction = { login() })
+            state.problem?.let {
+                Text(it.message, Modifier.padding(top = 12.dp), color = colors.error, style = MaterialTheme.typography.bodyMedium)
+            }
+            Spacer(Modifier.height(24.dp))
+            Button(::login, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = enabled) {
+                if (state.busy) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(if (state.busy) "正在登录" else "登录", fontSize = 16.sp)
+            }
+            Text("非官方客户端 · 仅在本机保存加密会话，不保存密码", Modifier.padding(top = 16.dp),
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Spacer(Modifier.height(48.dp))
+        }
+    }
+}
