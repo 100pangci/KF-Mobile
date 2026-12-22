@@ -41,4 +41,10 @@ macOS 或 Linux 可将 `.\gradlew.bat` 替换为 `sh gradlew`。生成的 APK �
 
 `shared/src/commonMain/kotlin/app/kf/site` 集中适配页面。优先补充一条只包含必要标签的 `commonTest` 回归用例，使用替换文本、示例 ID 和虚构地址，再修正解析。iOS 目标预留给共享库，目前未提供 iOS 可运行宿主。
 
-项目原创代码采用 [MIT 许可](LICENSE)。第三方依赖、论坛名称、用户内容与截图中的第三方素材各自保留原有权利。本项目与论坛运营方没有官方关联。
+## 许可证
+
+Copyright (c) 2026 KF-Mobile contributors
+
+项目原创代码采用 [Mozilla Public License 2.0（MPL-2.0）](LICENSE)。第三方依赖、论坛名称、用户内容与截图中的第三方素材各自保留原有权利。本项目与论坛运营方没有官方关联。
+
+分发 APK 时，请按 MPL 2.0 第 3.2 条向接收者提供相应的 MPL 授权源码，并说明获取方式。
