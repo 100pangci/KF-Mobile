@@ -9,8 +9,12 @@ import kotlin.test.*
 class ForumRepositoryTest {
     private class Disk : PageStore {
         val rows = mutableMapOf<String, Snapshot>()
+        var writable = true
         override suspend fun get(key: String) = rows[key]
-        override suspend fun put(key: String, value: Snapshot) { rows[key] = value }
+        override suspend fun put(key: String, value: Snapshot) {
+            if (!writable) throw ForumFailure(Problem.Storage)
+            rows[key] = value
+        }
     }
     private val key = PageKey.Listing(1)
     private val first = ForumPage.Threads(emptyList(), PageKey.Listing(1, 2))
@@ -65,5 +69,32 @@ class ForumRepositoryTest {
         assertFailsWith<ForumFailure> { repo.pages(key, true).toList(events) }
         assertEquals(listOf<ForumPage>(first), events)
         assertEquals(first, repo.pages(key).single())
+    }
+
+    @Test fun rejectedWriteDoesNotPublishNewPageOrDiscardThePreviousSnapshot() = runTest {
+        val disk = Disk()
+        val repo = ForumRepository(backgroundScope, disk, { second })
+        repo.store(key, first)
+        disk.writable = false
+        val events = mutableListOf<ForumPage>()
+        val error = assertFailsWith<ForumFailure> { repo.pages(key, force = true).toList(events) }
+        assertEquals(Problem.Storage, error.problem)
+        assertEquals(listOf<ForumPage>(first), events)
+        assertEquals(first, disk.get(key.cacheKey)?.page)
+        assertEquals(first, repo.pages(key).single())
+        disk.writable = true
+        assertEquals(second, repo.pages(key, force = true, includeCached = false).single())
+    }
+
+    @Test fun memoryRetainsTheLast24WritesEvenWhenOlderPagesAreReadAgain() = runTest {
+        val disk = Disk()
+        val repo = ForumRepository(backgroundScope, disk, { second })
+        fun listing(page: Int) = PageKey.Listing(1, page)
+        for (page in 1..24) repo.store(listing(page), first)
+        assertEquals(first, repo.pages(listing(1)).single())
+        repo.store(listing(25), first)
+        disk.rows.clear()
+        for (page in 2..25) assertEquals(first, repo.pages(listing(page)).single())
+        assertEquals(second, repo.pages(listing(1)).single())
     }
 }

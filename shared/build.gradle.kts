@@ -15,7 +15,11 @@ kotlin {
             }
         }
         minSdk = libs.versions.minSdk.get().toInt()
+        androidResources.enable = true
         withHostTestBuilder {}.configure {}
+        withDeviceTestBuilder { sourceSetTreeName = "test" }.configure {
+            instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        }
     }
     iosArm64()
     iosSimulatorArm64()
@@ -35,6 +39,11 @@ kotlin {
             implementation(libs.coil.network)
         }
         androidMain.dependencies { implementation(libs.ktor.okhttp) }
+        getByName("androidDeviceTest").dependencies {
+            implementation(libs.android.test.runner)
+            implementation(libs.android.compose.test)
+            implementation(libs.android.compose.manifest)
+        }
         iosMain.dependencies { implementation(libs.ktor.darwin) }
         commonTest.dependencies {
             implementation(kotlin("test"))

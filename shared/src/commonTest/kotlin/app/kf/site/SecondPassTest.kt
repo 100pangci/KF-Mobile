@@ -1,0 +1,111 @@
+package app.kf.site
+
+import app.kf.domain.*
+import com.fleeksoft.ksoup.Ksoup
+import kotlin.test.*
+
+/** Reduced structures from the second observation. Text, targets and identifiers are synthetic. */
+class SecondPassTest {
+    private val read = PageKey.Read(TopicRef(2, "abc"))
+    private val menu = """
+        <div class=topmenuo>
+          <div><a href="#">示例账号</a></div>
+          <div><ul><li><a href="profile.php?action=show&amp;uid=71">我的资料</a></li>
+            <li><a href="message.php">消息</a></li></ul></div>
+        </div>
+    """
+    private val reply = """
+        <div class="readtext k_flr" id="pid123">
+          <div class=k_flr_rail><div class=k_flr_no data-no="30"></div>
+            <a class=k_flr_name href="profile.php?action=show&amp;uid=82&amp;sf=xyz">示例作者</a>
+          </div>
+          <div class=k_flr_main>
+            <div class=k_flr_head><span class=k_flr_time>昨天</span></div>
+            <div class=k_floormenu>楼层操作</div>
+            <fieldset class="read_fds k_selftip">提示区域</fieldset>
+            <div class=k_flr_body><fieldset><legend>Quote:</legend>示例引用<br>第二行</fieldset>示例正文</div>
+            <div class=k_flr_foot>示例签名</div>
+          </div>
+        </div>
+    """
+
+    @Test fun profileInTheTopMenuIsDistinctFromThePostAuthor() {
+        // Probe the observed selector only. This is not an authentication decision.
+        val doc = Ksoup.parse(menu + reply)
+        val links = doc.select(".topmenuo a[href]").mapNotNull { it.attr("href").route("profile.php") }
+        assertEquals("show", links.single().parameters["action"])
+        assertEquals(71L, links.single().number("uid"))
+        val author = doc.select(".k_flr_name").single().attr("href").route("profile.php")
+        assertEquals(82L, author?.number("uid"))
+        assertNull("profile.php?action=show&uid=0".route("profile.php")?.number("uid"))
+        assertNull("https://example.org/profile.php?action=show&uid=71".route("profile.php"))
+        val page = ForumParser.parse(read, menu + reply) as ForumPage.Reading
+        assertEquals("示例作者", page.posts.single().author)
+    }
+
+    @Test fun duplicatePaginationBarsExcludePreviousAndCurrentlyDropBlankToread() {
+        val bar = """<ul class=pages>
+            <li><a href="read.php?tid=2&amp;sf=abc&amp;fpage=1&amp;toread=&amp;page=1">上一页</a></li>
+            <li><a href="read.php?tid=2&amp;sf=abc&amp;fpage=1&amp;toread=&amp;page=4">末页</a></li>
+            <li><a href="read.php?tid=2&amp;sf=abc&amp;fpage=1&amp;toread=&amp;page=3">下一页</a></li>
+        </ul>"""
+        val page = ForumParser.parse(read.copy(page = 2), bar + reply + bar) as ForumPage.Reading
+        assertEquals(30, page.posts.single().number)
+        assertEquals(read.copy(page = 3, origin = 1), page.next)
+        assertFalse("toread" in assertNotNull(page.next).address())
+    }
+
+    @Test fun menuSearchAndFiltersCannotBecomeTopicsOrTheNextUnfilteredPage() {
+        val extra = """
+            <form action="search.php" method="post"><input name="keyword"><input name="pwuser"></form>
+            <a href="thread.php?fid=1&amp;type=2">分类</a>
+            <a href="thread.php?fid=1&amp;orderway=example">排序</a>
+        """
+        val base = ForumParser.parse(PageKey.Listing(1), Samples.Listing)
+        assertEquals(base, ForumParser.parse(PageKey.Listing(1), menu + extra + Samples.Listing))
+        // Mutation: a filtered page must not be mistaken for the next page of the default listing.
+        val filtered = Samples.Listing.replace("page=2", "page=2&amp;type=2")
+        assertNull((ForumParser.parse(PageKey.Listing(1), filtered) as ForumPage.Threads).next)
+    }
+
+    @Test fun onlyBodySurvivesAndMissingFloorNumbersAreNotInvented() {
+        val noNumber = reply.replace("data-no=\"30\"", "").replace("pid123", "pid456")
+        for (tip in listOf("k_selftip", "k_remindip")) {
+            val result = ForumParser.parse(read, (reply + noNumber).replace("k_selftip", tip)) as ForumPage.Reading
+            assertEquals(listOf(30, null), result.posts.map { it.number })
+            for (post in result.posts) {
+                assertEquals(listOf<Block>(Block.Quote("示例引用 第二行"), Block.Text("示例正文")), post.content)
+            }
+        }
+    }
+
+    @Test fun nonQuoteFieldsetCurrentlyKeepsTextButLosesTheDestination() {
+        val html = reply.replace("Quote:", "普通说明").replace("示例引用<br>第二行", "<a href='https://example.org/'>链接</a>")
+        val content = (ForumParser.parse(read, html) as ForumPage.Reading).posts.single().content
+        assertTrue("链接" in assertIs<Block.Text>(content.first()).value)
+        assertTrue(content.none { it is Block.Link })
+    }
+
+    @Test fun nestedQuoteAndInlineMediaCurrentlyFlattenToOneTextBlock() {
+        // Mutation, not an observed nested quote. The adapter loses hierarchy and inline images here.
+        val nested = "<blockquote>内层<img src='000/post/example.gif'></blockquote>"
+        val html = reply.replace("示例引用", "外层$nested")
+        val content = (ForumParser.parse(read, html) as ForumPage.Reading).posts.single().content
+        val quote = assertIs<Block.Quote>(content.first())
+        assertTrue("外层" in quote.value && "内层" in quote.value)
+        assertEquals(Block.Text("示例正文"), content.last())
+        assertEquals(2, content.size)
+    }
+
+    @Test fun missingSchemaAndRateLimitAreNotExpiredSessions() {
+        for ((html, issue) in listOf(
+            reply.replace("k_flr_body", "changed_body") to Problem.Changed,
+            "<p>访问过于频繁</p>" to Problem.Busy,
+            "<p>无权访问</p>" to Problem.Denied,
+            "<p>安全验证</p>" to Problem.Verification,
+            Samples.Login to Problem.Expired,
+        )) {
+            assertEquals(issue, assertFailsWith<ForumFailure> { ForumParser.parse(read, html) }.problem)
+        }
+    }
+}

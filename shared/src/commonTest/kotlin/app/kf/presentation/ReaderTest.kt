@@ -5,9 +5,12 @@ import app.kf.data.ForumRepository
 import app.kf.data.PageStore
 import app.kf.data.Snapshot
 import app.kf.domain.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -28,6 +31,99 @@ class ReaderTest {
     private val other = Topic(TopicRef(3, "def"), "主题二")
     private val first = ForumPage.Threads(listOf(topic), PageKey.Listing(1, 2))
     private val home = ForumPage.Home(listOf(board), listOf(topic), emptyList(), emptyList())
+
+    private fun page(vararg numbers: Int?, next: Int? = null, title: String = topic.title) = ForumPage.Reading(
+        title, board.title, numbers.map { Post(it, null, null, emptyList()) }, next?.let { PageKey.Read(topic.ref, it) },
+    )
+
+    // v0.1 baseline. Change the success expectation when refresh starts replacing individual pages.
+    @Test fun refreshingThreePagesCurrentlyDropsTheReadingPositionOnSuccess() = runTest {
+        val store = Memory()
+        val requests = mutableListOf<Int>()
+        var offline = false
+        val reader = Reader(backgroundScope, ForumRepository(backgroundScope, store, { key ->
+            if (key !is PageKey.Read) return@ForumRepository home
+            requests += key.page
+            if (offline) throw ForumFailure(Problem.Offline)
+            when (key.page) {
+                1 -> page(0, 1, next = 2, title = if (requests.size == 1) "旧标题" else "新标题")
+                2 -> page(1, 2, null, next = 3)
+                3 -> page(2, null, 4, 5)
+                else -> fail("Unexpected page")
+            }
+        }), store) { fail("Unexpected logout") }
+
+        reader.open(topic)
+        runCurrent()
+        repeat(2) { reader.morePosts(); runCurrent() }
+        val state = reader.reading.state
+        val merged = assertNotNull(state.value.value)
+        assertEquals(listOf(0, 1, 2, null, null, 4, 5), merged.posts.map { it.number })
+        assertEquals(listOf(1, 2, 3), requests)
+
+        offline = true
+        reader.reading.refresh()
+        runCurrent()
+        assertEquals(Problem.Offline, state.value.problem)
+        assertEquals(merged, state.value.value)
+        offline = false
+        reader.reading.refresh()
+        runCurrent()
+        assertNull(state.value.problem)
+        assertEquals(page(0, 1, next = 2, title = "新标题"), state.value.value)
+        assertEquals(listOf(1, 2, 3, 1, 1), requests)
+        assertTrue((1..3).all { PageKey.Read(topic.ref, it).cacheKey in store.pages })
+    }
+
+    @Test fun readingCurrentlyRetainsAll100PagesUntilBack() = runTest {
+        val store = Memory()
+        val reader = Reader(backgroundScope, ForumRepository(backgroundScope, store, { key ->
+            if (key !is PageKey.Read) return@ForumRepository home
+            val posts = List(10) { index -> Post((key.page - 1) * 10 + index, null, null, emptyList()) }
+            val next = if (key.page < 100) key.copy(page = key.page + 1) else null
+            ForumPage.Reading(topic.title, null, posts, next)
+        }), store) { fail("Unexpected logout") }
+        reader.open(topic)
+        runCurrent()
+        repeat(99) {
+            reader.morePosts()
+            runCurrent()
+        }
+        val merged = assertNotNull(reader.reading.state.value.value)
+        assertEquals((0..999).toList(), merged.posts.map { it.number })
+        assertNull(merged.next)
+        reader.back()
+        assertNull(reader.reading.state.value.value)
+    }
+
+    @Test fun latePageAfterBackCannotReplaceTheNextTopic() = runTest {
+        val store = Memory()
+        val finish = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val reader = Reader(backgroundScope, ForumRepository(backgroundScope, store, { key ->
+            when (key) {
+                PageKey.Home -> home
+                PageKey.Read(topic.ref) -> {
+                    started.complete(Unit)
+                    withContext(NonCancellable) { finish.await() }
+                    page(0)
+                }
+                PageKey.Read(other.ref) -> page(0, 1, title = other.title)
+                else -> fail("Unexpected request")
+            }
+        }), store) { fail("Unexpected logout") }
+        reader.open(topic)
+        started.await()
+        reader.back()
+        reader.open(other)
+        runCurrent()
+        val current = reader.reading.state.value
+        assertEquals(other.title, current.value?.title)
+        finish.complete(Unit)
+        runCurrent()
+        assertEquals(current, reader.reading.state.value)
+        assertEquals(other, reader.navigation.value.topic)
+    }
 
     @Test fun failedRefreshPreservesMergedPagesAndCanRecover() = runTest {
         val store = Memory()

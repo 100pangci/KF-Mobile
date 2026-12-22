@@ -37,7 +37,8 @@ macOS 或 Linux 可将 `.\gradlew.bat` 替换为 `sh gradlew`。生成的 APK �
 - [架构](docs/ARCHITECTURE.md) 说明站点边界、缓存和会话生命周期。
 - [产品设计](docs/PRODUCT_DESIGN.md) 说明信息架构和交互。
 - [验证记录](docs/VERIFICATION.md) 区分构建、离线测试、设备实测及已知限制。
-- [路线图](docs/ROADMAP.md) 列出后续优先级。
+- [v0.2 A 阶段审查](docs/PHASE_2A.md) 记录问题复现、模拟器读数和测试命令。连接 Android 测试设备后可运行 `.\gradlew.bat :shared:connectedAndroidDeviceTest`。
+- [路线图](docs/ROADMAP.md) 列出阶段进度、实施顺序与验收标准。
 
 `shared/src/commonMain/kotlin/app/kf/site` 集中适配页面。优先补充一条只包含必要标签的 `commonTest` 回归用例，使用替换文本、示例 ID 和虚构地址，再修正解析。iOS 目标预留给共享库，目前未提供 iOS 可运行宿主。
 

@@ -32,7 +32,15 @@ internal sealed interface AppState {
 @Serializable
 private class Ticket(val namespace: String, val session: ByteArray)
 
-class ForumModel(private val scope: CoroutineScope, private val files: SecureFiles) {
+class ForumModel internal constructor(
+    private val scope: CoroutineScope,
+    private val files: SecureFiles,
+    private val createClient: (Session, suspend (ByteArray) -> Unit) -> ForumClient,
+) {
+    constructor(scope: CoroutineScope, files: SecureFiles) : this(scope, files, { session, persist ->
+        ForumClient(session, persist)
+    })
+
     private val current = MutableStateFlow<AppState>(AppState.Starting)
     internal val state = current.asStateFlow()
     private var account: Account? = null
@@ -110,7 +118,7 @@ class ForumModel(private val scope: CoroutineScope, private val files: SecureFil
         val job = SupervisorJob(scope.coroutineContext[Job])
         val active = CoroutineScope(scope.coroutineContext + job)
         val db = ForumDatabase(files, namespace)
-        val client = ForumClient(session, ::persist)
+        val client = createClient(session, ::persist)
         val repository = ForumRepository(active, db, client::fetch)
 
         suspend fun persist(bytes: ByteArray) = storage {
