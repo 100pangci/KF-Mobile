@@ -125,7 +125,7 @@ internal object CommunityPages {
         }
     }
 
-    private fun member(doc: Document, ref: MemberRef): CommunityPage {
+    internal fun member(doc: Document, ref: MemberRef): CommunityPage {
         val card = doc.select(".k_prf").singleOrNull() ?: ForumParser.fail(doc)
         val name = card.selectFirst(".k_prf_name")?.ownText()?.trim()?.takeIf { it.isNotEmpty() } ?: ForumParser.fail(doc)
         val actions = card.select(".k_prf_ops a[href]")
@@ -141,13 +141,14 @@ internal object CommunityPages {
         }
         val detail = listOfNotNull(card.selectFirst(".k_prf_badge")?.text(), card.selectFirst(".k_prf_sign")?.text())
             .filter { it.isNotBlank() }.joinToString("\n")
-        return CommunityPage(name, detail, stats, recipient = ref.takeIf { recipients.isNotEmpty() })
+        return CommunityPage(name, detail, stats, recipient = ref.takeIf { recipients.isNotEmpty() },
+            searchableMember = ref.takeIf { authors.size == 1 })
     }
 
     private fun messages(doc: Document, route: CommunityRoute): CommunityPage {
         val box = mailboxes.getValue(route.section)
-        val table = doc.selectFirst(".k_msg_tbl") ?: ForumParser.fail(doc)
-        if (doc.selectFirst(".k_msg_tab_on")?.attr("href")?.route("message.php")?.parameters?.get("action") != box) ForumParser.fail(doc)
+        val table = doc.select(".k_msg_tbl").singleOrNull() ?: ForumParser.fail(doc)
+        if (doc.select(".k_msg_tab_on").singleOrNull()?.attr("href")?.route("message.php")?.parameters?.get("action") != box) ForumParser.fail(doc)
         val rows = table.select("tr").mapNotNull { row ->
             val title = row.selectFirst("td.tl a[href]") ?: return@mapNotNull null
             val link = title.attr("href").route("message.php") ?: ForumParser.fail(doc)
@@ -160,6 +161,7 @@ internal object CommunityPages {
             val label = listOfNotNull(correspondent?.text(), cells.getOrNull(4)?.text(),
                 status?.let { if (it == "是") "已读" else if (it == "否") "未读" else it }).joinToString(" · ")
             Entry(title.text().ifBlank { "无标题" }, label, target = target,
+                correspondent = correspondent?.text(),
                 member = correspondent?.selectFirst("a[href]")?.attr("href")?.memberRef(),
                 confirmRead = route.section == Inbox && status != "是" && status != "已读")
         }
@@ -171,6 +173,9 @@ internal object CommunityPages {
         }
         fun neighbor(n: Int) = route.copy(page = n).takeIf { n in pages }
         val complete = route.page == 1 && doc.selectFirst(".k_msg_pages a[href],.pages a[href]") == null &&
+            doc.select("a[href]").none { it.attr("href").route("message.php")?.let { u ->
+                u.parameters["action"] == box && "page" in u.parameters
+            } == true } &&
             rows.distinctBy { it.target?.id }.size == rows.size &&
             table.select("tr").filter { it.selectFirst("td") != null }.let { data ->
                 data.size == rows.size && data.isNotEmpty() || data.size == 1 && data.single().selectFirst("td[colspan]")?.text() in setOf("暂无消息", "暂无短消息")
@@ -268,10 +273,12 @@ internal object CommunityPages {
         val rows = root.select("tr").mapNotNull { tr ->
             val cells = tr.select("td").map { it.text() }
             if (cells.isEmpty() || cells.first() == "名次") return@mapNotNull null
+            val member = tr.select("td").getOrNull(1)?.select("a[href]")?.mapNotNull { it.attr("href").memberRef() }?.distinct()?.singleOrNull()
+            val target = member?.let { CommunityRoute(Member, it) }
             if (cells.size == 7) Entry("${cells[0]}   ${cells[1]}",
                 listOf("神秘系数", "贡献属性", "KFB", "本月发帖", "综合等级").zip(cells.drop(2))
-                    .joinToString(" · ") { "${it.first} ${it.second}" })
-            else Entry(cells.joinToString(" · "))
+                    .joinToString(" · ") { "${it.first} ${it.second}" }, target = target)
+            else Entry(cells.joinToString(" · "), target = target)
         }
         return CommunityPage(rows = rows, tabs = tabs)
     }

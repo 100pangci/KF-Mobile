@@ -166,8 +166,8 @@ private fun CacheControls(model: ForumModel, reader: Reader) {
     target?.let { choice ->
         val pages = choice == CacheTarget.Pages
         AlertDialog(onDismissRequest = { target = null }, title = { Text(if (pages) "清理页面缓存？" else "清理图片缓存？") },
-            text = { Text(if (pages) "将删除离线页面并返回首页重新加载。保留图片缓存、登录、收藏、历史、进度、版块和设置。"
-                else "将删除内存和磁盘中的图片缓存。表情可能需要重新下载。保留离线页面、登录、收藏、历史、进度、版块和设置。") },
+            text = { Text(if (pages) "将删除离线页面并返回首页重新加载。保留图片缓存、登录、收藏、历史、进度、草稿、待核对操作、版块和设置。"
+                else "将删除内存和磁盘中的图片缓存。表情可能需要重新下载。保留离线页面、登录、收藏、历史、进度、草稿、待核对操作、版块和设置。") },
             dismissButton = { TextButton({ target = null }) { Text("取消") } },
             confirmButton = { TextButton({
                 target = null

@@ -9,12 +9,35 @@ internal const val profileCard = """<div class=k_prf><div class=k_prf_name>小�
     <div class=k_prf_item><span>发帖数量</span><b>12</b></div><div class=k_prf_sign>等一场流星雨</div></div>"""
 
 class CommunityTest {
+    @Test fun memberLinksInPostsAndRankingsOnlyAllowAnUnambiguousPublicProfile() {
+        val path = "profile.php?action=show&uid=82"
+        val expected = MemberRef(82)
+        assertEquals(BodyLink.Member(expected), path.bodyLink())
+        val html = viewerMenu + "<table class=kf_no11><tr><td>1</td><td><a href='$path'>小川</a></td></tr></table>"
+        fun destination(page: String) = CommunityPages.parse(CommunityRoute(Section.Rank), page, 71).rows.single().target
+        assertEquals(CommunityRoute(Section.Member, expected), destination(html))
+        for (url in listOf("$path&uid=3", "$path&job=other", path.replace("show", "modify"))) {
+            assertNull(url.bodyLink())
+            assertNull(destination(html.replace(path, url)))
+        }
+    }
+
     @Test fun profileChecksBothTheViewerAndTheSubjectAndIgnoresGlobalTopics() {
         val target = CommunityRoute(Section.Member, MemberRef(82, "sample"))
         val page = CommunityPages.parse(target, viewerMenu + profileCard + Samples.Home, 71)
         assertEquals("小川", page.title)
         assertEquals("12", page.rows.single().subtitle)
         assertEquals(82L, page.recipient?.uid)
+        assertEquals(target.member, page.searchableMember)
+        val noMail = viewerMenu + profileCard.replace("message.php", "missing.php")
+        val searchOnly = CommunityPages.parse(target, noMail, 71)
+        assertNull(searchOnly.recipient)
+        assertEquals(target.member, searchOnly.searchableMember)
+        val search = app.kf.domain.Target(Operation.ByMember, member = target.member)
+        assertEquals("查询用户 · 小川", WriteForms.prepare(search, noMail, 71).defaults.notice)
+        val noSearch = viewerMenu + profileCard.replace("search.php", "missing.php")
+        assertNull(CommunityPages.parse(target, noSearch, 71).searchableMember)
+        assertFailsWith<ForumFailure> { WriteForms.prepare(search, noSearch, 71) }
         assertEquals(Problem.Expired, assertFailsWith<ForumFailure> { CommunityPages.parse(target, viewerMenu + profileCard, 82) }.problem)
         for (html in listOf(profileCard.replace("82", "81"), profileCard.replace("touid=82", "touid=81"), Samples.Home)) {
             assertFailsWith<ForumFailure> { CommunityPages.parse(target, viewerMenu + html, 71) }

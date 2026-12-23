@@ -137,10 +137,10 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                     }
                 }
             }
-            if (page.recipient != null) item {
+            if (page.recipient != null || page.searchableMember != null) item {
                 FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton({ reader.composer.open(Target(Operation.Mail, member = page.recipient)) }) { Text("写私信") }
-                    if (route.section == Section.Member) TextButton({ reader.composer.open(Target(Operation.ByMember, member = route.member)) }) {
+                    if (page.recipient != null) FilledTonalButton({ reader.composer.open(Target(Operation.Mail, member = page.recipient)) }) { Text("写私信") }
+                    if (page.searchableMember != null) TextButton({ reader.composer.open(Target(Operation.ByMember, member = page.searchableMember)) }) {
                         Text("站内主题 · 搜索")
                     }
                 }
@@ -213,7 +213,7 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                                 if (entry.confirmRead) confirm = entry.target else reader.show(entry.target)
                             }
                         }
-                        if (route.section != Section.Tracking) ItemActions("消息操作", listOfNotNull(
+                        if (route.section in setOf(Section.Inbox, Section.Outbox)) ItemActions("消息操作", listOfNotNull(
                             Operation.Mail.takeIf { entry.member != null }, Operation.DeleteMail)) { op ->
                             reader.composer.open(if (op == Operation.Mail) Target(op, member = entry.member)
                                 else Target(op, message = entry.target.id, box = route.section, page = route.page))

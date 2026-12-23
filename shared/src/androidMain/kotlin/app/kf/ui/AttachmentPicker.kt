@@ -28,8 +28,11 @@ internal fun WithAttachmentPicker(content: @Composable () -> Unit) {
     }
     val picker: (Boolean, (Upload?) -> Unit) -> Unit = remember(launcher) {
         { avatar, receive ->
-            pending = avatar to receive
-            launcher.launch(if (avatar) arrayOf("image/*") else arrayOf("image/*", "application/x-bittorrent", "application/octet-stream"))
+            if (pending == null) {
+                pending = avatar to receive
+                try { launcher.launch(if (avatar) arrayOf("image/*") else arrayOf("image/*", "application/x-bittorrent", "application/octet-stream")) }
+                catch (_: Exception) { pending = null; receive(null) }
+            }
         }
     }
     var save by remember { mutableStateOf<Pair<ByteArray, (Boolean?) -> Unit>?>(null) }

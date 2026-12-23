@@ -160,7 +160,8 @@ class WritingTest {
         assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Mail, "消息发送成功", 71))
         assertEquals(Problem.Busy, assertIs<Receipt.Rejected>(WriteForms.receipt(Operation.Mail, "操作频繁", 71)).problem)
         val engine = MockEngine { request ->
-            if (request.method == HttpMethod.Get) respond(mailExample) else respond("", HttpStatusCode.ServiceUnavailable,
+            if (request.url.parameters["action"] == "sendbox") respond(emptySentBox)
+            else if (request.method == HttpMethod.Get) respond(mailExample) else respond("", HttpStatusCode.ServiceUnavailable,
                 headersOf(HttpHeaders.RetryAfter, "0"))
         }
         val target = Target(Operation.Mail)
@@ -169,7 +170,8 @@ class WritingTest {
             val draft = form.defaults.draft.copy(title = "示例", body = "测试", saveCopy = true)
             assertEquals(Receipt.Unknown, api.submit(form, draft, Extras()))
             assertFailsWith<ForumFailure> { api.submit(form, draft, Extras()) }
-            assertEquals(2, engine.requestHistory.size)
+            assertEquals(listOf("write", "sendbox", null), engine.requestHistory.map { it.url.parameters["action"] })
+            assertEquals(2, engine.requestHistory.count { it.url.parameters["action"] != "sendbox" })
             val sent = engine.requestHistory.single { it.method == HttpMethod.Post }
             assertEquals("1", parseQueryString((sent.body as FormDataContent).bytes().decodeToString())["ifsave"])
         }

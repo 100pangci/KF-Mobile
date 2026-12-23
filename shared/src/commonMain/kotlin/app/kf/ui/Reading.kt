@@ -108,6 +108,8 @@ private class PostActions(
     fun follow(link: BodyLink, label: String) {
         when (link) {
             is BodyLink.Forum -> reader.followBoard(link.target, label)
+            is BodyLink.Member -> if (reader.viewer != null) reader.show(CommunityRoute(Section.Member, link.target))
+                else reader.warn(Problem.UnknownOwner)
             is BodyLink.Discussion -> if (canOpen(link.target)) reader.journey.follow(link.target, label)
             is BodyLink.External -> if (link.address.bodyLink() == link) confirm(link)
             is BodyLink.File -> if (link.address.bodyLink() == link) confirm(link)
@@ -138,7 +140,7 @@ private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, by
                 }
                 post.time?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
             }
-            if (body.reader.viewer != null && post.controls.let { it.author || it.quote || it.edit || it.recommend }) {
+            if (body.reader.viewer != null && post.controls.let { it.author || it.quote || it.edit && post.authorId == body.reader.viewer || it.recommend }) {
                 FloorMenu(body.reader, post, topic, page, board)
             }
             if (post.content.isNotEmpty()) IconButton({

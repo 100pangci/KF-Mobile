@@ -337,10 +337,13 @@ internal object WriteForms {
             return Prepared(EditorDefaults(blank), source, ROOT + "search.php", fields)
         }
         if (op == ByMember) {
+            val member = target.member ?: changed()
+            val profile = CommunityPages.member(doc, member)
+            checkForm(profile.searchableMember == member)
             val url = doc.select(".k_prf_ops a[href]").mapNotNull { it.attr("href").route("search.php") }.singleOrNull {
-                it.only("authorid") && it.number("authorid") == target.member?.uid
+                it.only("authorid") && it.number("authorid") == member.uid
             } ?: changed()
-            return Prepared(EditorDefaults(blank), source, url.toString(), emptyMap(), getAction = true)
+            return Prepared(EditorDefaults(blank, notice = "查询用户 · ${profile.title}"), source, url.toString(), emptyMap(), getAction = true)
         }
         val topic = target.topic ?: changed()
         val title = doc.selectFirst("h1.k_head_title")?.text().orEmpty()
@@ -389,7 +392,7 @@ internal object WriteForms {
         if (op.search && ForumParser.owner(doc) == uid) searchResults(doc, page, previous, issue)?.let { return it }
         val box = doc.select(".k_msgbox .k_msgbox_txt").singleOrNull()
         val text = (box?.text() ?: doc.text()).trim()
-        if (text.length > 400) return Receipt.Unknown
+        if (text.length > 400 || (box == null && doc.body().children().isNotEmpty())) return Receipt.Unknown
         if (op.post && box != null && ForumParser.owner(doc) == uid &&
             text in setOf("发帖成功", "回复成功", "编辑成功", "发表成功", "修改成功")) {
             doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
@@ -403,7 +406,7 @@ internal object WriteForms {
             "余额不足" in text || "KFB不足" in text -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
             "标题不能为空" in text || "内容过短" in text || "没有选择主题分类" in text -> Receipt.Rejected(Problem.FormChanged, "站点拒绝了标题、分类或正文，请核对表单。")
             "用户不存在" in text || "收件人不存在" in text -> Receipt.Rejected(Problem.Denied, "站点未找到目标用户。")
-            op.search && text in setOf("没有符合条件的主题", "未找到相关主题") -> Receipt.Results(CommunityPage())
+            op.search && ForumParser.owner(doc) == uid && text in setOf("没有符合条件的主题", "未找到相关主题") -> Receipt.Results(CommunityPage())
             else -> Receipt.Unknown
         }
     }

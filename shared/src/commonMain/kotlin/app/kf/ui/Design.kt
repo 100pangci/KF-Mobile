@@ -145,14 +145,14 @@ internal fun Glyph(
 internal val Problem.message get() = when (this) {
     Problem.Offline -> "暂时连不上论坛，请检查网络"
     Problem.Busy -> "论坛繁忙，请稍后重试"
-    Problem.Denied -> "当前账号没有查看权限"
+    Problem.Denied -> "当前账号无权访问或操作此内容"
     Problem.Verification -> "网站需要人工验证，请先在浏览器中完成"
     Problem.Login -> "登录未成功，请检查账号或网站提示"
-    Problem.FormChanged -> "无法识别登录表单，未提交密码"
+    Problem.FormChanged -> "表单或操作条件已变化，请重新读取并核对"
     Problem.Expired -> "登录已过期，请重新登录"
     Problem.Changed -> "页面格式有变化，暂时无法读取"
     Problem.Storage -> "无法读写本机数据，请检查存储空间"
     Problem.UserData -> "本机记录无法读取，原件已保留。请重试或更新应用。若加密密钥已丢失，记录无法恢复。"
-    Problem.UnknownOwner -> "无法确认旧会话所属账号，收藏尚未迁移"
+    Problem.UnknownOwner -> "无法确认会话所属账号，请重新登录以使用账号功能"
     Problem.Unexpected -> "读取失败，请重试"
 }

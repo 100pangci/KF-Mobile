@@ -24,6 +24,7 @@ internal class Entry(
     val title: String, val subtitle: String = "", val topic: Topic? = null, val target: CommunityRoute? = null,
     val member: MemberRef? = null, val confirmRead: Boolean = false, val post: Post? = null, val reply: PostId.Reply? = null,
     val actions: List<Target> = emptyList(), val color: Int? = null,
+    val correspondent: String? = null,
 )
 
 internal class CommunityPage(
@@ -31,6 +32,7 @@ internal class CommunityPage(
     val tabs: List<Pair<String, CommunityRoute>> = emptyList(),
     val next: CommunityRoute? = null, val previous: CommunityRoute? = null,
     val recipient: MemberRef? = null,
+    val searchableMember: MemberRef? = null,
     val complete: Boolean = false, val activeCategory: Long? = null,
     val searchNext: SearchCursor? = null,
 )

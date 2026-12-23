@@ -137,6 +137,7 @@ internal fun String.bodyLink(): BodyLink? {
     postLink()?.let { return BodyLink.Discussion(it) }
     val url = https(this) ?: return null
     if (!url.local()) return BodyLink.External(url.toString())
+    if (url.encodedPath == "/profile.php") return memberRef()?.let { BodyLink.Member(it) }
     DirectFile.from(url.toString())?.let { return BodyLink.File(it.address) }
     if (url.encodedPath != "/thread.php" || url.fragment.isNotEmpty()) return null
     val fields = url.parameters.names()

@@ -218,6 +218,10 @@ internal class Reader(
                 val origin = frame.origin
                 route.value = origin.copy(topic = null)
                 if (origin.topic != null) journey.back(fromBoard = true)
+                else if (frame.route.section == Section.Message && frame.state.value.page != null &&
+                    origin.panel?.route?.section == Section.Inbox && origin.panel.state.value.page?.rows?.any {
+                        it.target == frame.route && it.confirmRead
+                    } == true) origin.panel.load()
                 else if (origin.panel == null) resumeParent(origin)
             }
             current.board != null -> {

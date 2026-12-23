@@ -1,0 +1,152 @@
+package app.kf.site
+
+import app.kf.domain.*
+import app.kf.domain.Target
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.*
+import io.ktor.client.request.forms.FormDataContent
+import io.ktor.http.*
+import kotlinx.coroutines.test.runTest
+import kotlin.test.*
+
+internal const val emptySentBox = viewerMenu + """<a class=k_msg_tab_on href='message.php?action=sendbox'>发件箱</a>
+    <table class=k_msg_tbl><tr><td colspan=6>暂无消息</td></tr></table>"""
+private const val sentBox = viewerMenu + """<a class=k_msg_tab_on href='message.php?action=sendbox'>发件箱</a>
+    <form method=post action=message.php><input name=action value=del><input name=towhere value=sendbox>
+    <table class=k_msg_tbl><tr><td><input name='delid[]' value=14></td><td class=tl><a href='message.php?action=readsnd&mid=14'>星空</a></td>
+    <td>远山</td><td><a href='profile.php?action=show&uid=82'>小川</a></td><td>周六</td><td>否</td></tr></table></form>"""
+
+class AccountActionsTest {
+    private fun api(engine: MockEngine) = ForumClient(Session(), {}, HttpClient(engine) { followRedirects = false }).apply { bindOwner(71) }
+
+    @Test fun favoritesNeedTheIntendedTopicAndCategoryOrAnEntireListForRemoval() = runTest {
+        val topic = TopicRef(2, "abc")
+        val source = viewerMenu + """<h1 class=k_head_title>星空</h1><div class=k_head_acts>
+            <a href='kf_tidfavor.php?action=favor&tid=2&sf=abc'>收藏</a></div>"""
+        val row = """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=2&sf=abc'>星空</a></td>
+            <td><input type=checkbox name='delid[]' value=2></td></tr>"""
+        val favorites = viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 1 篇</div>
+            <div class=k_fav_cate><a href='profile.php?action=favor&type=5'>摄影</a></div>
+            <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>$row</table>
+            <input type=radio name=job value=change><input type=radio name=job value=clear>
+            <select name=type><option value=5>摄影</option></select></form>
+            <form method=post action='profile.php?action=favor'><input name=job value=addtype><input name=type></form></div>"""
+        val empty = favorites.replace(row, "").replace("1 篇", "0 篇")
+        for (op in listOf(Operation.Favorite, Operation.Move, Operation.Unfavorite, Operation.Folder)) {
+            val target = Target(op, topic = topic.takeUnless { op == Operation.Folder })
+            val draft = Draft(target, title = "长曝光", category = "5")
+            for (verified in listOf(true, false)) {
+                var sent = false
+                val engine = MockEngine { request ->
+                    val url = request.url
+                    when {
+                        url.encodedPath == "/read.php" -> respond(source)
+                        url.encodedPath == "/kf_tidfavor.php" || request.method == HttpMethod.Post -> {
+                            assertFalse(sent); sent = true
+                            if (op == Operation.Favorite) assertEquals("2", url.parameters["tid"]) else {
+                                val args = parseQueryString((request.body as FormDataContent).bytes().decodeToString())
+                                if (op != Operation.Folder) assertEquals(listOf("2"), args.getAll("delid[]"))
+                                if (op == Operation.Move) assertEquals("5", args["type"])
+                                if (op == Operation.Folder) assertEquals("长曝光", args["type"])
+                            }
+                            respond("操作成功")
+                        }
+                        !sent -> respond(favorites)
+                        op == Operation.Move -> {
+                            assertEquals("5", url.parameters["type"])
+                            respond(if (verified) favorites.replace("<a href='profile", "<a aria-current=page href='profile") else favorites)
+                        }
+                        op == Operation.Unfavorite -> respond(if (verified) empty else empty.replace("0 篇", "1 篇"))
+                        op == Operation.Folder -> respond(if (verified) favorites.replace("摄影</a>", "长曝光</a>") else favorites)
+                        else -> respond(if (verified) favorites else empty)
+                    }
+                }
+                api(engine).use { client ->
+                    assertEquals(if (verified) Receipt.Confirmed else Receipt.Unknown, client.submit(client.prepare(target), draft, Extras()))
+                    assertTrue(sent)
+                }
+            }
+        }
+    }
+
+    @Test fun aSentCopyNeedsANewIdAndMatchingRecipientSubjectAndContent() = runTest {
+        for (case in listOf("new", "old", "recipient", "content", "incomplete")) {
+            var posted = false
+            val engine = MockEngine { request ->
+                when (request.url.parameters["action"]) {
+                    "write" -> respond(mailExample)
+                    "sendbox" -> respond(when {
+                        case == "old" -> sentBox
+                        !posted && case == "incomplete" -> emptySentBox + "<div class=k_msg_pages><a href='message.php?action=sendbox&page=2'>下页</a></div>"
+                        !posted -> emptySentBox
+                        case == "recipient" -> sentBox.replace("小川", "其他人")
+                        else -> sentBox
+                    })
+                    "readsnd" -> {
+                        assertEquals("14", request.url.parameters["mid"])
+                        respond(viewerMenu + """<div class=k_msg_read><div class=k_msg_read_tit>星空</div>
+                            <div class=k_msg_read_body>${if (case == "content") "其他内容" else "周末一起出发"}</div></div>""")
+                    }
+                    null -> { assertEquals(HttpMethod.Post, request.method); assertFalse(posted); posted = true; respond("已发送") }
+                    else -> fail("Unexpected mailbox action")
+                }
+            }
+            api(engine).use { client ->
+                val target = Target(Operation.Mail, member = MemberRef(82))
+                val form = client.prepare(target)
+                val draft = Draft(target, "星空", "周末一起出发", recipient = "小川", saveCopy = true)
+                assertEquals(if (case == "new") Receipt.Confirmed else Receipt.Unknown, client.submit(form, draft, Extras()))
+                assertTrue(posted)
+                assertEquals(if (case in setOf("new", "content")) 1 else 0,
+                    engine.requestHistory.count { it.url.parameters["action"] == "readsnd" })
+            }
+        }
+    }
+
+    @Test fun deletionRequiresTheSameMailboxAndCompleteInventoryOnReadback() = runTest {
+        val target = Target(Operation.DeleteMail, message = 14, box = Section.Outbox)
+        for (bad in listOf(sentBox.replace("value=14", "value=12"), sentBox.replace("readsnd", "read"),
+            sentBox.replace("name=towhere value=sendbox", "name=towhere value=receivebox"))) {
+            assertFailsWith<ForumFailure> { WriteForms.prepare(target, bad, 71) }
+        }
+        for (case in listOf("complete", "partial", "old")) {
+            var posted = false
+            val engine = MockEngine { request ->
+                if (request.method == HttpMethod.Get) {
+                    assertEquals("sendbox", request.url.parameters["action"])
+                    respond(when {
+                        !posted || case == "old" -> sentBox
+                        case == "partial" -> emptySentBox + "<a href='message.php?action=sendbox&page=2'>下一页</a>"
+                        else -> emptySentBox
+                    })
+                } else {
+                    assertFalse(posted); posted = true
+                    val form = parseQueryString((request.body as FormDataContent).bytes().decodeToString())
+                    assertEquals(listOf("14"), form.getAll("delid[]"))
+                    assertEquals("sendbox", form["towhere"])
+                    respond("已处理")
+                }
+            }
+            api(engine).use { client ->
+                assertEquals(if (case == "complete") Receipt.Confirmed else Receipt.Unknown,
+                    client.submit(client.prepare(target), Draft(target), Extras()))
+                assertEquals(4, engine.requestHistory.size)
+            }
+        }
+    }
+
+    @Test fun authorPagesKeepTheirVerifiedTopicAndAuthorAndNeverBorrowAnOrdinaryNextLink() {
+        val route = CommunityRoute(Section.Author, MemberRef(82), Topic(TopicRef(4, "abc"), "星空"), page = 2)
+        val html = viewerMenu + """<div class=k_flr id=pid6><a class=k_flr_name href='profile.php?action=show&uid=82'>小川</a>
+            <div class=k_flr_body>山间的星星</div></div><div class=pages>
+            <a href='read.php?tid=4&sf=abc&uid=82&page=1'>上一页</a><a href='read.php?tid=4&sf=abc&uid=82&page=3'>下一页</a>
+            <a href='read.php?tid=4&sf=abc&page=3'>原帖</a></div>"""
+        val page = CommunityPages.parse(route, html, 71)
+        assertEquals(1, page.previous?.page)
+        assertEquals("${ROOT}read.php?tid=4&sf=abc&uid=82&page=3", page.next?.address())
+        for (bad in listOf("uid=3", "uid=82&unrelated=1", "uid=82&uid=82")) {
+            assertNull(CommunityPages.parse(route, html.replace("uid=82&page=3", "$bad&page=3"), 71).next)
+        }
+        assertFailsWith<ForumFailure> { CommunityPages.parse(route, html.replace("show&uid=82", "show&uid=83"), 71) }
+    }
+}

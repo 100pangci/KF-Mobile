@@ -168,6 +168,7 @@ internal class ForumClient(
             prepared.checkIssuer(this@ForumClient)
             if (draft.target != prepared.defaults.draft.target || draft.pending) throw ForumFailure(Problem.FormChanged)
             val op = draft.target.operation
+            if ((op.needsConsent || extras.packet.isNotBlank()) && !extras.accepted) throw ForumFailure(Problem.FormChanged)
             if (op == Operation.MoreSearch && prepared.refreshNeeded()) return@withLock Receipt.Rejected(Problem.FormChanged)
             val form = if (prepared.refreshNeeded() || op.needsConsent && !op.search || op in setOf(Operation.Profile, Operation.Edit,
                     Operation.DeleteMail, Operation.Folder, Operation.Move, Operation.Unfavorite, Operation.Block) ||
@@ -190,6 +191,14 @@ internal class ForumClient(
                     return@withLock Receipt.Rejected(e.problem, "提交前复核失败，未发出操作。请重新读取表单。")
                 }
             } else prepared
+            // Only a saved sent copy can be independently verified. Never open received messages here.
+            val sentBefore = if (op == Operation.Mail && draft.saveCopy) {
+                try { sentCopies(uid).takeIf { it.complete }?.rows?.mapNotNull { it.target?.id }?.toSet() }
+                catch (e: ForumFailure) {
+                    if (e.problem == Problem.Expired) throw e
+                    return@withLock Receipt.Rejected(e.problem, "无法核实发件箱，尚未发送。请检查站点状态。")
+                }
+            } else null
             val send = form.consume(draft, extras)
             if (op == Operation.MoreSearch) {
                 val key = searches.keys.firstOrNull { it.page == draft.target.page && searches[it] == send.address }
@@ -218,7 +227,7 @@ internal class ForumClient(
             if (result != Receipt.Unknown) return@withLock result
             // After crossing the network boundary even a malformed verification page means unknown.
             try {
-                val verified = confirmState(draft, extras, uid, returned)
+                val verified = confirmState(draft, extras, uid, returned, sentBefore)
                 persist(session.encode())
                 if (verified) Receipt.Confirmed else Receipt.Unknown
             } catch (e: ForumFailure) {
@@ -228,7 +237,12 @@ internal class ForumClient(
         }
     }
 
-    private suspend fun confirmState(draft: Draft, extras: Extras, uid: Long, returned: PostLink?): Boolean {
+    private suspend fun sentCopies(uid: Long): CommunityPage {
+        val route = CommunityRoute(Section.Outbox)
+        return request(route.address()) { CommunityPages.parse(route, it, uid) }
+    }
+
+    private suspend fun confirmState(draft: Draft, extras: Extras, uid: Long, returned: PostLink?, sentBefore: Set<Long>?): Boolean {
         val target = draft.target
         val op = target.operation
         suspend fun communityPage(route: CommunityRoute) = request(route.address()) { CommunityPages.parse(route, it, uid) }
@@ -258,6 +272,16 @@ internal class ForumClient(
                     Operation.Folder -> favorites.tabs.any { it.first == draft.title.trim() && (it.second.id ?: 0) > 0 }
                     else -> favorites.complete && !present
                 }
+            }
+            Operation.Mail -> {
+                if (sentBefore == null || draft.recipient.isBlank() || draft.body.isBlank()) return false
+                val newCopy = sentCopies(uid).rows.singleOrNull { entry ->
+                    entry.target?.id != null && entry.target.id !in sentBefore && entry.title == draft.title &&
+                        entry.correspondent == draft.recipient && (target.member == null || target.member.uid == entry.member?.uid)
+                }?.target ?: return false
+                if (newCopy.section != Section.Message || newCopy.selector != "readsnd") return false
+                val copy = communityPage(newCopy)
+                copy.title == draft.title && copy.rows.singleOrNull()?.title?.trim() == draft.body.trim()
             }
             Operation.DeleteMail -> {
                 val box = communityPage(CommunityRoute(target.box ?: return false))

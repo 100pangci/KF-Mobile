@@ -83,6 +83,8 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         Receipt.Unknown -> {
                             Text("结果尚未确认", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium)
                             Text("请求可能已送达。请先核对站内记录，避免重复发送或扣费。此操作已锁定，可在草稿箱找回。")
+                            if (op.search) Text("可先查看余额变化。本站未提供已核实的查询历史入口，不能据此判断查询是否完成。")
+                            if (op == Mail && !draft.saveCopy) Text("发送时没有选择保存副本，发件箱中可能没有对应记录。")
                             Button({ reader.review(draft) }) { Text("去核对结果") }
                             OutlinedButton({ confirm = true }) { Text(action) }
                         }
@@ -96,7 +98,8 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     }
                     if (op.writing && edit.saved) Text("已保存到当前账号的本机草稿箱", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary)
-                    if (!form?.notice.isNullOrBlank()) Text(form.notice, style = MaterialTheme.typography.bodySmall)
+                    if (!locked && !form?.notice.isNullOrBlank()) Text(form.notice, style = MaterialTheme.typography.bodySmall)
+                    if (draft.pending && !op.writing) return@Column
                     form?.price?.let { price ->
                         Text("本次支付 $price KFB", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.error)
                         Text("确认后将核实余额和最新售价，价格变动会取消提交。购买名单可能公开，付款后可能无法退款。")
@@ -148,6 +151,8 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     if (op == Mail) CheckRow("保存到站内发件箱", draft.saveCopy, !locked) {
                         composer.edit(draft.copy(saveCopy = it))
                     }
+                    if (op == Mail && !locked) Text(if (draft.saveCopy) "发送前后会读取发件箱，并核对新增的已发送副本。" else
+                        "不保留副本时，发送后需要自行核对结果。", style = MaterialTheme.typography.bodySmall)
                     if (op.post) {
                         Field("关键词或 @ 用户", draft.keywords, !locked) { composer.edit(draft.copy(keywords = it)) }
                         Text("英文逗号分隔，最多 5 个，每个 16 字节。填写用户名可能通知对方。", style = MaterialTheme.typography.bodySmall)
@@ -167,7 +172,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         }
                     }
                     if (op == Profile || op == Block) Text("此处修改论坛账号设置。离开后不会保存密码或所选文件。")
-                    if (!op.writing && !op.search && op != Profile && op != Block) Text("此操作将更改站内记录，请核对目标后再提交。")
+                    if (!locked && !op.writing && !op.search && op != Profile && op != Block) Text("此操作将更改站内记录，请核对目标后再提交。")
                     if (!locked && issue != null) Text(issue, color = if (draft == form?.draft && extras == form.extras)
                         MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -205,8 +210,12 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     if (extras.points[id] != form.extras.points[id]) Text("$label   ${form.extras.points[id]} → ${extras.points[id]}")
                 }
                 if (!draft.pending && op == Transfer && draft.body.isNotEmpty()) Text("附言 · ${draft.body}")
-                if (extras.packet.isNotBlank()) Text("一次扣除 ${extras.packet} 贡献，共 ${extras.count} 个红包，未领不退。", color = MaterialTheme.colorScheme.error)
-                if (draft.files > 0) Text("将上传 ${draft.files} 个文件，可能包含位置等元数据。")
+                if (!draft.pending && op == Search) {
+                    Text(draft.target.board?.let { "版块 $it" } ?: "全站搜索")
+                    if (draft.recipient.isNotBlank()) Text("用户名 · ${draft.recipient}")
+                }
+                if (!draft.pending && extras.packet.isNotBlank()) Text("一次扣除 ${extras.packet} 贡献，共 ${extras.count} 个红包，未领不退。", color = MaterialTheme.colorScheme.error)
+                if (!draft.pending && draft.files > 0) Text("将上传 ${draft.files} 个文件，可能包含位置等元数据。")
                 if (risky) CheckRow("已核对目标并接受本次操作的费用和影响", accepted) { accepted = it }
             } },
             confirmButton = { Button({ confirm = false; if (draft.pending) composer.reviewed() else composer.send(accepted) }, enabled = !risky || accepted) { Text(action) } },
@@ -220,7 +229,8 @@ private fun Editing.validation(): String? {
         defaults == null -> null
         op.money -> defaults.moneyError(draft, extras)
         op == Allocate -> defaults.pointsError(extras.points)
-        op == Mail && draft.recipient.isBlank() -> "请填写收件人"
+        op == Mail && (draft.recipient.isBlank() || draft.recipient.length > 100) -> "请填写收件人，最多 100 个字符"
+        op == Mail && draft.title.length > 75 -> "私信标题最多 75 个字符"
         op in setOf(Mail, New, Folder) && draft.title.isBlank() -> "请填写标题或分类名"
         op.writing && draft.body.isBlank() -> "请填写内容"
         op.post && (draft.keywords.length > 75 || draft.keywords.split(',').filter(String::isNotBlank).let { words ->
@@ -229,10 +239,15 @@ private fun Editing.validation(): String? {
         defaults.categories.isNotEmpty() && draft.category !in defaults.categories -> "请选择分类"
         draft.files != extras.uploads.size -> "请重新选择草稿中的附件或移除附件记录"
         op == Search && draft.title.isBlank() && draft.recipient.isBlank() -> "请填写关键词或用户名"
+        op == Profile && (extras.email.isBlank() || extras.email.length > 75) -> "请检查邮箱，最多 75 个字符"
+        op == Profile && ((extras.width.isNotEmpty() && extras.width.toIntOrNull() !in 1..140) ||
+            (extras.height.isNotEmpty() && extras.height.toIntOrNull() !in 1..200)) -> "头像宽度需在 1 至 140，高度需在 1 至 200 之间"
+        op in setOf(Profile, Block, Edit) && draft == defaults.draft && extras == defaults.extras -> "内容尚未修改"
         extras.newPassword != extras.confirmPassword -> "两次密码不一致"
         extras.newPassword.isNotBlank() && (extras.oldPassword.isBlank() || extras.newPassword.encodeToByteArray().size > 16) -> "请填写原密码，新密码不超过 16 字节"
         (extras.packetEnabled || extras.packet.isNotBlank() || extras.count.isNotBlank()) &&
-            (extras.packet.toDoubleOrNull()?.let { it.isFinite() && it > 0 } != true || extras.count.toIntOrNull() !in 1..500) -> "请核对贡献总额和个数"
+            (!extras.packet.matches(Regex("[0-9]+(?:\\.[0-9]+)?")) || extras.packet.toDoubleOrNull()?.let { it.isFinite() && it > 0 } != true ||
+                extras.count.toIntOrNull() !in 1..500) -> "请核对贡献总额和个数"
         op.post -> draft.postError(defaults)
         else -> null
     }
@@ -335,8 +350,8 @@ private fun Attachments(reader: Reader, edit: Editing) {
     val avatar = edit.draft.target.operation == Profile
     val files = edit.extras.uploads
     var invalid by remember { mutableStateOf(false) }
-    fun update(current: Editing, selected: List<Upload>) {
-        reader.composer.edit(current.draft.copy(files = selected.size), current.extras.copy(uploads = selected))
+    fun update(current: Editing, selected: List<Upload>, expected: Int = selected.size) {
+        reader.composer.edit(current.draft.copy(files = expected), current.extras.copy(uploads = selected))
     }
     Text(if (avatar) "头像 · GIF、JPG、PNG，最多 256 KB" else "附件 · GIF、JPG、PNG、torrent，最多 5 个，每个 1024 KB。文件不存入草稿。",
         style = MaterialTheme.typography.bodySmall)
@@ -345,14 +360,18 @@ private fun Attachments(reader: Reader, edit: Editing) {
         if (files.size < (if (avatar) 1 else 5)) OutlinedButton({
             pick(avatar) { upload ->
                 val latest = reader.composer.state.value
-                if (latest != null && latest.draft.target == edit.draft.target) {
+                if (latest != null && latest.defaults === edit.defaults && latest.draft.target == edit.draft.target) {
                     invalid = upload == null
-                    if (upload != null) update(latest, latest.extras.uploads + upload)
+                    if (upload != null && latest.extras.uploads.size < (if (avatar) 1 else 5)) {
+                        val selected = latest.extras.uploads + upload
+                        update(latest, selected, maxOf(latest.draft.files, selected.size))
+                    }
                 }
             }
         }) { Text(if (avatar) "选择头像" else "添加附件") }
-        if (edit.draft.files > files.size) TextButton({ update(edit, files) }) { Text("移除附件记录") }
-        for ((index, file) in files.withIndex()) InputChip(selected = false, onClick = { update(edit, files - file) },
+        val missing = edit.draft.files - files.size
+        if (missing > 0) TextButton({ update(edit, files) }) { Text("移除附件记录（还差 $missing 个）") }
+        for ((index, file) in files.withIndex()) InputChip(selected = false, onClick = { update(edit, files - file, edit.draft.files - 1) },
             label = { Text("${index + 1} · ${file.extension} ${file.bytes.size / 1024} KB") }, trailingIcon = { Glyph(Symbol.Close, "移除", 16) })
     }
 }

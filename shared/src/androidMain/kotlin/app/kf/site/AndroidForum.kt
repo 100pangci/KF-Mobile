@@ -18,7 +18,7 @@ fun androidForum(scope: CoroutineScope, files: SecureFiles) = ForumModel(scope, 
                 followSslRedirects(false)
                 addNetworkInterceptor { chain ->
                     val response = chain.proceed(chain.request())
-                    if (response.code == 503 && response.header("Retry-After") == "0") {
+                    if (response.code == 503 && response.header("Retry-After")?.toLongOrNull() == 0L) {
                         response.newBuilder().removeHeader("Retry-After").build()
                     } else response
                 }
