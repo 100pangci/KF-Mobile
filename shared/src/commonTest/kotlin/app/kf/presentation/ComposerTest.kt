@@ -40,6 +40,43 @@ class ComposerTest {
     }
     private suspend fun Composer.ready() = state.first { it != null && !it.loading && !it.sending && it.restored }!!
 
+    @Test fun aRestoredEditAndAChangedServerVersionEachRequireTheirOwnComparison() = runTest {
+        val edit = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
+        val draft = Draft(edit, body = "手机上改过的文字", category = "2")
+        val store = Store().apply { records = AccountData(1, drafts = listOf(draft)) }
+        var page = editExample
+        var submissions = 0
+        val engine = MockEngine { request ->
+            if (request.method == HttpMethod.Post) { submissions++; respond("已接收") } else respond(page)
+        }
+        api(engine).use { client ->
+            val editor = backgroundScope.editor(store, client)
+            editor.open(edit)
+            val first = editor.ready()
+            assertTrue(first.checkCurrent)
+            assertEquals(draft, first.draft)
+            editor.send(); assertEquals(1, engine.requestHistory.size)
+            val before = assertNotNull(first.defaults)
+            editor.compared(before)
+            page = editExample.replace("山顶原来的文字", "另一台设备修改的版本")
+            editor.send()
+            assertIs<Receipt.Rejected>(editor.ready().receipt)
+            assertEquals(0, submissions)
+            editor.prepare()
+            val after = editor.ready()
+            assertEquals(draft, after.draft)
+            val latest = assertNotNull(after.defaults)
+            assertEquals("另一台设备修改的版本", latest.draft.body)
+            editor.compared(before); editor.send()
+            assertTrue(editor.ready().checkCurrent)
+            assertEquals(0, submissions)
+            assertEquals(listOf(draft), store.records.drafts)
+            editor.compared(latest); editor.send()
+            assertEquals(Receipt.Unknown, editor.ready().receipt)
+            assertEquals(1, submissions)
+        }
+    }
+
     @Test fun stoppingASearchKeepsTheLockWithoutPersistingKeywordsOrReplaying() = runTest {
         val store = Store()
         val gate = CompletableDeferred<Unit>()

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -57,7 +58,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     Text(if (preview) "本机预览" else op.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     if (op.post) TextButton({ preview = !preview }) { Text(if (preview) "继续编辑" else "预览") }
                     if (!locked && edit.receipt !is Receipt.Results && edit.receipt !is Receipt.Rejected) {
-                        Button({ preview = false; confirm = true }, enabled = !edit.loading && form != null && issue == null && edit.issue == null) {
+                        Button({ preview = false; confirm = true }, enabled = !edit.loading && !edit.checkCurrent && form != null && issue == null && edit.issue == null) {
                             Text(if (op.search) "查询" else "提交")
                         }
                     }
@@ -66,7 +67,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                 val failure = edit.issue
                 if (failure != null) Failure(failure, composer::prepare)
                 if (edit.saveIssue) Text("草稿保存失败，内容仍在编辑器中。请检查本机空间后重试。", Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
-                val scroll = key(preview, edit.receipt) { rememberScrollState() }
+                val scroll = key(preview, edit.receipt, edit.checkCurrent) { rememberScrollState() }
                 Column(Modifier.weight(1f).verticalScroll(scroll).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (preview) {
                         Text(previewTitle, style = MaterialTheme.typography.titleLarge)
@@ -99,6 +100,9 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     if (op.writing && edit.saved) Text("已保存到当前账号的本机草稿箱", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary)
                     if (!locked && !form?.notice.isNullOrBlank()) Text(form.notice, style = MaterialTheme.typography.bodySmall)
+                    if (edit.checkCurrent && form != null && !locked && edit.issue == null) {
+                        CurrentVersion(form) { composer.compared(form) }
+                    }
                     if (draft.pending && !op.writing) return@Column
                     form?.price?.let { price ->
                         Text("本次支付 $price KFB", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.error)
@@ -220,6 +224,30 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
             } },
             confirmButton = { Button({ confirm = false; if (draft.pending) composer.reviewed() else composer.send(accepted) }, enabled = !risky || accepted) { Text(action) } },
             dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+    }
+}
+
+@Composable
+private fun CurrentVersion(form: EditorDefaults, compared: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.large) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("核对当前站内版本", style = MaterialTheme.typography.titleMedium)
+            Text("站内内容可能已被修改。请与下方输入对照，提交会覆盖站内版本。", color = MaterialTheme.colorScheme.error)
+            SelectionContainer { Text(buildString {
+                val draft = form.draft
+                if (draft.title.isNotEmpty()) appendLine(draft.title)
+                form.categories[draft.category]?.let { appendLine("分类 · $it") }
+                if (draft.keywords.isNotEmpty()) appendLine("关键词 · ${draft.keywords}")
+                if (draft.target.operation == Profile) {
+                    val info = form.extras
+                    appendLine("邮箱 · ${info.email}")
+                    appendLine("每页主题 ${info.topics} · 每页楼层 ${info.posts}")
+                    appendLine("头像尺寸 ${info.width} × ${info.height}")
+                }
+                append(draft.body.ifBlank { "（空）" })
+            }) }
+            OutlinedButton(compared) { Text("已对照，继续编辑") }
+        }
     }
 }
 

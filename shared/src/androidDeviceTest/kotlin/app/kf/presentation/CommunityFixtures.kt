@@ -31,7 +31,7 @@ internal fun fixtureResults(page: Int) = buildString {
 }
 
 internal fun communityFixture(url: Url): String = when (url.encodedPath) {
-    "/post.php" -> newExample.replace("fid value=1", "fid value=${url.parameters["fid"]}")
+    "/post.php" -> if (url.parameters["action"] == "modify") editExample else newExample.replace("fid value=1", "fid value=${url.parameters["fid"]}")
         .replace("</form>", "<div class=ped_facebox><div id=smiliebox></div></div></form>") +
         "<script src='data/bbscache/face.js'></script><script>var imgpath = '0000000000';</script>"
     "/data/bbscache/face.js" -> (1..12).joinToString("\n") { "face[${it + 9}]=['em/em${it.toString().padStart(2, '0')}.gif',''];" }

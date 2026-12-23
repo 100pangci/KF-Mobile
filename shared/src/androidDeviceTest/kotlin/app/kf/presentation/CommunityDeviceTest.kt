@@ -128,6 +128,20 @@ class CommunityDeviceTest {
         assertEquals(0, forum.submissions.get())
     }
 
+    @Test fun editingARestoredPostShowsBothVersionsBeforeEnablingSubmission() {
+        val reader = open()
+        val target = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
+        val draft = Draft(target, body = "手机上改过的文字", category = "2")
+        runBlocking { reader.library.saveDraft(draft) }
+        ui.runOnIdle { reader.composer.open(target) }; editor(reader)
+        ui.onNodeWithText("提交").assertIsNotEnabled()
+        ui.onNodeWithText("山顶原来的文字", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("已对照，继续编辑").performScrollTo().performClick()
+        ui.onNodeWithText(draft.body).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("提交").assertIsEnabled()
+        assertEquals(0, forum.submissions.get())
+    }
+
     @Test fun inventoryShowsOneBoxAndRequiresConsentEvenForASingleAction() {
         val reader = open()
         ui.runOnIdle { reader.show(Section.Game) }; panel(reader, Section.Game)

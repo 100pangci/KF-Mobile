@@ -35,6 +35,10 @@ internal val newExample = viewerMenu + """<form action=post.php name=FORM method
     <textarea name=atc_content></textarea><input name=diy_guanjianci><input type=checkbox name=packet_on value=1>
     <div class=katt_box></div></form><div class=katt_row><input name=attachment_ type=file></div>"""
 
+internal val editExample = newExample.replace("value=new", "value=modify").replace("name=tid value=0", "name=tid value=2")
+    .replace("</textarea>", "山顶原来的文字</textarea>").replace("value=2>摄影", "selected value=2>摄影")
+    .replace("</form>", "<input type=hidden name=pid value=33><input type=hidden name=article value=2></form>")
+
 internal val buyExample = viewerMenu + """<h1 class=k_head_title>示例游记</h1><div class=k_flr id=pidtpc>
     <div class=k_flr_no data-no=0></div><div class=k_flr_body>可读段落<fieldset><legend>此帖售价 10 KFB
     <select><option>不显示购买名单</option></select><input type=button value='愿意购买,支付KFB'

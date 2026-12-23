@@ -14,7 +14,7 @@ internal data class Editing(
     val loading: Boolean = false, val sending: Boolean = false, val issue: Problem? = null,
     val receipt: Receipt? = null, val saved: Boolean = false,
     val restored: Boolean = false, val closing: Boolean = false, val saveIssue: Boolean = false,
-    val waitingForSearch: Boolean = false,
+    val waitingForSearch: Boolean = false, val checkCurrent: Boolean = false,
 )
 
 /** One editor per account. No callback from network recovery enters this controller. */
@@ -89,8 +89,14 @@ internal class Composer(
                 }
                 prepared = form
                 val merged = changed && draft != now.draft
+                // No second copy of a private page in the draft store. After restoration we
+                // cannot know whether another client has edited it, so show the current version.
+                val checkCurrent = changed && target.operation in setOf(Operation.Edit, Operation.Profile, Operation.Block) &&
+                    (now.checkCurrent || now.defaults == null || now.defaults.draft != form.defaults.draft ||
+                        now.defaults.extras != form.defaults.extras)
                 current.value = now.copy(draft = draft, defaults = form.defaults, loading = false, saved = now.saved && !merged,
-                    extras = if (now.defaults == null && target.operation in listOf(Operation.Profile, Operation.Allocate)) form.defaults.extras else now.extras)
+                    checkCurrent = checkCurrent,
+                    extras = if (now.defaults == null && now.extras == Extras() && target.operation in listOf(Operation.Profile, Operation.Allocate)) form.defaults.extras else now.extras)
                 if (merged && target.operation.writing) flush()
             } catch (e: Exception) {
                 val issue = e.problem()
@@ -155,6 +161,13 @@ internal class Composer(
         scope.launch(start = CoroutineStart.UNDISPATCHED) { save(draft, remove = true) }
     }
 
+    fun compared(defaults: EditorDefaults) {
+        val active = current.value ?: return
+        if (active.defaults === defaults && !active.loading && active.issue == null && active.checkCurrent) {
+            current.value = active.copy(checkCurrent = false)
+        }
+    }
+
     /** An uncertain submission can only be unlocked after a separate manual review. */
     fun reviewed() {
         val active = current.value ?: return
@@ -175,7 +188,7 @@ internal class Composer(
     fun send(accepted: Boolean = false) {
         val active = current.value ?: return
         val form = prepared ?: return
-        if (active.sending || active.closing || active.loading || !active.restored || active.receipt != null || active.draft.pending) return
+        if (active.sending || active.closing || active.loading || active.checkCurrent || !active.restored || active.receipt != null || active.draft.pending) return
         val api = client ?: return
         val target = active.draft.target
         if ((target.operation.needsConsent || active.extras.packet.isNotBlank()) && !accepted) return
