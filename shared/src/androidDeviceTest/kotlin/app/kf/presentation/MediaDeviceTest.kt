@@ -224,6 +224,18 @@ class MediaDeviceTest {
 
     @Test fun inlineLinksCopyAndRefreshRespectVisibilityAndKeepTheLastGoodSnapshot() {
         val reader = start()
+        val ciAvd = InstrumentationRegistry.getArguments().getString("kfCiAvd") == "true"
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        if (ciAvd && !ui.runOnUiThread { host.hasWindowFocus() }) {
+            // The disposable emulator can leave the launcher or notification shade on top
+            // of a resumed activity. Only move this instrumentation's own task to the front.
+            val collapse = automation.executeShellCommand("cmd statusbar collapse")
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(collapse).use { it.readBytes() }
+            ui.runOnUiThread {
+                val manager = requireNotNull(host.context.getSystemService(android.app.ActivityManager::class.java))
+                manager.appTasks.singleOrNull { it.taskInfo.topActivity?.packageName == host.context.packageName }?.moveToFront()
+            }
+        }
         fun copy(): String {
             // Android can return a null primary clip while the foreground window is gaining focus.
             // Click only once and require a new, non-empty system clip before examining its contents.
@@ -235,8 +247,15 @@ class MediaDeviceTest {
                     val guard = host.context.getSystemService(android.app.KeyguardManager::class.java)
                     "interactive=${power?.isInteractive}, locked=${guard?.isKeyguardLocked}, attached=${host.isAttachedToWindow}, visible=${host.isShown}"
                 }
-                val root = InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow
-                throw AssertionError("Clipboard window lost focus ($state, appWindow=${root?.packageName == host.context.packageName})", e)
+                val root = automation.rootInActiveWindow
+                val window = when (val name = root?.packageName?.toString()) {
+                    null -> "none"
+                    host.context.packageName -> "test"
+                    "android", "com.android.launcher3", "com.android.systemui", "com.android.permissioncontroller" -> name
+                    else -> "other"
+                }
+                val anr = root?.findAccessibilityNodeInfosByViewId("android:id/aerr_wait")?.isNotEmpty()
+                throw AssertionError("Clipboard window lost focus ($state, foreground=$window, anr=$anr)", e)
             }
             val clipboard = ui.runOnIdle { requireNotNull(host.context.getSystemService(ClipboardManager::class.java)) }
             val previous = ui.runOnIdle { clipboard.primaryClipDescription?.timestamp }
