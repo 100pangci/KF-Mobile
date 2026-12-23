@@ -42,6 +42,7 @@ internal class OfflineForum : AutoCloseable {
     val submissions = java.util.concurrent.atomic.AtomicInteger()
     val resultPages = java.util.concurrent.atomic.AtomicInteger()
     val detailReads = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile var onMessage: suspend () -> Unit = {}
     var model = newModel()
         private set
 
@@ -83,7 +84,10 @@ internal class OfflineForum : AutoCloseable {
                 }
                 else -> {
                     check(community)
-                    if (request.url.parameters["action"] == "read") detailReads.incrementAndGet()
+                    if (request.url.parameters["action"] == "read") {
+                        detailReads.incrementAndGet()
+                        onMessage()
+                    }
                     respond(communityFixture(request.url))
                 }
             }

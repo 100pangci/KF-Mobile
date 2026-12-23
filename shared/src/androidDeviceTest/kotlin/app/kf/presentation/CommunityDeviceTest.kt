@@ -77,6 +77,62 @@ class CommunityDeviceTest {
         assertEquals(0, forum.submissions.get())
     }
 
+    @Test fun cancellingAnInFlightMessageOnlyRefreshesTheListAndNeverReplaysTheDetail() {
+        forum.onMessage = { awaitCancellation() }
+        val reader = open()
+        ui.runOnIdle { reader.show(Section.Inbox) }; panel(reader, Section.Inbox)
+        val inbox = checkNotNull(reader.navigation.value.panel)
+        ui.onNodeWithText("周六观星的集合时间").performClick()
+        ui.onNodeWithText("打开").performClick()
+        ui.waitUntil(12_000) { forum.detailReads.get() == 1 }
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText("已取消，点此重新加载").assertDoesNotExist()
+        ui.onNodeWithText("已停止等待，返回消息列表").performClick()
+        ui.waitUntil(12_000) { inbox.state.value.version == 2 }
+        assertSame(inbox, reader.navigation.value.panel)
+        assertEquals(1, forum.detailReads.get())
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun mergingFavoritesReportsTheCountAndPreservesLocalEntriesOnDisk() {
+        val reader = open()
+        val local = Topic(TopicRef(9, "abc"), "仅保留在本机")
+        ui.runOnIdle {
+            reader.library.importTopics(listOf(forum.topic, local))
+            reader.show(Section.Favorites)
+        }
+        panel(reader, Section.Favorites)
+        ui.onNodeWithText("本页 2 个主题，已有 1 个在本机收藏中。").assertIsDisplayed()
+        ui.onNodeWithText("将本页合并到本机收藏").performClick()
+        ui.waitUntil(8_000) { reader.favorites.value.size == 3 }
+        ui.onNodeWithText("本页 2 个主题，已有 2 个在本机收藏中。").assertIsDisplayed()
+        ui.onNodeWithText("将本页合并到本机收藏").assertDoesNotExist()
+        val stored = runBlocking { app.kf.data.AccountRecords(forum.files, forum.files.accountSlot(71)).read() }
+        assertEquals(listOf(forum.topic, local), stored.bookmarks.take(2))
+        assertEquals(5L, stored.bookmarks.last().ref.id)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun profileChangesRequireCompletePasswordsAndSummarizeOnlyTheChangedFields() {
+        val reader = open()
+        ui.runOnIdle { reader.composer.open(Target(Operation.Profile)) }; editor(reader)
+        ui.onNodeWithText("提交").assertIsNotEnabled()
+        ui.onNodeWithText("二十条").performScrollTo().performClick()
+        ui.onNodeWithText("原密码").performScrollTo().performTextInput("example")
+        ui.waitUntil(8_000) { reader.composer.state.value?.extras?.oldPassword == "example" }
+        ui.onNodeWithText("提交").assertIsNotEnabled()
+        ui.onNodeWithText("新密码").performScrollTo().performTextInput("sample")
+        ui.onNodeWithText("确认新密码").performScrollTo().performTextInput("sample")
+        ui.waitUntil(8_000) { reader.composer.state.value?.extras?.confirmPassword == "sample" }
+        ui.onNodeWithText("提交").assertIsEnabled().performClick()
+        ui.onNodeWithText("每页主题 · 二十条").assertIsDisplayed()
+        ui.onNodeWithText("将修改登录密码，请确认已记住新密码。").assertIsDisplayed()
+        ui.onNodeWithText("新邮箱", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("取消").performClick()
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+        assertEquals(0, forum.submissions.get())
+    }
+
     @Test fun boardFilterNativeEditorPreviewAndLocalDraftRecovery() {
         val reader = open()
         ui.onNodeWithText("版块").performClick(); ui.onNodeWithText(forum.board.title).performClick()

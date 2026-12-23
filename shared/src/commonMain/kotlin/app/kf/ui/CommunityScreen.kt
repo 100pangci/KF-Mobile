@@ -126,7 +126,9 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
         }
         if (page == null && state.loading) item { LoadingSkeleton() }
         if (page == null && !state.loading && state.issue == null && route.section != Section.Local) {
-            item { MenuRow("已取消，点此重新加载", click = frame::load) }
+            if (route.section == Section.Message) item {
+                MenuRow("已停止等待，返回消息列表", "请求可能已送达，收件状态以重新读取的列表为准。", click = reader::back)
+            } else item { MenuRow("已取消，点此重新加载", click = frame::load) }
         }
         if (page != null) {
             if (page.title.isNotEmpty() || page.detail.isNotEmpty()) item {
@@ -157,8 +159,17 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                 }
             }
             if (route.section == Section.Favorites && page.rows.isNotEmpty()) item {
-                TextButton({ reader.library.importTopics(page.rows.mapNotNull { it.topic }) }, Modifier.padding(horizontal = 12.dp)) {
-                    Text("将本页合并到本机收藏")
+                val saved by reader.favorites.collectAsStateWithLifecycle()
+                val topics = remember(page) { page.rows.mapNotNull { it.topic }.distinctBy { it.ref.id } }
+                val present = remember(saved, topics) {
+                    val ids = saved.mapTo(mutableSetOf()) { it.ref.id }
+                    topics.count { it.ref.id in ids }
+                }
+                Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
+                    Text("本页 ${topics.size} 个主题，已有 $present 个在本机收藏中。", style = MaterialTheme.typography.bodyMedium)
+                    if (present < topics.size) TextButton({ reader.library.importTopics(topics) }) {
+                        Text("将本页合并到本机收藏")
+                    }
                 }
             }
             if (page.tabs.isNotEmpty()) item {

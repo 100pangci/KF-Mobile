@@ -218,7 +218,8 @@ internal class Reader(
                 val origin = frame.origin
                 route.value = origin.copy(topic = null)
                 if (origin.topic != null) journey.back(fromBoard = true)
-                else if (frame.route.section == Section.Message && frame.state.value.page != null &&
+                // A cancelled or interrupted detail request may already have marked the message read.
+                else if (frame.route.section == Section.Message &&
                     origin.panel?.route?.section == Section.Inbox && origin.panel.state.value.page?.rows?.any {
                         it.target == frame.route && it.confirmRead
                     } == true) origin.panel.load()

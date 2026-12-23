@@ -16,6 +16,12 @@ internal fun fixtureControls(board: Long) = viewerMenu + """<div class=b_tit2><a
 internal const val fixtureSearch = """<form action=search.php method=post><input type=hidden name=step value=2>
     <input type=hidden name=f_fid value=all><input name=keyword><input name=pwuser></form>"""
 
+internal const val fixtureFavorites = viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 2 篇</div>
+    <table class=k_fav_tbl><tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=2&sf=abc'>站内的新标题</a></td>
+    <td><input type=checkbox name='delid[]' value=2></td></tr>
+    <tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=5&sf=abc'>星空笔记</a></td>
+    <td><input type=checkbox name='delid[]' value=5></td></tr></table></div>"""
+
 internal fun fixtureResults(page: Int) = buildString {
     require(page in 1..2)
     append(viewerMenu)
@@ -35,7 +41,11 @@ internal fun communityFixture(url: Url): String = when (url.encodedPath) {
         .replace("</form>", "<div class=ped_facebox><div id=smiliebox></div></div></form>") +
         "<script src='data/bbscache/face.js'></script><script>var imgpath = '0000000000';</script>"
     "/data/bbscache/face.js" -> (1..12).joinToString("\n") { "face[${it + 9}]=['em/em${it.toString().padStart(2, '0')}.gif',''];" }
-    "/profile.php" -> viewerMenu + profileCard.replace("82", url.parameters["uid"] ?: "71")
+    "/profile.php" -> when (url.parameters["action"]) {
+        "favor" -> fixtureFavorites
+        "modify" -> settingsExample
+        else -> viewerMenu + profileCard.replace("82", url.parameters["uid"] ?: "71")
+    }
     "/message.php" -> when (url.parameters["action"]) {
         "receivebox" -> fixtureInbox
         "read" -> viewerMenu + """<div class=k_msg_read><div class=k_msg_read_tit>周六观星的集合时间</div>
