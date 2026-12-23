@@ -10,6 +10,37 @@ import kotlin.test.*
 class ForumDatabaseDeviceTest {
     private fun topic(id: Int) = Topic(TopicRef(id.toLong(), "sample"), "示例 $id")
 
+    @Test fun resumePriorityIsBoundedAndTopicRemovalSurvivesReopening() = runBlocking<Unit> {
+        TestFiles().use { files ->
+            val records = AccountRecords(files, "profile")
+            val db = ForumDatabase(files, "profile", records::preferredPages)
+            fun key(id: Int, number: Int = 11) = PageKey.Read(topic(id).ref, number)
+            val reading = ForumPage.Reading(null, null, emptyList(), null)
+            records.update { data ->
+                (1..17).fold(data.withBookmarks((30..60).map(::topic))) { current, id ->
+                    current.record(topic(id), ReadingPosition(11, 328, 5, 1200, id.toLong(), entry = key(id)))
+                }
+            }
+            assertEquals(40, records.preferredPages().size)
+            try {
+                for (id in 1..260) db.put(key(id).cacheKey, Snapshot(reading, id.toLong()))
+                db.put(key(2, 1).cacheKey, Snapshot(reading, 300))
+                assertEquals(240, db.keys().size)
+                assertNull(db.get(key(1).cacheKey))
+                for (id in 2..17) assertNotNull(db.get(key(id).cacheKey))
+                db.removeTopic(2)
+            } finally { db.close() }
+            val reopened = ForumDatabase(files, "profile")
+            try {
+                assertEquals(238, reopened.keys().size)
+                assertNull(reopened.get(key(2, 1).cacheKey))
+                assertNull(reopened.get(key(2).cacheKey))
+                assertNotNull(reopened.get(key(220).cacheKey))
+                assertEquals(17, records.read().positions.size)
+            } finally { reopened.close() }
+        }
+    }
+
     @Test fun recentBookmarksHavePriorityWithinThe240PageLimit() = runBlocking<Unit> {
         TestFiles().use { files ->
             val records = AccountRecords(files, "first")

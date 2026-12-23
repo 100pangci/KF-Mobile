@@ -92,21 +92,21 @@ private fun ReaderShell(
                     Box(Modifier.fillMaxWidth().height(2.dp)) {
                         if (status.focus in status.loading) LinearProgressIndicator(Modifier.fillMaxSize())
                     }
-                    if (nav.atRoot || status.pages.isEmpty()) status.problem?.let { Failure(it, current::retry) }
+                    if (nav.atRoot || (nav.topic == null && status.pages.isEmpty())) status.problem?.let { Failure(it, current::retry) }
                 }
                 when {
-                    nav.topic != null -> TopicScreen(reader, nav.topic)
+                    nav.topic != null -> key(nav.step) { TopicScreen(reader, nav.topic) }
                     nav.board != null -> holder.SaveableStateProvider("board-${nav.board.id}") { ListingScreen(reader) }
                     else -> holder.SaveableStateProvider(nav.tab.name) {
                         when (nav.tab) {
                             Tab.Saved -> {
-                                if (slot == null) Text("本次登录未确认账号身份，临时收藏将在退出后清除。",
+                                if (slot == null) Text("本次登录未确认账号身份，收藏、历史和进度将在退出后清除。",
                                     Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyMedium)
                                 val issue by reader.bookmarkProblem.collectAsStateWithLifecycle()
                                 issue?.let { Failure(it, reader::retryBookmarks) }
-                                if (issue == null || favorites.isNotEmpty()) SavedScreen(favorites, reader::open)
+                                if (issue == null || favorites.isNotEmpty()) LibraryScreen(reader)
                             }
                             Tab.Feed -> FeedScreen(reader)
                             Tab.Boards -> BoardsScreen(reader)
@@ -135,7 +135,7 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             nav.board != null -> nav.board.title
             nav.tab == Tab.Feed -> "绯月"
             nav.tab == Tab.Boards -> "全部版块"
-            else -> "本机收藏"
+            else -> "收藏与历史"
         }
         Text(title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = if (nav.atRoot) 21.sp else 18.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -153,12 +153,13 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             IconButton({ reader.toggle(nav.topic) }) {
                 if (saved) Glyph(Symbol.Saved, "取消收藏", tint = colors.primary) else Glyph(Symbol.Save, "收藏到本机")
             }
+            key(nav.step) { ReadingActions(reader, nav.topic) }
         } else if (nav.atRoot) Box {
             IconButton({ menu = true }) { Glyph(Symbol.Menu, "更多") }
             DropdownMenu(menu, { menu = false }) {
                 if (toggle != null) DropdownMenuItem({ Text(if (dynamic) "使用绯月配色" else "使用系统动态色") },
                     { menu = false; toggle() })
-                DropdownMenuItem({ Text(slot?.accountLabel() ?: "临时会话 · 收藏仅本次有效") }, {}, enabled = false)
+                DropdownMenuItem({ Text(slot?.accountLabel() ?: "临时会话 · 记录仅本次有效") }, {}, enabled = false)
                 for (item in LocalAction.entries) {
                     if (slot == null && item == LocalAction.Delete) continue
                     DropdownMenuItem({ Text(item.label) }, { menu = false; action = item })

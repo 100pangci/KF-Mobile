@@ -34,6 +34,7 @@ internal class OfflineForum : AutoCloseable {
     @Volatile var legacyFloors = false
     @Volatile var omitFloor: Int? = null
     @Volatile var onRead: suspend () -> Unit = {}
+    @Volatile var customPage: ((Long, Int) -> String)? = null
     var model = newModel()
         private set
 
@@ -59,7 +60,7 @@ internal class OfflineForum : AutoCloseable {
                     readRequests += number
                     onRead()
                     if (expire) respond("", HttpStatusCode.Unauthorized)
-                    else respond(reading(number))
+                    else respond(customPage?.invoke(request.url.parameters["tid"]!!.toLong(), number) ?: reading(number))
                 }
                 else -> error("Unexpected path in offline test")
             }

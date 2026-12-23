@@ -11,9 +11,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -22,6 +24,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.domain.Block
 import app.kf.domain.Post
+import app.kf.domain.PostId
+import app.kf.domain.PostLink
 import app.kf.domain.Topic
 import app.kf.presentation.Reader
 import app.kf.presentation.postRows
@@ -35,6 +39,17 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
     val load by reader.reading.state.collectAsStateWithLifecycle()
     val page = load.pages.firstOrNull()?.data
     val rows = remember(load.pages) { load.pages.postRows() }
+    val session = reader.journey.session ?: return
+    val view = remember(session) { ReadingViewport(reader, session) }
+    val original by session.original.collectAsStateWithLifecycle()
+    LaunchedEffect(rows) {
+        if (load.pages.any { it.number == 1 }) session.original.value = rows.rows.singleOrNull {
+            it.page == 1 && it.item.id == PostId.Original
+        }?.item?.authorId
+    }
+    val ids = remember(rows) { rows.rows.mapNotNull { it.item.id }.toSet() }
+    ReadingNotice(reader, topic, session, load)
+    if (load.pages.isEmpty()) return
     val heading: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
             (page?.board ?: topic.category)?.let {
@@ -45,20 +60,29 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
         }
         DividerInset()
     }
-    PagedColumn(reader.reading, load, rows, header = if (load.previous == null) heading else null) { post ->
-        PostContent(post, reader)
+    PagedColumn(reader.reading, load, rows, header = if (load.previous == null) heading else null,
+        restoring = { list, keys -> view.track(list, keys, load, rows.rows) }) { row ->
+        val metrics = remember(row.item.content) { PostGeometry(row.item.content.size) }
+        DisposableEffect(view, row.key, metrics) {
+            view.geometry[row.key] = metrics
+            onDispose { view.geometry.remove(row.key) }
+        }
+        PostContent(row.item, reader, metrics, original != null && original == row.item.authorId) {
+            it.page != null || it.post in ids
+        }
         DividerInset()
     }
 }
 
 @Composable
-private fun PostContent(post: Post, reader: Reader) {
+private fun PostContent(post: Post, reader: Reader, metrics: PostGeometry, byOriginal: Boolean, canOpen: (PostLink) -> Boolean) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
+    Column(Modifier.onGloballyPositioned { metrics.row = it }.padding(horizontal = 18.dp, vertical = 16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(when (post.number) { 0 -> "楼主"; null -> "楼层"; else -> "${post.number} 楼" },
                 fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = colors.primary)
+            if (byOriginal && post.id != PostId.Original) Text("楼主", color = colors.primary, fontSize = 12.sp)
             Text(post.author ?: "佚名", Modifier.weight(1f), fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
             post.time?.let { Text(it, fontSize = 12.sp, color = colors.onSurfaceVariant) }
@@ -66,15 +90,26 @@ private fun PostContent(post: Post, reader: Reader) {
         Spacer(Modifier.height(9.dp))
         if (post.content.isEmpty()) Text("此楼层暂无可显示的内容", color = colors.onSurfaceVariant)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            post.content.forEach { block ->
-                when (block) {
-                    is Block.Text -> Paragraph(block, reader)
-                    is Block.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(colors.surfaceContainerLow)) {
-                        Spacer(Modifier.width(3.dp).fillMaxHeight().background(colors.primary))
-                        Text(block.value, Modifier.padding(12.dp), color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 22.sp)
+            post.content.forEachIndexed { index, block ->
+                Box(Modifier.onGloballyPositioned { metrics.blocks[index] = it }) {
+                    when (block) {
+                        is Block.Text -> Paragraph(block, reader) { metrics.texts[index] = it }
+                        is Block.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(colors.surfaceContainerLow)) {
+                            Spacer(Modifier.width(3.dp).fillMaxHeight().background(colors.primary))
+                            Column(Modifier.padding(12.dp)) {
+                                Text(block.value, color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 22.sp)
+                                block.target?.takeIf(canOpen)?.let { target ->
+                                    TextButton({ reader.journey.follow(target, "引用主题") }) { Text("查看原回复") }
+                                }
+                            }
+                        }
+                        is Block.TopicLink -> if (canOpen(block.target)) {
+                            Text(block.label, Modifier.clickable { reader.journey.follow(block.target, block.label) }
+                                .padding(vertical = 6.dp), color = colors.primary)
+                        } else Text(block.label)
+                        is Block.Picture -> Picture(block)
+                        is Block.Link -> ExternalLink(block)
                     }
-                    is Block.Picture -> Picture(block)
-                    is Block.Link -> ExternalLink(block)
                 }
             }
         }
@@ -82,7 +117,7 @@ private fun PostContent(post: Post, reader: Reader) {
 }
 
 @Composable
-private fun Paragraph(block: Block.Text, reader: Reader) {
+private fun Paragraph(block: Block.Text, reader: Reader, measured: (TextLayoutResult) -> Unit) {
     val annotated = remember(block) {
         buildAnnotatedString {
             val chunks = block.value.split('\uFFFC')
@@ -103,7 +138,8 @@ private fun Paragraph(block: Block.Text, reader: Reader) {
         }.toMap()
     }
     SelectionContainer {
-        Text(annotated, inlineContent = content, fontSize = 16.sp, lineHeight = 26.sp, letterSpacing = 0.sp)
+        Text(annotated, inlineContent = content, fontSize = 16.sp, lineHeight = 26.sp, letterSpacing = 0.sp,
+            onTextLayout = measured)
     }
 }
 

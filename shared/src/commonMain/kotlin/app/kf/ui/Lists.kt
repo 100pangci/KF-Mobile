@@ -24,6 +24,7 @@ import app.kf.presentation.topicRows
 
 @Composable
 internal fun FeedScreen(reader: Reader) {
+    ContinueReading(reader)
     val load by reader.home.state.collectAsStateWithLifecycle()
     val home = load.value ?: return
     var selected by rememberSaveable { mutableIntStateOf(0) }
@@ -44,7 +45,7 @@ internal fun FeedScreen(reader: Reader) {
     HorizontalDivider(color = colors.outlineVariant)
     if (streams[selected].isEmpty()) Hint("暂时没有可读的主题")
     else LazyColumn(Modifier.fillMaxSize(), state = states[selected]) {
-        topicItems(streams[selected], reader::open)
+        topicItems(streams[selected], reader)
     }
 }
 
@@ -98,25 +99,24 @@ internal fun ListingScreen(reader: Reader) {
         }
     }
     PagedColumn(reader.listing, load, regular, header = if (pinned.isEmpty()) null else heading,
-        leading = if (expanded) pinned else emptyList()) { TopicItem(it, reader::open) }
+        leading = if (expanded) pinned else emptyList()) { TopicItem(it.item, reader) }
 }
 
-@Composable
-internal fun SavedScreen(topics: List<Topic>, open: (Topic) -> Unit) {
-    if (topics.isEmpty()) Hint("阅读主题时，点右上角的书签即可收藏")
-    else LazyColumn(Modifier.fillMaxSize()) { topicItems(topics, open) }
-}
-
-private fun LazyListScope.topicItems(topics: List<Topic>, open: (Topic) -> Unit) {
+private fun LazyListScope.topicItems(topics: List<Topic>, reader: Reader) {
     items(topics, key = { it.ref.id }, contentType = { "topic" }) { topic ->
-        TopicItem(topic, open)
+        TopicItem(topic, reader)
     }
 }
 
 @Composable
-private fun TopicItem(topic: Topic, open: (Topic) -> Unit) {
+private fun TopicItem(topic: Topic, reader: Reader) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth().clickable { open(topic) }.padding(horizontal = 18.dp, vertical = 13.dp)) {
+    val data by reader.library.data.collectAsStateWithLifecycle()
+    val progress = data.positions[topic.ref.id]
+    var choose by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().clickable {
+        if (progress == null) reader.open(topic) else choose = true
+    }.padding(horizontal = 18.dp, vertical = 13.dp)) {
         Text(topic.title, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium,
             fontSize = 16.sp, lineHeight = 23.sp, letterSpacing = 0.sp)
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
@@ -133,6 +133,11 @@ private fun TopicItem(topic: Topic, open: (Topic) -> Unit) {
             }
         }
     }
+    if (choose && progress != null) AlertDialog(onDismissRequest = { choose = false },
+        title = { Text(topic.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = { Text("上次读到${progress.label()}") },
+        dismissButton = { TextButton({ choose = false; reader.open(topic) }) { Text("从头阅读") } },
+        confirmButton = { TextButton({ choose = false; reader.resume(topic) }) { Text("继续阅读") } })
     DividerInset()
 }
 

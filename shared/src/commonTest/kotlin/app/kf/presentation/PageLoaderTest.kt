@@ -25,6 +25,8 @@ class PageLoaderTest {
     private val disk = object : PageStore {
         val entries = mutableMapOf<String, Snapshot>()
         override suspend fun get(key: String) = entries[key]
+        override suspend fun keys() = entries.keys.toSet()
+        override suspend fun removeTopic(topicId: Long) { entries.keys.removeAll { it.startsWith("r2:$topicId:") } }
         override suspend fun put(key: String, value: Snapshot) { entries[key] = value }
     }
     private fun TestScope.pager(fetch: suspend (Int) -> Reading): PageLoader<Reading> {

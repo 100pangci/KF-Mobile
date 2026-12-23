@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        reader.model.onBackground()
         connectivity.unregisterNetworkCallback(connection)
         super.onStop()
     }

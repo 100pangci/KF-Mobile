@@ -5,7 +5,6 @@ import app.kf.domain.ForumFailure
 import app.kf.domain.ForumPage
 import app.kf.domain.PageKey
 import app.kf.domain.Post
-import app.kf.domain.PostId
 import app.kf.domain.Problem
 import app.kf.domain.Topic
 import com.fleeksoft.ksoup.Ksoup
@@ -115,19 +114,25 @@ internal object ForumParser {
         val posts = doc.select(".k_flr").mapNotNull { floor ->
             val body = floor.selectFirst(".k_flr_body") ?: return@mapNotNull null
             val number = floor.selectFirst(".k_flr_no")?.attr("data-no")?.toIntOrNull()?.takeIf { it >= 0 }
-            val id = when (val raw = floor.attr("id")) {
-                "pidtpc" -> PostId.Original
-                else -> replyId.matchEntire(raw)?.groupValues?.get(1)?.toLongOrNull()?.let(PostId::Reply)
-            }
-            Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body), id)
+            val author = floor.select("a.k_flr_name[href]").singleOrNull { it.closest(".k_flr_body") == null }
+            Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body),
+                floor.attr("id").postId(), author?.attr("href")?.authorId())
         }
         if (posts.isEmpty()) fail(doc)
-        val links = doc.neighbors("read.php", key)
+        val candidates = doc.select(".pages a[href]").mapNotNull { link ->
+            if (link.closest(".k_flr, .k_thlist") != null) return@mapNotNull null
+            val url = link.attr("href").route("read.php") ?: return@mapNotNull null
+            if (url.fragment.isNotEmpty() || url.parameters["page"] == null) return@mapNotNull null
+            val target = url.readKey()?.takeIf { it.topic.id == key.topic.id } ?: return@mapNotNull null
+            target to (link.text().trim() == "末页")
+        }
+        val links = candidates.map { it.first }.distinct().groupBy { it.page }
+            .mapNotNull { (_, values) -> values.singleOrNull() }.associateBy { it.page }
+        val last = candidates.filter { it.second }.map { it.first }.distinct().singleOrNull()
+            ?.takeIf { it.page >= key.page && it == links[it.page] && links.keys.none { n -> n > it.page } }
         return ForumPage.Reading(doc.label("h1.k_head_title"), doc.label(".k_head_crumb"), posts,
-            links[key.page + 1], links[key.page - 1])
+            links[key.page + 1], links[key.page - 1], key, links.values.toList(), last)
     }
-
-    private val replyId = Regex("pid([1-9][0-9]*)")
 
     private inline fun <reified K : PageKey> Document.neighbors(path: String, key: K): Map<Int, K?> =
         select(".pages a[href]").asSequence().filter { it.closest(".k_flr, .k_thlist") == null }

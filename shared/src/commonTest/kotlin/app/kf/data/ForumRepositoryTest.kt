@@ -11,6 +11,8 @@ class ForumRepositoryTest {
         val rows = mutableMapOf<String, Snapshot>()
         var writable = true
         override suspend fun get(key: String) = rows[key]
+        override suspend fun keys() = rows.keys.toSet()
+        override suspend fun removeTopic(topicId: Long) { rows.keys.removeAll { it.startsWith("r2:$topicId:") } }
         override suspend fun put(key: String, value: Snapshot) {
             if (!writable) throw ForumFailure(Problem.Storage)
             rows[key] = value

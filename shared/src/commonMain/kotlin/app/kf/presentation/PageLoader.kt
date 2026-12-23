@@ -61,12 +61,13 @@ internal class PageLoader<T : ForumPage>(
     // Older cached pages have no backward link. Remember only routes that we actually opened.
     private val visited = linkedMapOf<Int, PageKey>()
 
-    fun open(key: PageKey) {
+    fun open(key: PageKey, validate: Boolean = false) {
         reset()
         entry = key
         focus = key.page
         visible = key.page..key.page
-        resume()
+        active = true
+        request(key, force = validate)
     }
 
     fun reset() {
@@ -125,6 +126,18 @@ internal class PageLoader<T : ForumPage>(
 
     fun previous() = extend(current.value.previous)
     fun next() = extend(current.value.next)
+
+    /** Permission can also be revoked while renewing the topic entry outside this loader. */
+    fun deny(key: PageKey.Read) {
+        if ((entry as? PageKey.Read)?.topic?.id != key.topic.id) return
+        reset()
+        active = true
+        entry = key
+        focus = key.page
+        visible = focus..focus
+        failures[focus] = Problem.Denied
+        publish()
+    }
 
     fun prefetch(backwards: Boolean) {
         val load = current.value
@@ -228,6 +241,10 @@ internal class PageLoader<T : ForumPage>(
             } catch (e: Exception) {
                 val issue = e.problem()
                 if (requests[number]?.job === token) {
+                    if (issue == Problem.Denied && key is PageKey.Read) {
+                        deny(key)
+                        return@launch
+                    }
                     failures[number] = issue
                     if (issue == Problem.Busy) throttled = true
                     if (issue == Problem.Expired) expired()

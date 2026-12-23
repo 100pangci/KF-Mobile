@@ -189,6 +189,10 @@ class ForumModel internal constructor(
         (current.value as? AppState.Active)?.reader?.recoverOfflinePages()
     }
 
+    fun onBackground() {
+        (current.value as? AppState.Active)?.reader?.library?.flush()
+    }
+
     private fun detach(): Account? {
         val previous = account ?: return null
         account = null

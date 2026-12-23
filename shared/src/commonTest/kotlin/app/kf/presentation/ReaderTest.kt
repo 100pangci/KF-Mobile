@@ -1,6 +1,7 @@
 package app.kf.presentation
 
-import app.kf.data.Bookmarks
+import app.kf.data.AccountData
+import app.kf.data.LibraryStore
 import app.kf.data.ForumRepository
 import app.kf.data.PageStore
 import app.kf.data.Snapshot
@@ -15,15 +16,15 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReaderTest {
-    private class Memory : PageStore, Bookmarks {
+    private class Memory : PageStore, LibraryStore {
         val pages = mutableMapOf<String, Snapshot>()
-        val topics = mutableMapOf<Long, Topic>()
+        var data = AccountData(1)
         override suspend fun get(key: String) = pages[key]
         override suspend fun put(key: String, value: Snapshot) { pages[key] = value }
-        override suspend fun all() = topics.values.toList()
-        override suspend fun set(topic: Topic, saved: Boolean) {
-            if (saved) topics[topic.ref.id] = topic else topics.remove(topic.ref.id)
-        }
+        override suspend fun keys() = pages.keys.toSet()
+        override suspend fun removeTopic(topicId: Long) { pages.keys.removeAll { it.startsWith("r2:$topicId:") } }
+        override suspend fun read() = data
+        override suspend fun update(transform: (AccountData) -> AccountData) = transform(data).also { data = it }
     }
 
     private val board = Board(1, "示例版块", "示例")

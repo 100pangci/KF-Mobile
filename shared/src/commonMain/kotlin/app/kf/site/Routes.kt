@@ -1,6 +1,8 @@
 package app.kf.site
 
 import app.kf.domain.PageKey
+import app.kf.domain.PostId
+import app.kf.domain.PostLink
 import app.kf.domain.TopicRef
 import io.ktor.http.Url
 import io.ktor.http.URLParserException
@@ -68,16 +70,39 @@ internal fun Url.neighbor(of: PageKey): PageKey? {
             if (fields != setOf("fid", "page") || number("fid") != of.boardId) return null
             PageKey.Listing(of.boardId, page, explicitFirst = page == 1)
         }
-        is PageKey.Read -> {
-            if (!readingFields.containsAll(fields)) return null
-            val ref = topicRef()?.takeIf { it.id == of.topic.id } ?: return null
-            val origin = parameters["fpage"]?.let { it.decimal() ?: return null }
-            val toRead = parameters["toread"]
-            if (!toRead.isNullOrEmpty()) return null
-            PageKey.Read(ref, page, origin, blankToRead = toRead != null, explicitFirst = page == 1)
-        }
+        is PageKey.Read -> readKey()?.takeIf { it.topic.id == of.topic.id }
     }
 }
 
 private val readingFields = setOf("tid", "sf", "fpage", "toread", "page")
 private fun String.decimal() = takeIf { it.all { c -> c in '0'..'9' } }?.toIntOrNull()
+
+private val replyId = Regex("pid([1-9][0-9]*)")
+internal fun String.postId(): PostId? = if (this == "pidtpc") PostId.Original
+    else replyId.matchEntire(this)?.groupValues?.get(1)?.toLongOrNull()?.let(PostId::Reply)
+
+internal fun Url.readKey(): PageKey.Read? {
+    val fields = parameters.names()
+    if (!readingFields.containsAll(fields) || fields.any { parameters.getAll(it)?.size != 1 }) return null
+    val ref = topicRef() ?: return null
+    val page = parameters["page"]?.let { it.decimal()?.takeIf { n -> n > 0 } ?: return null } ?: 1
+    val origin = parameters["fpage"]?.let { it.decimal() ?: return null }
+    val toRead = parameters["toread"]
+    if (!toRead.isNullOrEmpty()) return null
+    return PageKey.Read(ref, page, origin, blankToRead = toRead != null, explicitFirst = page == 1 && "page" in fields)
+}
+
+internal fun String.postLink(): PostLink? {
+    if (startsWith('#')) return substring(1).postId()?.let { PostLink(null, it) }
+    val url = route("read.php") ?: return null
+    val post = if (url.fragment.isEmpty()) null else url.fragment.postId() ?: return null
+    return PostLink(url.readKey() ?: return null, post)
+}
+
+internal fun String.authorId(): Long? {
+    val url = route("profile.php") ?: return null
+    val fields = url.parameters.names()
+    if (url.fragment.isNotEmpty() || fields.any { it !in setOf("uid", "sf", "action") || url.parameters.getAll(it)?.size != 1 }) return null
+    if (url.parameters["action"] != "show" || url.parameters["sf"]?.matches(locatorPattern) == false) return null
+    return url.parameters["uid"]?.takeIf { it.all { c -> c in '0'..'9' } }?.toLongOrNull()?.takeIf { it > 0 }
+}

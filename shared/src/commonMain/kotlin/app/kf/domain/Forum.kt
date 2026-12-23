@@ -26,7 +26,8 @@ data class Topic(
 sealed interface Block {
     /** Emoticons occupy an object replacement character at their position in the text. */
     @Serializable data class Text(val value: String, val emoticons: List<String> = emptyList()) : Block
-    @Serializable data class Quote(val value: String) : Block
+    @Serializable data class Quote(val value: String, val target: PostLink? = null) : Block
+    @Serializable data class TopicLink(val label: String, val target: PostLink) : Block
     @Serializable data class Picture(val source: String) : Block
     @Serializable data class Link(val label: String, val destination: String) : Block
 }
@@ -37,10 +38,14 @@ sealed interface PostId {
     @Serializable data class Reply(val id: Long) : PostId
 }
 
+/** A null page is a document-local fragment. It may only resolve against this topic. */
+@Serializable
+data class PostLink(val page: PageKey.Read?, val post: PostId? = null)
+
 @Serializable
 data class Post(
     val number: Int?, val author: String?, val time: String?, val content: List<Block>,
-    val id: PostId? = null,
+    val id: PostId? = null, val authorId: Long? = null,
 )
 
 @Serializable
@@ -61,6 +66,8 @@ sealed interface ForumPage {
     @Serializable data class Reading(
         val title: String?, val board: String?, val posts: List<Post>, override val next: PageKey.Read?,
         override val previous: PageKey.Read? = null,
+        val source: PageKey.Read? = null, val links: List<PageKey.Read> = emptyList(),
+        val last: PageKey.Read? = null,
     ) : ForumPage
 }
 

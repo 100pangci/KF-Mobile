@@ -43,6 +43,8 @@ kotlin {
             implementation(libs.coil.base)
         }
         getByName("androidDeviceTest").dependencies {
+            implementation(libs.activity.compose)
+            implementation(libs.lifecycle.viewmodel)
             implementation(libs.android.test.runner)
             implementation(libs.android.compose.test)
             implementation(libs.android.compose.manifest)

@@ -42,9 +42,17 @@ internal data class Snapshot(val page: ForumPage, val savedAt: Long)
 internal interface PageStore {
     suspend fun get(key: String): Snapshot?
     suspend fun put(key: String, value: Snapshot)
+    suspend fun keys(): Set<String>
+    suspend fun removeTopic(topicId: Long)
 }
 
-internal interface Bookmarks {
-    suspend fun all(): List<Topic>
-    suspend fun set(topic: Topic, saved: Boolean)
+internal interface LibraryStore {
+    suspend fun read(): AccountData
+    suspend fun update(transform: (AccountData) -> AccountData): AccountData
+
+    suspend fun all() = read().bookmarks
+    suspend fun set(topic: Topic, saved: Boolean) = update { data ->
+        val others = data.bookmarks.filterNot { it.ref.id == topic.ref.id }
+        data.withBookmarks(if (saved) listOf(topic) + others else others)
+    }
 }

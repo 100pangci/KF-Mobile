@@ -1,0 +1,116 @@
+package app.kf.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.kf.domain.*
+import app.kf.presentation.*
+
+@Composable
+internal fun ReadingNotice(reader: Reader, topic: Topic, session: ReadingSession, load: Load<ForumPage.Reading>) {
+    val message by session.message.collectAsStateWithLifecycle()
+    val searching by reader.journey.searching.collectAsStateWithLifecycle()
+    val cache by reader.cached.collectAsStateWithLifecycle()
+    val issue = load.problem
+    if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (issue != null && load.pages.isEmpty()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(if (issue == Problem.Offline) "第 ${load.focus} 页尚未缓存，联网后可重试。" else issue.message)
+            Row {
+                TextButton(reader.reading::retry) { Text("重试") }
+                if (issue != Problem.Denied && cache.numbers(topic.ref.id).any { it != load.focus }) {
+                    TextButton(reader.journey::cachedAlternative) { Text("打开已缓存页") }
+                }
+                if (issue == Problem.Changed) TextButton({ reader.refreshEntry(topic) }) { Text("更新入口") }
+            }
+            if (issue != Problem.Denied && load.focus != 1) TextButton({ reader.open(topic) }) { Text("从头阅读") }
+        }
+    }
+    message?.let { text ->
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            if (session.recording == Recording.AfterScroll) TextButton({ reader.open(topic) }) { Text("从头阅读") }
+            IconButton({ session.message.value = null }) { Glyph(Symbol.Close, "关闭提示", 18) }
+        }
+    }
+}
+
+private enum class Action { Page, Floor, Author }
+
+@Composable
+internal fun ReadingActions(reader: Reader, topic: Topic) {
+    val journey = reader.journey
+    val session = journey.session ?: return
+    val load by reader.reading.state.collectAsStateWithLifecycle()
+    val author by session.original.collectAsStateWithLifecycle()
+    var expanded by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<Action?>(null) }
+    val available = load.pages.isNotEmpty()
+    Box {
+        IconButton({ expanded = true }) { Glyph(Symbol.Menu, "阅读操作") }
+        DropdownMenu(expanded, { expanded = false }) {
+            DropdownMenuItem({ Text("从头阅读") }, { expanded = false; reader.open(topic) })
+            DropdownMenuItem({ Text("回到顶部") }, { expanded = false; journey.page(1) }, enabled = available)
+            DropdownMenuItem({ Text("跳页") }, { expanded = false; dialog = Action.Page }, enabled = available)
+            DropdownMenuItem({ Text("跳楼") }, { expanded = false; dialog = Action.Floor }, enabled = available)
+            val last = load.pages.mapNotNull { it.data.last }.distinct().singleOrNull()
+            DropdownMenuItem({ Text(if (last != null && last.page >= load.pages.last().number) "直达末页" else "已加载内容末尾") },
+                { expanded = false; journey.end() }, enabled = available)
+            if (author != null && available) DropdownMenuItem({ Text("只看楼主 · 已加载") },
+                { expanded = false; dialog = Action.Author })
+            if (load.problem == Problem.Changed) DropdownMenuItem({ Text("更新入口") },
+                { expanded = false; reader.refreshEntry(topic) })
+        }
+    }
+    val action = dialog ?: return
+    if (action == Action.Author) {
+        if (author == null || !available) return
+        val posts = load.pages.postRows().rows.filter { it.item.authorId == author }
+        AlertDialog(onDismissRequest = { dialog = null }, title = { Text("只看楼主 · 已加载") },
+            text = {
+                if (posts.isEmpty()) Text("已加载的页面中暂无可确认的楼主回复。")
+                else LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    items(posts, key = { it.key }) { row ->
+                        val key = load.pages.first { it.number == row.page }.key as PageKey.Read
+                        val post = row.item
+                        Column(Modifier.fillMaxWidth().clickable(enabled = post.id != null || post.number != null) {
+                            dialog = null
+                            if (post.id != null) journey.follow(PostLink(key, post.id), topic.title)
+                            else post.number?.let(journey::floor)
+                        }.padding(vertical = 12.dp)) {
+                            Text(post.number?.let { "第 $it 楼" } ?: "第 ${row.page} 页", color = MaterialTheme.colorScheme.primary)
+                            Text(post.content.filterIsInstance<Block.Text>().firstOrNull()?.value ?: "查看原回复",
+                                maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }, confirmButton = { TextButton({ dialog = null }) { Text("关闭") } })
+    } else {
+        var value by remember(action) { mutableStateOf("") }
+        val page = action == Action.Page
+        val known = journey.knownPages().sorted()
+        val number = value.toIntOrNull()
+        val valid = number != null && (!page || number in known)
+        AlertDialog(onDismissRequest = { dialog = null }, title = { Text(if (page) "跳页" else "跳楼") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(if (page) "可用页码  ${known.joinToString("、", limit = 16)}" else "只在当前主题已加载和已缓存的页面中查找。")
+                OutlinedTextField(value, { value = it.filter { c -> c in '0'..'9' }.take(10) },
+                    label = { Text(if (page) "页码" else "楼号") }, singleLine = true,
+                    isError = value.isNotEmpty() && !valid, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            } }, dismissButton = { TextButton({ dialog = null }) { Text("取消") } },
+            confirmButton = { TextButton({
+                dialog = null
+                if (number != null) { if (page) journey.page(number) else journey.floor(number) }
+            }, enabled = valid) { Text("前往") } })
+    }
+}

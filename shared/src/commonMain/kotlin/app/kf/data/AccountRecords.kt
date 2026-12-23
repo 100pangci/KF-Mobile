@@ -9,7 +9,19 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 @Serializable
-internal data class ReadingPosition(val page: Int, val floor: Int?, val paragraph: Int, val offset: Int, val updatedAt: Long)
+internal data class ReadingPosition(
+    val page: Int, val floor: Int?, val paragraph: Int, val offset: Int, val updatedAt: Long,
+    val post: PostId? = null, val entry: PageKey.Read? = null, val fraction: Float = 0f,
+    val ordinal: Int = 0,
+) {
+    fun furtherThan(other: ReadingPosition): Boolean {
+        val samePost = post != null && post == other.post
+        if (!samePost && floor != null && other.floor != null && floor != other.floor) return floor > other.floor
+        if (!samePost && page != other.page) return page > other.page
+        if (!samePost && ordinal != other.ordinal) return ordinal > other.ordinal
+        return paragraph > other.paragraph || (paragraph == other.paragraph && fraction > other.fraction)
+    }
+}
 
 @Serializable
 internal data class Visit(val topic: Topic, val visitedAt: Long)
@@ -19,25 +31,43 @@ internal data class AccountPreferences(val recordHistory: Boolean = true)
 
 /** Separate from all evictable page data. A newer schema must never be rewritten as an empty profile. */
 @Serializable
-internal class AccountData(
+internal data class AccountData(
     val version: Int,
     val bookmarks: List<Topic> = emptyList(),
     val positions: Map<Long, ReadingPosition> = emptyMap(),
     val history: List<Visit> = emptyList(),
     val boards: List<Board> = emptyList(),
     val preferences: AccountPreferences = AccountPreferences(),
+    val furthest: Map<Long, ReadingPosition> = emptyMap(),
 ) {
-    fun withBookmarks(topics: List<Topic>) = AccountData(version, topics, positions, history, boards, preferences)
+    fun withBookmarks(topics: List<Topic>) = copy(bookmarks = topics)
+
+    fun record(topic: Topic, position: ReadingPosition): AccountData {
+        if (!preferences.recordHistory) return this
+        val id = topic.ref.id
+        val max = furthest[id] ?: positions[id]
+        return copy(
+            history = listOf(Visit(topic, position.updatedAt)) + history.filterNot { it.topic.ref.id == id },
+            positions = positions + (id to position),
+            furthest = furthest + (id to if (max == null || position.furtherThan(max)) position else max),
+        )
+    }
+
+    fun forget(id: Long?) = if (id == null) copy(history = emptyList(), positions = emptyMap(), furthest = emptyMap())
+        else copy(history = history.filterNot { it.topic.ref.id == id }, positions = positions - id, furthest = furthest - id)
 }
 
-internal class AccountRecords(private val files: SecureFiles, private val slot: String?) : Bookmarks {
+internal class AccountRecords(private val files: SecureFiles, private val slot: String?) : LibraryStore {
     private val mutex = Mutex()
     private val priority = MutableStateFlow<List<String>>(emptyList())
 
     fun preferredPages() = priority.value
 
     private fun remember(data: AccountData) {
-        priority.value = data.bookmarks.take(24).map { PageKey.Read(it.ref).cacheKey }
+        val recent = data.history.mapNotNull { visit ->
+            data.positions[visit.topic.ref.id]?.entry?.takeIf { it.topic.id == visit.topic.ref.id }?.cacheKey
+        }.take(16)
+        priority.value = (recent + data.bookmarks.take(24).map { PageKey.Read(it.ref).cacheKey }).distinct()
     }
 
     private fun load(): AccountData {
@@ -49,24 +79,20 @@ internal class AccountRecords(private val files: SecureFiles, private val slot: 
         }
     }
 
-    suspend fun read(): AccountData = mutex.withLock { storage { load().also(::remember) } }
+    override suspend fun read(): AccountData = mutex.withLock { storage { load().also(::remember) } }
 
-    suspend fun update(transform: (AccountData) -> AccountData) = mutex.withLock {
+    override suspend fun update(transform: (AccountData) -> AccountData) = mutex.withLock {
         storage {
-            val data = transform(load())
+            val original = load()
+            val data = transform(original)
             check(data.version == 1)
+            if (data == original) return@storage original.also(::remember)
             val bytes = Json.encodeToString(data).encodeToByteArray()
             files.writeRecords(slot, bytes)
             check(bytes.contentEquals(files.readRecords(slot)))
             remember(data)
+            data
         }
-    }
-
-    override suspend fun all() = read().bookmarks
-
-    override suspend fun set(topic: Topic, saved: Boolean) = update { data ->
-        val others = data.bookmarks.filterNot { it.ref.id == topic.ref.id }
-        data.withBookmarks(if (saved) listOf(topic) + others else others)
     }
 
     /** The caller has already authenticated the original v0.1 ticket against the live homepage. */

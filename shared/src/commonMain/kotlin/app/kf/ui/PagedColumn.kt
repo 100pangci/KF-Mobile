@@ -28,7 +28,8 @@ internal fun <T, P : ForumPage> PagedColumn(
     content: PageRows<T>,
     header: (@Composable () -> Unit)? = null,
     leading: List<PageRow<T>> = emptyList(),
-    render: @Composable (T) -> Unit,
+    restoring: @Composable (LazyListState, List<String>) -> Boolean = { _, _ -> false },
+    render: @Composable (PageRow<T>) -> Unit,
 ) {
     val list = rememberLazyListState()
     val hasHeader = header != null
@@ -48,13 +49,13 @@ internal fun <T, P : ForumPage> PagedColumn(
             else if (load.pages.isNotEmpty()) add(Line("end", load.pages.last().number, Kind.End))
         }
     }
-    TrackWindow(list, lines, loader, load)
+    if (!restoring(list, remember(lines) { lines.map { it.key } })) TrackWindow(list, lines, loader, load)
     LazyColumn(Modifier.fillMaxSize(), state = list) {
         items(lines, key = { it.key }, contentType = { it.kind }) { line ->
             val n = line.page
             when (line.kind) {
                 Kind.Heading -> header?.invoke()
-                Kind.Row -> render(checkNotNull(line.row).item)
+                Kind.Row -> render(checkNotNull(line.row))
                 Kind.Error -> load.failures[n]?.let { Failure(it) { loader.retry(n) } }
                 Kind.Boundary -> Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically) {

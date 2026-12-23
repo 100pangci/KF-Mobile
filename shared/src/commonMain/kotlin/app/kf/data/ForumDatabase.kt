@@ -84,5 +84,19 @@ internal class ForumDatabase(
         Unit
     }
 
+    override suspend fun keys(): Set<String> = query {
+        prepare("SELECT id FROM pages_v1 WHERE id LIKE 'r2:%'").use { sql ->
+            buildSet { while (sql.step()) add(sql.getText(0)) }
+        }
+    }
+
+    override suspend fun removeTopic(topicId: Long) = query {
+        prepare("DELETE FROM pages_v1 WHERE id LIKE ?").use { sql ->
+            sql.bindText(1, "r2:$topicId:%")
+            sql.step()
+        }
+        Unit
+    }
+
     suspend fun close() = mutex.withLock { storage { connection?.close(); connection = null } }
 }

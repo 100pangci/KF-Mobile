@@ -71,6 +71,9 @@ class SecondPassTest {
         assertEquals(30, page.posts.single().number)
         assertEquals(PostId.Reply(123), page.posts.single().id)
         assertEquals(read.copy(page = 3, origin = 1, blankToRead = true), page.next)
+        assertEquals(4, page.last?.page)
+        assertEquals(setOf(1, 3, 4), page.links.map { it.page }.toSet())
+        assertEquals(read.copy(page = 2), page.source)
         assertEquals("${ROOT}read.php?tid=2&sf=abc&fpage=1&toread=&page=1", assertNotNull(page.previous).address())
         assertEquals("${ROOT}read.php?tid=2&sf=abc&fpage=1&toread=&page=3", assertNotNull(page.next).address())
     }
@@ -99,6 +102,28 @@ class SecondPassTest {
         fun id(raw: String) = (ForumParser.parse(read, reply.replace("pid123", raw)) as ForumPage.Reading).posts.single().id
         assertEquals(PostId.Original, id("pidtpc"))
         for (raw in listOf("", "123", "pid", "pid0", "pid-3", "pid123x", "pid9223372036854775808")) assertNull(id(raw))
+    }
+
+    @Test fun quoteNavigationRequiresAnExplicitTargetAndNeverUsesAnActionUrl() {
+        fun parse(html: String) = (ForumParser.parse(read, html) as ForumPage.Reading).posts.single()
+        val author = parse(reply)
+        assertEquals(82L, author.authorId)
+        assertNull(parse(reply.replace("action=show", "action=edit")).authorId)
+        assertNull(parse(reply.replace("uid=82", "uid=0")).authorId)
+        fun quote(href: String) = (parse(reply.replace("Quote:", "Quote: <a href='$href'>原回复</a>"))
+            .content.first() as Block.Quote).target
+        val url = "read.php?tid=3&amp;sf=def&amp;toread=&amp;page=7#pid91"
+        assertEquals(PostLink(null, PostId.Reply(91)), quote("#pid91"))
+        assertEquals(PostLink(PageKey.Read(TopicRef(3, "def"), 7, blankToRead = true), PostId.Reply(91)), quote(url))
+        for (bad in listOf(url.substringBefore('#'), "https://wrong.example/$url", "#pid0", "#4", "login.php#pid91",
+            url.replace("page=7", "page=e"), url.replace("sf=def", "sf=def&amp;action=buy"),
+            url.replace("toread=", "toread=1"), url.replace("page=7", "page=2&amp;page=3"))) assertNull(quote(bad))
+        assertNull((author.content.first() as Block.Quote).target)
+        val nested = reply.replace("<fieldset><legend>Quote:", "<blockquote><fieldset><legend>Quote: <a href='#pid91'>目标</a>")
+            .replace("</fieldset>示例正文", "</fieldset></blockquote>示例正文")
+        assertNull(assertIs<Block.Quote>(parse(nested).content.first()).target)
+        val link = parse(reply.replace("示例正文", "<a href='$url'>另一主题</a>")).content.last()
+        assertEquals(quote(url), assertIs<Block.TopicLink>(link).target)
     }
 
     @Test fun menuSearchAndFiltersCannotBecomeTopicsOrTheNextUnfilteredPage() {

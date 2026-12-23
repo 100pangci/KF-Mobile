@@ -1,6 +1,6 @@
 package app.kf.presentation
 
-import app.kf.data.Bookmarks
+import app.kf.data.LibraryStore
 import app.kf.data.ForumRepository
 import app.kf.domain.Board
 import app.kf.domain.ForumPage.Home
@@ -13,20 +13,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlin.uuid.Uuid
 
 internal enum class Tab(val label: String) { Feed("动态"), Boards("版块"), Saved("收藏") }
 
-internal data class Navigation(val tab: Tab = Tab.Feed, val board: Board? = null, val topic: Topic? = null) {
+internal data class Navigation(val tab: Tab = Tab.Feed, val board: Board? = null, val topic: Topic? = null, val step: Int = 0) {
     val atRoot get() = topic == null && board == null
 }
 
 internal class Reader(
     private val scope: CoroutineScope,
     repository: ForumRepository,
-    private val bookmarks: Bookmarks,
+    records: LibraryStore,
     private val imageNamespace: String = Uuid.random().toString(),
     expired: () -> Unit,
 ) {
@@ -35,17 +33,22 @@ internal class Reader(
     val reading = PageLoader<Reading>(scope, repository, expired) { it as Reading }
     private val route = MutableStateFlow(Navigation())
     val navigation = route.asStateFlow()
-    private val saved = MutableStateFlow<List<Topic>>(emptyList())
-    val favorites = saved.asStateFlow()
-    private val bookmarkFailure = MutableStateFlow<Problem?>(null)
-    val bookmarkProblem = bookmarkFailure.asStateFlow()
-    private val writing = Mutex()
     private val warning = MutableStateFlow<Problem?>(null)
     val notice = warning.asStateFlow()
+    val library = Library(scope, records, ::warn)
+    val favorites = library.favorites
+    val bookmarkProblem = library.problem
+    val cached = repository.cached
+    private var sequence = 0
+    val journey = ReadingJourney(scope, repository, reading, library, expired, ::warn) { topic ->
+        route.value = route.value.copy(topic = topic, step = ++sequence)
+    }
 
     init {
         home.open(PageKey.Home)
-        updateBookmarks(null)
+        scope.launch {
+            try { repository.refreshIndex() } catch (e: Exception) { warn(e.problem()) }
+        }
     }
 
     fun select(tab: Tab) {
@@ -60,18 +63,20 @@ internal class Reader(
         listing.open(PageKey.Listing(board.id))
     }
 
-    fun open(topic: Topic) {
+    fun open(topic: Topic) = enter(topic, resume = false)
+    fun resume(topic: Topic) = enter(topic, resume = true)
+
+    private fun enter(topic: Topic, resume: Boolean) {
         if (route.value.board == null) home.pause() else listing.pause()
-        route.value = route.value.copy(topic = topic)
-        reading.open(PageKey.Read(topic.ref))
+        journey.start(topic, resume)
     }
 
     fun back() {
         val current = route.value
         when {
             current.topic != null -> {
-                route.value = current.copy(topic = null)
-                reading.reset()
+                if (journey.back()) return
+                route.value = current.copy(topic = null, step = 0)
                 if (current.board != null) listing.resume() else if (current.tab != Tab.Saved) home.resume()
             }
             current.board != null -> {
@@ -90,23 +95,14 @@ internal class Reader(
     }
     fun dismiss() { warning.value = null }
     fun warn(problem: Problem) { warning.value = problem }
-    fun toggle(topic: Topic) = updateBookmarks(topic)
-    fun retryBookmarks() = updateBookmarks(null)
+    fun toggle(topic: Topic) = library.toggle(topic)
+    fun retryBookmarks() = library.reload()
     fun imageKey(address: String) = "$imageNamespace:$address"
 
-    private fun updateBookmarks(topic: Topic?) {
-        scope.launch {
-            writing.withLock {
-                try {
-                    if (topic != null) bookmarks.set(topic, saved.value.none { it.ref.id == topic.ref.id })
-                    saved.value = bookmarks.all()
-                    bookmarkFailure.value = null
-                } catch (e: Exception) {
-                    val issue = e.problem()
-                    if (topic == null || issue == Problem.UserData) bookmarkFailure.value = issue
-                    warning.value = issue
-                }
-            }
-        }
+    fun refreshEntry(topic: Topic) {
+        val home = home.state.value.value
+        val latest = listing.state.value.pages.topicRows().rows.map { it.item } +
+            home?.let { it.feed + it.fresh + it.promoted }.orEmpty()
+        journey.refreshEntry(latest.firstOrNull { it.ref.id == topic.ref.id } ?: topic)
     }
 }

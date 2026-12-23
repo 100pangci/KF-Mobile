@@ -29,12 +29,15 @@ internal fun bodyBlocks(body: Element): List<Block> = buildList {
         when (tag) {
             "br" -> buffer.append('\n')
             "fieldset", "blockquote" -> {
-                val legend = node.selectFirst("legend")?.text().orEmpty()
+                val caption = node.children().singleOrNull { it.tagName() == "legend" }
+                val legend = caption?.text().orEmpty()
                 val text = node.text().removePrefix(legend).trim()
                 if (text.isNotEmpty()) {
                     flush()
-                    add(if (tag == "blockquote" || legend.startsWith("quote", true)) Block.Quote(text)
-                    else Block.Text(node.text()))
+                    if (tag == "blockquote" || legend.startsWith("quote:", true)) {
+                        val link = caption?.select("a[href]")?.singleOrNull()?.attr("href")?.postLink()
+                        add(Block.Quote(text, link?.takeIf { it.post != null }))
+                    } else add(Block.Text(node.text()))
                 }
             }
             "img" -> {
@@ -50,9 +53,14 @@ internal fun bodyBlocks(body: Element): List<Block> = buildList {
                 }
             }
             "a" -> {
-                val destination = https(node.attr("href"))
+                val href = node.attr("href")
+                val destination = https(href)
+                val topic = href.postLink()
                 val label = node.text()
-                if (destination != null && !destination.local() && label.isNotBlank()) {
+                if (topic != null && label.isNotBlank()) {
+                    flush()
+                    add(Block.TopicLink(label, topic))
+                } else if (destination != null && !destination.local() && label.isNotBlank()) {
                     flush()
                     add(Block.Link(label, destination.toString()))
                 } else node.childNodes().forEach { visit(it, depth + 1) }
