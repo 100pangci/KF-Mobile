@@ -5,6 +5,24 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class Board(val id: Long, val title: String, val group: String)
 
+@Serializable
+enum class BoardOrder { Published, Replied }
+
+/** Site controls are replacement links. Never carry a previous choice across an unrelated link. */
+@Serializable
+data class BoardFilter(val category: Long? = null, val order: BoardOrder? = null) {
+    init { require(category == null || category > 0) }
+    internal val suffix get() = if (category == null && order == null) "" else ":${category ?: 0}:${order?.name.orEmpty()}"
+}
+
+@Serializable
+data class BoardOption(val label: String, val filter: BoardFilter)
+
+@Serializable
+data class MemberRef(val uid: Long, internal val locator: String? = null) {
+    override fun toString() = "MemberRef"
+}
+
 /** The locator travels with a reference. Only the site adapter interprets it. */
 @Serializable
 data class TopicRef(val id: Long, internal val locator: String) {
@@ -20,6 +38,8 @@ data class Topic(
     val activity: String? = null,
     val replies: Int? = null,
     val pinned: Boolean = false,
+    val member: MemberRef? = null,
+    val source: PageKey.Listing? = null,
 )
 
 @Serializable
@@ -78,6 +98,7 @@ data class PostLink(val page: PageKey.Read?, val post: PostId? = null)
 data class Post(
     val number: Int?, val author: String?, val time: String?, val content: List<Block>,
     val id: PostId? = null, val authorId: Long? = null,
+    val member: MemberRef? = null,
 )
 
 @Serializable
@@ -94,6 +115,7 @@ sealed interface ForumPage {
 
     @Serializable data class Threads(
         val topics: List<Topic>, override val next: PageKey.Listing?, override val previous: PageKey.Listing? = null,
+        val options: List<BoardOption> = emptyList(), val canPost: Boolean = false,
     ) : ForumPage
     @Serializable data class Reading(
         val title: String?, val board: String?, val posts: List<Post>, override val next: PageKey.Read?,
@@ -112,8 +134,10 @@ sealed interface PageKey {
     }
     @Serializable data class Listing(
         val boardId: Long, override val page: Int = 1, internal val explicitFirst: Boolean = false,
+        val filter: BoardFilter = BoardFilter(),
     ) : PageKey {
-        override val cacheKey get() = "b:$boardId:$page"
+        override val cacheKey get() = "b:$boardId:$page${filter.suffix}"
+        internal fun sameList(other: Listing) = boardId == other.boardId && filter == other.filter
     }
     @Serializable data class Read(
         val topic: TopicRef, override val page: Int = 1, internal val origin: Int? = null,

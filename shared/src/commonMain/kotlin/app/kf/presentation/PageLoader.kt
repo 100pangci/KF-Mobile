@@ -185,7 +185,7 @@ internal class PageLoader<T : ForumPage>(
         if (candidate == null || candidate.page < 1 || candidate.page - page.number != delta) return null
         val matches = when (val root = entry) {
             is PageKey.Read -> candidate is PageKey.Read && root.topic.id == candidate.topic.id
-            is PageKey.Listing -> candidate is PageKey.Listing && root.boardId == candidate.boardId
+            is PageKey.Listing -> candidate is PageKey.Listing && root.sameList(candidate)
             else -> false
         }
         return candidate.takeIf { matches }

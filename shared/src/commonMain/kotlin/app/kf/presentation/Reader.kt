@@ -3,6 +3,8 @@ package app.kf.presentation
 import app.kf.data.LibraryStore
 import app.kf.data.ForumRepository
 import app.kf.domain.Board
+import app.kf.domain.BoardFilter
+import app.kf.domain.BoardOption
 import app.kf.domain.ForumPage.Home
 import app.kf.domain.ForumPage.Reading
 import app.kf.domain.ForumPage.Threads
@@ -19,7 +21,10 @@ import kotlin.uuid.Uuid
 
 internal enum class Tab(val label: String) { Feed("动态"), Boards("版块"), Saved("收藏") }
 
-internal data class Navigation(val tab: Tab = Tab.Feed, val board: Board? = null, val topic: Topic? = null, val step: Int = 0) {
+internal data class Navigation(
+    val tab: Tab = Tab.Feed, val board: Board? = null, val topic: Topic? = null, val step: Int = 0,
+    val filter: BoardFilter = BoardFilter(),
+) {
     val atRoot get() = topic == null && board == null
 }
 
@@ -34,6 +39,8 @@ internal class Reader(
     val listing = PageLoader<Threads>(scope, repository, expired) { it as Threads }
     val reading = PageLoader<Reading>(scope, repository, expired) { it as Reading }
     private val route = MutableStateFlow(Navigation())
+    private var previousOptions = emptyList<BoardOption>()
+    fun options() = listing.state.value.value?.options ?: previousOptions
     val navigation = route.asStateFlow()
     private val warning = MutableStateFlow<Problem?>(null)
     val notice = warning.asStateFlow()
@@ -73,8 +80,19 @@ internal class Reader(
     fun open(board: Board) {
         home.pause()
         library.visit(board)
-        route.value = route.value.copy(board = board)
+        previousOptions = emptyList()
+        route.value = route.value.copy(board = board, filter = BoardFilter())
         listing.open(PageKey.Listing(board.id))
+    }
+
+    fun filterBy(filter: BoardFilter) {
+        val current = route.value
+        val board = current.board ?: return
+        if (current.topic != null || current.filter == filter) return
+        previousOptions = options()
+        if (filter != BoardFilter() && previousOptions.none { it.filter == filter }) return
+        route.value = current.copy(filter = filter)
+        listing.open(PageKey.Listing(board.id, filter = filter))
     }
 
     fun followBoard(key: PageKey.Listing, label: String) {
@@ -86,7 +104,8 @@ internal class Reader(
         val parent = pages.pages.firstOrNull { it.number == pages.focus }?.key as? PageKey.Listing
         journey.visitBoard(BoardOrigin(current.board, parent))
         library.visit(board)
-        route.value = current.copy(topic = null, board = board, step = 0)
+        previousOptions = emptyList()
+        route.value = current.copy(topic = null, board = board, step = 0, filter = key.filter)
         listing.open(key)
     }
 
@@ -109,7 +128,8 @@ internal class Reader(
             current.board != null -> {
                 val origin = journey.boardOrigin()
                 listing.reset()
-                route.value = current.copy(board = origin?.parent)
+                previousOptions = emptyList()
+                route.value = current.copy(board = origin?.parent, filter = origin?.page?.filter ?: BoardFilter())
                 if (origin != null) {
                     origin.parent?.let {
                         listing.open(origin.page ?: PageKey.Listing(it.id), paused = true)

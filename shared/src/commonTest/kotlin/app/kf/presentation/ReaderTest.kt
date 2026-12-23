@@ -33,6 +33,37 @@ class ReaderTest {
     private val first = ForumPage.Threads(listOf(topic), PageKey.Listing(1, 2))
     private val home = ForumPage.Home(listOf(board), listOf(topic), emptyList(), emptyList())
 
+    @Test fun switchingFiltersCancelsLateDataAndRestoresOnlyTheSelectedWindow() = runTest {
+        val store = Memory()
+        val delayed = CompletableDeferred<Unit>()
+        val category = BoardFilter(4)
+        val order = BoardFilter(order = BoardOrder.Replied)
+        val base = first.copy(options = listOf(BoardOption("分类", category), BoardOption("排序", order)))
+        val repo = ForumRepository(backgroundScope, store, { key ->
+            when (key) {
+                PageKey.Home -> home
+                is PageKey.Read -> ForumPage.Reading("例", null, emptyList(), null)
+                is PageKey.Listing -> when (key.filter) {
+                    category -> { withContext(NonCancellable) { delayed.await() }; base }
+                    order -> base.copy(topics = listOf(other)) // Deliberately supplies an unfiltered neighbour.
+                    else -> base
+                }
+            }
+        })
+        val reader = Reader(backgroundScope, repo, store) { fail() }
+        reader.open(board); runCurrent()
+        reader.filterBy(category); runCurrent()
+        reader.filterBy(order); runCurrent()
+        delayed.complete(Unit); runCurrent()
+        assertNull(reader.listing.state.value.next)
+        assertEquals(other, reader.listing.state.value.value?.topics?.single())
+        assertFalse(store.pages.containsKey(PageKey.Listing(1, filter = category).cacheKey))
+        reader.open(other); runCurrent(); reader.back()
+        assertEquals(order, reader.navigation.value.filter)
+        reader.filterBy(BoardFilter()); runCurrent()
+        assertEquals(base, reader.listing.state.value.value)
+    }
+
     @Test fun additionsCompareTopicIdsAcrossDifferentFeedsWithoutGuessingReplyCounts() = runTest {
         val store = Memory()
         var result = home

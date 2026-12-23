@@ -1,6 +1,8 @@
 package app.kf.site
 
 import app.kf.domain.Board
+import app.kf.domain.BoardFilter
+import app.kf.domain.BoardOption
 import app.kf.domain.ForumFailure
 import app.kf.domain.ForumPage
 import app.kf.domain.PageKey
@@ -55,7 +57,7 @@ internal object ForumParser {
     }
 
     // A post author's profile, a duplicate menu or a malformed link cannot identify the viewer.
-    private fun owner(doc: Document): Long? {
+    internal fun owner(doc: Document): Long? {
         val link = doc.select(".topmenuo a[href]").singleOrNull {
             val label = it.text()
             "我的" in label && "资料" in label && it.closest(".k_flr, .k_flr_body, .indexlbtc, .k_thlist, .rightboxa") == null
@@ -95,6 +97,18 @@ internal object ForumParser {
     }
 
     private fun listing(doc: Document, key: PageKey.Listing): ForumPage.Threads {
+        val options = doc.select(".pages a[href]").mapNotNull { a ->
+            if (a.closest(".k_thlist,.k_flr") != null) return@mapNotNull null
+            val url = a.attr("href").route("thread.php") ?: return@mapNotNull null
+            if (url.parameters["page"] != null) return@mapNotNull null
+            val filter = url.boardFilter(key.boardId)?.takeUnless { it == BoardFilter() } ?: return@mapNotNull null
+            BoardOption(a.text().nonEmpty() ?: return@mapNotNull null, filter)
+        }.distinctBy { it.filter }
+        val canPost = doc.select("a[href]").any { a ->
+            a.closest(".k_thlist,.k_flr") == null && a.attr("href").route("post.php")?.let {
+                it.only("fid") && it.number("fid") == key.boardId
+            } == true
+        }
         val topics = doc.select(".k_thlist a.k_tt").mapNotNull { link ->
             val row = link.closest("tr") ?: return@mapNotNull null
             val cells = row.select("td")
@@ -103,11 +117,14 @@ internal object ForumParser {
                 link.ref() ?: return@mapNotNull null, link.text().nonEmpty() ?: return@mapNotNull null,
                 category, row.label(".bl"), cells.getOrNull(3)?.text()?.nonEmpty(),
                 cells.getOrNull(1)?.label("li a")?.toIntOrNull(), row.select(".k_statusmark").any { "顶" in it.text() },
+                row.select("a.bl[href]").singleOrNull()?.attr("href")?.memberRef(), key,
             )
         }.distinctBy { it.ref.id }
-        if (topics.isEmpty()) fail(doc)
+        if (topics.isEmpty() && (doc.selectFirst(".k_thlist .k_tt") != null || doc.select(".k_thlist td").none {
+                it.text().trim() in setOf("暂无主题", "没有符合条件的主题")
+            })) fail(doc)
         val links = doc.neighbors("thread.php", key)
-        return ForumPage.Threads(topics, links[key.page + 1], links[key.page - 1])
+        return ForumPage.Threads(topics, links[key.page + 1], links[key.page - 1], options, canPost)
     }
 
     private fun reading(doc: Document, key: PageKey.Read): ForumPage.Reading {
@@ -116,8 +133,9 @@ internal object ForumParser {
             val body = floor.selectFirst(".k_flr_body")?.takeIf { it.closest(".k_flr") === floor } ?: return@mapNotNull null
             val number = floor.selectFirst(".k_flr_no")?.attr("data-no")?.toIntOrNull()?.takeIf { it >= 0 }
             val author = floor.select("a.k_flr_name[href]").singleOrNull { it.closest(".k_flr_body") == null }
+            val member = author?.attr("href")?.memberRef()
             Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body),
-                floor.attr("id").postId(), author?.attr("href")?.authorId())
+                floor.attr("id").postId(), member?.uid, member)
         }
         if (posts.isEmpty()) {
             // A permission notice inside a damaged post is not a denial for the whole topic.
@@ -148,7 +166,7 @@ internal object ForumParser {
     private fun Element.label(selector: String) = selectFirst(selector)?.text()?.nonEmpty()
     private fun String.nonEmpty() = trim().takeIf { it.isNotBlank() }
 
-    private fun fail(doc: Document, fallback: Problem = Problem.Changed): Nothing {
+    internal fun fail(doc: Document, fallback: Problem = Problem.Changed): Nothing {
         val text = doc.text()
         throw ForumFailure(when {
             "验证码" in text || "安全验证" in text -> Problem.Verification

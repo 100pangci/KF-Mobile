@@ -72,9 +72,9 @@ private fun ReaderShell(
             restoreFocus = false
         }
     }
-    DisposableEffect(nav.board?.id) {
-        val id = nav.board?.id
-        onDispose { if (id != null) holder.removeState("board-$id") }
+    val boardKey = nav.board?.let { "board-${it.id}${nav.filter.suffix}" }
+    DisposableEffect(boardKey) {
+        onDispose { if (boardKey != null) holder.removeState(boardKey) }
     }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(notice) {
@@ -118,7 +118,7 @@ private fun ReaderShell(
                 when {
                     settings -> SettingsScreen(model, reader, supportsDynamic, save)
                     nav.topic != null -> key(nav.step) { TopicScreen(reader, nav.topic) }
-                    nav.board != null -> holder.SaveableStateProvider("board-${nav.board.id}") { ListingScreen(reader) }
+                    boardKey != null -> holder.SaveableStateProvider(boardKey) { ListingScreen(reader) }
                     else -> holder.SaveableStateProvider(nav.tab.name) {
                         when (nav.tab) {
                             Tab.Saved -> {
