@@ -21,6 +21,9 @@ internal class OfflineForum : AutoCloseable {
     val topic = Topic(TopicRef(2, "abc"), "示例主题")
     val board = Board(1, "示例版", "讨论")
     @Volatile var expire = false
+    @Volatile var uid: Long? = 71L
+    @Volatile var homeStatus = HttpStatusCode.OK
+    @Volatile var verifiedLegacyCookie = false
     @Volatile var revision = 1
     @Volatile var omitFirstReply = false
     @Volatile var onRead: suspend () -> Unit = {}
@@ -34,7 +37,11 @@ internal class OfflineForum : AutoCloseable {
                     "<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>跳转</a>",
                     headers = headersOf(HttpHeaders.SetCookie, "sample=example; Secure; Max-Age=3600; Path=/"),
                 )
-                "/index.php" -> respond(Samples.Home)
+                "/index.php" -> {
+                    if (request.headers[HttpHeaders.Cookie] == "sample=legacy") verifiedLegacyCookie = true
+                    val menu = uid?.let { "<div class=topmenuo><a href='profile.php?action=show&amp;uid=$it'>我的资料</a></div>" }.orEmpty()
+                    respond(menu + Samples.Home, homeStatus)
+                }
                 "/thread.php" -> respond(Samples.Listing.replace("顶", "").substringBefore("<ul class=\"pages\""))
                 "/read.php" -> {
                     onRead()

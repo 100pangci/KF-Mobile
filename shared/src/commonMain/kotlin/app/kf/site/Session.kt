@@ -1,9 +1,11 @@
 package app.kf.site
 
 import io.ktor.http.parseServerSetCookieHeader
+import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.time.Clock
+import kotlin.time.TimeSource
 
 /** Single HTTPS origin. Never used by the image loader or external links. */
 internal class Session(private val clock: Clock = Clock.System) {
@@ -12,6 +14,13 @@ internal class Session(private val clock: Clock = Clock.System) {
 
     private val entries = mutableMapOf<String, Value>()
     private val now get() = clock.now().toEpochMilliseconds()
+    private var lastRequest: TimeSource.Monotonic.ValueTimeMark? = null
+
+    // Authentication, browsing and cache replacement may use different clients in one session.
+    suspend fun awaitRequestSlot() {
+        lastRequest?.let { delay(900L - it.elapsedNow().inWholeMilliseconds) }
+        lastRequest = TimeSource.Monotonic.markNow()
+    }
 
     fun receive(headers: List<String>) {
         for (line in headers) {

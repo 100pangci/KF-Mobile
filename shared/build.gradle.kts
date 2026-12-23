@@ -38,7 +38,10 @@ kotlin {
             implementation(libs.coil.compose)
             implementation(libs.coil.network)
         }
-        androidMain.dependencies { implementation(libs.ktor.okhttp) }
+        androidMain.dependencies {
+            implementation(libs.ktor.okhttp)
+            implementation(libs.coil.base)
+        }
         getByName("androidDeviceTest").dependencies {
             implementation(libs.android.test.runner)
             implementation(libs.android.compose.test)

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.uuid.Uuid
 
 internal enum class Tab(val label: String) { Feed("动态"), Boards("版块"), Saved("收藏") }
 
@@ -26,6 +27,7 @@ internal class Reader(
     private val scope: CoroutineScope,
     repository: ForumRepository,
     private val bookmarks: Bookmarks,
+    private val imageNamespace: String = Uuid.random().toString(),
     expired: () -> Unit,
 ) {
     val home = PageLoader<Home>(scope, repository, expired) { _, page -> page as Home }
@@ -44,6 +46,8 @@ internal class Reader(
     val navigation = route.asStateFlow()
     private val saved = MutableStateFlow<List<Topic>>(emptyList())
     val favorites = saved.asStateFlow()
+    private val bookmarkFailure = MutableStateFlow<Problem?>(null)
+    val bookmarkProblem = bookmarkFailure.asStateFlow()
     private val writing = Mutex()
     private val warning = MutableStateFlow<Problem?>(null)
     val notice = warning.asStateFlow()
@@ -89,7 +93,10 @@ internal class Reader(
         }
     }
     fun dismiss() { warning.value = null }
+    fun warn(problem: Problem) { warning.value = problem }
     fun toggle(topic: Topic) = updateBookmarks(topic)
+    fun retryBookmarks() = updateBookmarks(null)
+    fun imageKey(address: String) = "$imageNamespace:$address"
 
     private fun updateBookmarks(topic: Topic?) {
         scope.launch {
@@ -97,8 +104,11 @@ internal class Reader(
                 try {
                     if (topic != null) bookmarks.set(topic, saved.value.none { it.ref.id == topic.ref.id })
                     saved.value = bookmarks.all()
+                    bookmarkFailure.value = null
                 } catch (e: Exception) {
-                    warning.value = e.problem()
+                    val issue = e.problem()
+                    if (topic == null || issue == Problem.UserData) bookmarkFailure.value = issue
+                    warning.value = issue
                 }
             }
         }

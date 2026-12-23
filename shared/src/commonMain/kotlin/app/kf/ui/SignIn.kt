@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.sp
 import app.kf.presentation.AppState
 
 @Composable
-internal fun SignIn(state: AppState.SignIn, submit: (String, String) -> Unit) {
+internal fun SignIn(state: AppState.SignIn, submit: (String, String) -> Unit, deleteLocal: (String?) -> Unit) {
     var name by remember { mutableStateOf("") }
     val secret = remember { TextFieldState() }
     val focus = LocalFocusManager.current
@@ -59,6 +59,8 @@ internal fun SignIn(state: AppState.SignIn, submit: (String, String) -> Unit) {
             state.problem?.let {
                 Text(it.message, Modifier.padding(top = 12.dp), color = colors.error, style = MaterialTheme.typography.bodyMedium)
             }
+            if (state.isolated) Text("旧版收藏已隔离，无法自动迁移到新登录的账号。",
+                Modifier.padding(top = 12.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(24.dp))
             Button(::login, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = enabled) {
                 if (state.busy) {
@@ -67,8 +69,9 @@ internal fun SignIn(state: AppState.SignIn, submit: (String, String) -> Unit) {
                 }
                 Text(if (state.busy) "正在登录" else "登录", fontSize = 16.sp)
             }
-            Text("非官方客户端 · 仅在本机保存加密会话，不保存密码", Modifier.padding(top = 16.dp),
+            Text("非官方客户端 · 会话与收藏在本机加密保存，不保存密码", Modifier.padding(top = 16.dp),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            if (state.accounts.isNotEmpty() || state.isolated) AccountManager(state, deleteLocal)
             Spacer(Modifier.height(48.dp))
         }
     }

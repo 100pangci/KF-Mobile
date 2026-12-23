@@ -109,5 +109,7 @@ internal val Problem.message get() = when (this) {
     Problem.Expired -> "登录已过期，请重新登录"
     Problem.Changed -> "页面格式有变化，暂时无法读取"
     Problem.Storage -> "无法读写本机数据，请检查存储空间"
+    Problem.UserData -> "本机记录无法读取，原件已保留。请重试或更新应用。若加密密钥已丢失，记录无法恢复。"
+    Problem.UnknownOwner -> "无法确认旧会话所属账号，收藏尚未迁移"
     Problem.Unexpected -> "读取失败，请重试"
 }

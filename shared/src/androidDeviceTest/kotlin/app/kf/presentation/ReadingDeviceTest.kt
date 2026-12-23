@@ -17,6 +17,28 @@ class ReadingDeviceTest {
 
     @After fun close() = forum.close()
 
+    @Test fun logoutAndDeleteRequireSeparateConfirmationsAndHideTopicTitles() {
+        val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
+        val label = "本机账号 · ${forum.files.accountSlot(71).take(8).uppercase()}"
+        ui.setContent { KfApp(forum.model, handleBack = { _, _ -> }) }
+        ui.runOnIdle { reader.toggle(forum.topic) }
+        ui.waitUntil(10_000) { reader.favorites.value.isNotEmpty() }
+        ui.onNodeWithContentDescription("更多").performClick()
+        ui.onNodeWithText(label).assertIsDisplayed()
+        ui.onNodeWithText("退出登录").performClick()
+        ui.onNodeWithText("退出").performClick()
+        ui.waitUntil(10_000) { forum.model.state.value is AppState.SignIn }
+        ui.onNodeWithText("管理本机数据").performClick()
+        ui.onNodeWithText(label).performClick()
+        ui.onNodeWithText(forum.topic.title, substring = true).assertDoesNotExist()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText(label).performClick()
+        ui.onNodeWithText("永久删除").performClick()
+        ui.waitUntil(10_000) { (forum.model.state.value as? AppState.SignIn)?.accounts?.isEmpty() == true }
+        ui.onNodeWithText("管理本机数据").assertDoesNotExist()
+        assertTrue(forum.files.listAccounts().isEmpty())
+    }
+
     private fun visibleNumbers(): List<Int> = ui.onAllNodes(hasText(" 楼", substring = true))
         .fetchSemanticsNodes().filter { it.boundsInRoot.height > 0f }.mapNotNull { node ->
             node.config[SemanticsProperties.Text].first().text.removeSuffix(" 楼").toIntOrNull()

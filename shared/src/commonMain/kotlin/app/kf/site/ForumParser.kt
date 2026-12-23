@@ -43,14 +43,30 @@ internal object ForumParser {
             doc.select("a[href]").none { it.attr("href").route("index.php") != null }) fail(doc, Problem.Login)
     }
 
-    fun parse(key: PageKey, html: String): ForumPage {
+    fun parse(key: PageKey, html: String, checkOwner: (Long?) -> Unit = {}): ForumPage {
         val doc = Ksoup.parse(html)
         if (doc.selectFirst(loginForm) != null) fail(doc, Problem.Expired)
-        return when (key) {
+        val page = when (key) {
             PageKey.Home -> home(doc)
             is PageKey.Listing -> listing(doc, key)
             is PageKey.Read -> reading(doc, key)
         }
+        checkOwner(owner(doc))
+        return page
+    }
+
+    // A post author's profile, a duplicate menu or a malformed link cannot identify the viewer.
+    private fun owner(doc: Document): Long? {
+        val link = doc.select(".topmenuo a[href]").singleOrNull {
+            val label = it.text()
+            "我的" in label && "资料" in label && it.closest(".k_flr, .k_flr_body, .indexlbtc, .k_thlist, .rightboxa") == null
+        } ?: return null
+        val url = link.attr("href").route("profile.php") ?: return null
+        if (url.fragment.isNotEmpty() || url.parameters.names() != setOf("action", "uid") ||
+            url.parameters.getAll("action") != listOf("show")) return null
+        return url.parameters.getAll("uid")?.singleOrNull()?.takeIf { value ->
+            value.isNotEmpty() && value.all { it in '0'..'9' }
+        }?.toLongOrNull()?.takeIf { it > 0 }
     }
 
     private fun home(doc: Document): ForumPage.Home {

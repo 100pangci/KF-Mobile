@@ -1,5 +1,7 @@
 # Phase 1 验证记录
 
+本文记录 v0.1.0 交付包。开发分支的退出行为和缓存上限已更新，详见 [v0.2 B 阶段验证](PHASE_2B.md)。
+
 2026-12-22，Windows、JDK 21、Gradle 9.9.3、Android SDK 37.1。设备为本机 Android 16 / API 36 的 Google APIs x86_64 模拟器，1080 × 2400，420 dpi。启动时使用临时只读副本、3 GB 内存、SwiftShader，测试 Debug 构建。以下为迭代中实际记录的测试，性能数字只适用于这次运行。
 
 ## 编译与自动化检查

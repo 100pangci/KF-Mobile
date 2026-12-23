@@ -17,12 +17,10 @@ import io.ktor.http.Parameters
 import kotlinx.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.time.TimeSource
 
 internal class ForumClient(
     private val session: Session,
@@ -36,29 +34,44 @@ internal class ForumClient(
     },
 ) : AutoCloseable {
     private val access = Mutex()
-    private var lastRequest: TimeSource.Monotonic.ValueTimeMark? = null
+    private var owner: Long? = null
 
-    suspend fun login(user: String, password: String): ForumPage.Home = withContext(Dispatchers.Default) {
+    internal class Login(val home: ForumPage.Home, val uid: Long?)
+
+    fun bindOwner(uid: Long?) { owner = uid }
+
+    suspend fun login(user: String, password: String): Login = withContext(Dispatchers.Default) {
         access.withLock {
-            val form = ForumParser.form(request(LOGIN), user, password)
-            ForumParser.requireLoginResult(request(LOGIN, form))
-            ForumParser.parse(PageKey.Home, request(INDEX)) as ForumPage.Home
+            val form = request(LOGIN) { ForumParser.form(it, user, password) }
+            request(LOGIN, form, ForumParser::requireLoginResult)
+            authenticatedHome()
         }
+    }
+
+    suspend fun verifyLegacySession(): Login = withContext(Dispatchers.Default) {
+        access.withLock { authenticatedHome() }
+    }
+
+    private suspend fun authenticatedHome(): Login = request(INDEX) { html ->
+        val page = ForumParser.parse(PageKey.Home, html) { owner = it }
+        Login(page as ForumPage.Home, owner)
     }
 
     suspend fun fetch(key: PageKey): ForumPage = withContext(Dispatchers.Default) {
-        val html = access.withLock {
-            val body = request(key.address())
+        access.withLock {
+            val page = request(key.address()) { html ->
+                ForumParser.parse(key, html) { observed ->
+                    if (owner != null && observed != null && observed != owner) throw ForumFailure(Problem.Expired)
+                    if (owner != null && observed == null && key == PageKey.Home) throw ForumFailure(Problem.Changed)
+                }
+            }
             persist(session.encode())
-            body
+            page
         }
-        currentCoroutineContext().ensureActive()
-        ForumParser.parse(key, html)
     }
 
-    private suspend fun request(address: String, fields: Parameters? = null): String {
-        lastRequest?.let { delay(900L - it.elapsedNow().inWholeMilliseconds) }
-        lastRequest = TimeSource.Monotonic.markNow()
+    private suspend fun <T> request(address: String, fields: Parameters? = null, parse: (String) -> T): T {
+        session.awaitRequestSlot()
         val response = try {
             http.request(address) {
                 header(HttpHeaders.Accept, "text/html")
@@ -86,8 +99,11 @@ internal class ForumClient(
             )
             else -> throw ForumFailure(Problem.Changed)
         }
+        // A rejected page must not mutate even the in-memory credentials used by the next request.
+        val result = parse(response.bodyAsText())
+        currentCoroutineContext().ensureActive()
         session.receive(response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
-        return response.bodyAsText()
+        return result
     }
 
     override fun close() = http.close()

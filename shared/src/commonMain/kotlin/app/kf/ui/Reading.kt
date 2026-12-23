@@ -51,7 +51,7 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
         }
         if (page != null) {
             itemsIndexed(page.posts, key = { i, post -> "floor-$i-${post.number}" }, contentType = { _, _ -> "post" }) { _, post ->
-                PostContent(post)
+                PostContent(post, reader)
                 DividerInset()
             }
             item("more") { Pagination(load, page.next != null, reader::morePosts, reader.reading::retry) }
@@ -60,7 +60,7 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
 }
 
 @Composable
-private fun PostContent(post: Post) {
+private fun PostContent(post: Post, reader: Reader) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -76,7 +76,7 @@ private fun PostContent(post: Post) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             post.content.forEach { block ->
                 when (block) {
-                    is Block.Text -> Paragraph(block)
+                    is Block.Text -> Paragraph(block, reader)
                     is Block.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(colors.surfaceContainerLow)) {
                         Spacer(Modifier.width(3.dp).fillMaxHeight().background(colors.primary))
                         Text(block.value, Modifier.padding(12.dp), color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 22.sp)
@@ -90,7 +90,7 @@ private fun PostContent(post: Post) {
 }
 
 @Composable
-private fun Paragraph(block: Block.Text) {
+private fun Paragraph(block: Block.Text, reader: Reader) {
     val annotated = remember(block) {
         buildAnnotatedString {
             val chunks = block.value.split('\uFFFC')
@@ -100,10 +100,13 @@ private fun Paragraph(block: Block.Text) {
             }
         }
     }
-    val content = remember(block) {
+    val context = LocalPlatformContext.current
+    val content = remember(block, reader, context) {
         block.emoticons.mapIndexed { index, address ->
+            val key = reader.imageKey(address)
+            val image = ImageRequest.Builder(context).data(address).memoryCacheKey(key).diskCacheKey(key).build()
             "e$index" to InlineTextContent(Placeholder(25.sp, 23.sp, PlaceholderVerticalAlign.TextCenter)) {
-                AsyncImage(address, "表情", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                AsyncImage(image, "表情", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             }
         }.toMap()
     }

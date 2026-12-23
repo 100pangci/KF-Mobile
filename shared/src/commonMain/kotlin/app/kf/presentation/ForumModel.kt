@@ -1,36 +1,38 @@
 package app.kf.presentation
 
-import app.kf.data.ForumDatabase
-import app.kf.data.ForumRepository
-import app.kf.data.SecureFiles
-import app.kf.data.storage
+import app.kf.data.*
+import app.kf.domain.ForumFailure
 import app.kf.domain.PageKey
 import app.kf.domain.Problem
 import app.kf.site.ForumClient
 import app.kf.site.Session
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.uuid.Uuid
 
 internal sealed interface AppState {
     data object Starting : AppState
-    data class SignIn(val busy: Boolean = false, val problem: Problem? = null) : AppState
-    class Active(val reader: Reader) : AppState
+    class SignIn(
+        val busy: Boolean = false,
+        val problem: Problem? = null,
+        val accounts: List<String> = emptyList(),
+        val isolated: Boolean = false,
+    ) : AppState
+    class Active(val reader: Reader, val slot: String?) : AppState
+    class Migration(val problem: Problem) : AppState
+    data object CleanupFailed : AppState
 }
 
 @Serializable
-private class Ticket(val namespace: String, val session: ByteArray)
+private class Ticket(val namespace: String, val session: ByteArray, val owner: Long? = null) {
+    fun restore() = Session().also {
+        it.restore(session)
+        if (it.header().isEmpty()) throw ForumFailure(Problem.Expired)
+    }
+}
 
 class ForumModel internal constructor(
     private val scope: CoroutineScope,
@@ -44,91 +46,245 @@ class ForumModel internal constructor(
     private val current = MutableStateFlow<AppState>(AppState.Starting)
     internal val state = current.asStateFlow()
     private var account: Account? = null
+    private var interrupted: SessionCleanup? = null
 
     init {
-        // The host owns this scope. Rotation retains it, finishing the host releases open handles.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                awaitCancellation()
-            } finally {
-                account?.close()
-            }
+            try { awaitCancellation() } finally { account?.close() }
         }
+        start()
+    }
+
+    private fun start() {
+        current.value = AppState.Starting
         scope.launch {
             try {
-                val ticket = storage { files.readSession()?.let { Json.decodeFromString<Ticket>(it.decodeToString()) } }
-                if (ticket == null) current.value = AppState.SignIn()
-                else {
-                    val session = Session().apply { restore(ticket.session) }
-                    activate(Account(ticket.namespace, session))
+                val pending = storage { files.pendingCleanup() }
+                when {
+                    pending != null -> finishLogout(null, null, pending)
+                    storage { files.hasLegacySession() } -> migrate()
+                    else -> restore()
                 }
             } catch (e: Exception) {
-                current.value = AppState.SignIn(problem = e.problem())
+                e.problem()
+                current.value = AppState.CleanupFailed
             }
+        }
+    }
+
+    private suspend fun restore() {
+        try {
+            val ticket = storage { files.readSession()?.let { Json.decodeFromString<Ticket>(it.decodeToString()) } }
+            when {
+                ticket != null -> activate(newAccount(ticket.restore(), ticket.owner, ticket.namespace))
+                // An interrupted write may leave unverified bookmarks or pages without a ticket.
+                storage { files.hasSessionData() } -> finishLogout(null, null)
+                else -> showLogin()
+            }
+        } catch (e: Exception) {
+            finishLogout(null, e.problem())
+        }
+    }
+
+    private suspend fun showLogin(problem: Problem? = null) {
+        current.value = try {
+            storage { AppState.SignIn(problem = problem, accounts = files.listAccounts(), isolated = files.hasLegacyData()) }
+        } catch (e: Exception) {
+            AppState.SignIn(problem = e.problem())
+        }
+    }
+
+    private suspend fun migrate() {
+        try {
+            val old = storage { Json.decodeFromString<Ticket>(files.readLegacySession().decodeToString()) }
+            val session = old.restore()
+            val verified = createClient(session) {}.use { it.verifyLegacySession() }
+            if (verified.uid == null) throw ForumFailure(Problem.UnknownOwner)
+            connect(session, verified, old.namespace)
+        } catch (e: Exception) {
+            val problem = e.problem()
+            when {
+                problem == Problem.Expired -> isolateLegacy(problem)
+                storage { files.hasLegacySession() } -> current.value = AppState.Migration(problem)
+                else -> showLogin(problem)
+            }
+        }
+    }
+
+    internal fun retryMigration() {
+        if (current.value is AppState.Migration) start()
+    }
+
+    internal fun isolateLegacy() {
+        if (current.value !is AppState.Migration) return
+        current.value = AppState.Starting
+        scope.launch { isolateLegacy(null) }
+    }
+
+    private suspend fun isolateLegacy(reason: Problem?) = withContext(NonCancellable) {
+        try {
+            storage {
+                // A previous import may have staged a v2 ticket before failing to retire v1.
+                files.clearSession()
+                files.discardLegacySession()
+            }
+            showLogin(reason)
+        } catch (e: Exception) {
+            current.value = AppState.Migration(e.problem())
         }
     }
 
     internal fun login(name: String, password: String) {
         val form = current.value as? AppState.SignIn ?: return
         if (form.busy || name.isBlank() || password.isEmpty()) return
-        current.value = AppState.SignIn(busy = true)
+        current.value = AppState.SignIn(busy = true, accounts = form.accounts, isolated = form.isolated)
         scope.launch {
-            val session = Session()
-            val next = Account(Uuid.random().toString(), session)
             try {
-                val page = next.client.login(name, password)
-                storage { files.clear() }
-                next.repository.store(PageKey.Home, page)
-                next.persist(session.encode())
-                activate(next)
+                val session = Session()
+                val verified = createClient(session) {}.use { it.login(name, password) }
+                connect(session, verified)
             } catch (e: Exception) {
-                next.close()
-                current.value = AppState.SignIn(problem = e.problem())
+                showLogin(e.problem())
             }
         }
     }
 
-    private fun activate(next: Account) {
+    private suspend fun newAccount(session: Session, owner: Long?, namespace: String): Account {
+        val slot = owner?.let { storage { files.accountSlot(it) } }
+        return Account(namespace, owner, slot, session)
+    }
+
+    private suspend fun connect(session: Session, verified: ForumClient.Login, legacy: String? = null) {
+        val next = newAccount(session, verified.uid, Uuid.random().toString())
+        try {
+            if (legacy != null) {
+                val slot = checkNotNull(next.slot)
+                if (!storage { files.bindLegacyOwner(slot) }) throw ForumFailure(Problem.UnknownOwner)
+                next.records.migrate(legacy)
+            }
+            // A failed login or interrupted import can leave a partially created session.
+            storage { if (legacy != null || files.hasSessionData()) files.clearSession() }
+            next.repository.store(PageKey.Home, verified.home)
+            next.persist(session.encode())
+            // The original ticket takes precedence at startup until the new copy is durable.
+            if (legacy != null) storage { files.deleteLegacyData() }
+            activate(next)
+        } catch (e: Exception) {
+            next.close()
+            withContext(NonCancellable) { storage { if (files.hasSessionData()) files.clearSession() } }
+            throw e
+        }
+    }
+
+    private fun activate(next: Account, warning: Problem? = null) {
         account = next
-        current.value = AppState.Active(Reader(next.active, next.repository, next.db) { logout(Problem.Expired) })
+        val reader = Reader(next.active, next.repository, next.records, next.namespace) {
+            if (account === next) logout(Problem.Expired)
+        }
+        if (warning != null) reader.warn(warning)
+        current.value = AppState.Active(reader, next.slot)
     }
 
     fun onConnected() {
         (current.value as? AppState.Active)?.reader?.recoverOfflinePages()
     }
 
-    internal fun logout(reason: Problem? = null) {
-        val previous = account ?: return
+    private fun detach(): Account? {
+        val previous = account ?: return null
         account = null
         current.value = AppState.Starting
+        previous.job.cancel()
+        return previous
+    }
+
+    internal fun clearCache() {
+        val previous = detach() ?: return
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
+            val warning = try {
                 withContext(NonCancellable) {
                     previous.close()
-                    storage { files.clear() }
+                    storage { files.clearPages() }
                 }
-                current.value = AppState.SignIn(problem = reason)
+                null
             } catch (e: Exception) {
-                current.value = AppState.SignIn(problem = e.problem())
+                e.problem()
+            }
+            currentCoroutineContext().ensureActive()
+            activate(previous.reopen(), warning)
+        }
+    }
+
+    internal fun logout(reason: Problem? = null, deleteRecords: Boolean = false) {
+        val previous = detach() ?: return
+        val cleanup = SessionCleanup(if (deleteRecords) previous.slot else null)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { finishLogout(previous, reason, cleanup) }
+    }
+
+    private suspend fun finishLogout(previous: Account?, reason: Problem?, cleanup: SessionCleanup = SessionCleanup()) =
+        withContext(NonCancellable) {
+            interrupted = cleanup
+            try {
+                // Revoke before waiting for outstanding jobs. If writing the marker fails, still
+                // try to remove the actual ticket. No new login starts while cleanup is incomplete.
+                try {
+                    storage { files.revokeSession(cleanup) }
+                } finally {
+                    try { previous?.close() } finally {
+                        storage {
+                            files.clearSession()
+                            cleanup.deleteSlot?.let(files::deleteAccount)
+                        }
+                    }
+                }
+                storage { files.completeCleanup(cleanup) }
+                interrupted = null
+                showLogin(reason)
+            } catch (e: Exception) {
+                e.problem()
+                current.value = AppState.CleanupFailed
+            }
+        }
+
+    internal fun retryCleanup() {
+        if (current.value !is AppState.CleanupFailed) return
+        val pending = interrupted ?: return start()
+        current.value = AppState.Starting
+        scope.launch { finishLogout(null, null, pending) }
+    }
+
+    internal fun deleteLocal(slot: String?) {
+        val form = current.value as? AppState.SignIn ?: return
+        if (form.busy || (if (slot == null) !form.isolated else slot !in form.accounts)) return
+        current.value = AppState.Starting
+        scope.launch {
+            try {
+                storage { if (slot == null) files.deleteLegacyData() else files.deleteAccount(slot) }
+                showLogin()
+            } catch (e: Exception) {
+                showLogin(e.problem())
             }
         }
     }
 
-    private inner class Account(val namespace: String, session: Session) {
+    private inner class Account(
+        val namespace: String, private val owner: Long?, val slot: String?, private val session: Session,
+    ) {
         val job = SupervisorJob(scope.coroutineContext[Job])
         val active = CoroutineScope(scope.coroutineContext + job)
-        val db = ForumDatabase(files, namespace)
-        val client = createClient(session, ::persist)
+        val records = AccountRecords(files, slot)
+        val db = ForumDatabase(files, namespace, records::preferredPages)
+        val client = createClient(session, ::persist).apply { bindOwner(owner) }
         val repository = ForumRepository(active, db, client::fetch)
 
+        fun reopen() = Account(namespace, owner, slot, session)
+
         suspend fun persist(bytes: ByteArray) = storage {
-            files.writeSession(Json.encodeToString(Ticket(namespace, bytes)).encodeToByteArray())
+            files.writeSession(Json.encodeToString(Ticket(namespace, bytes, owner)).encodeToByteArray())
         }
 
         suspend fun close() = withContext(NonCancellable) {
             job.cancelAndJoin()
-            client.close()
-            db.close()
+            try { client.close() } finally { db.close() }
         }
     }
 }

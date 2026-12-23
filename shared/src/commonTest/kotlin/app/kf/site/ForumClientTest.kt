@@ -31,7 +31,7 @@ class ForumClientTest {
                 else -> fail("Unexpected route")
             }
         }
-        client(engine).use { assertEquals(1, it.login("输入&示例", " +&%").boards.size) }
+        client(engine).use { assertEquals(1, it.login("输入&示例", " +&%").home.boards.size) }
         assertEquals(3, engine.requestHistory.size)
     }
 
@@ -47,6 +47,25 @@ class ForumClientTest {
         listOf(401 to Problem.Expired, 403 to Problem.Denied, 429 to Problem.Busy, 503 to Problem.Busy).forEach { (code, issue) ->
             client(MockEngine { respond("", HttpStatusCode.fromValue(code)) }).use { api ->
                 assertEquals(issue, assertFailsWith<ForumFailure> { api.fetch(PageKey.Home) }.problem)
+            }
+        }
+    }
+
+    @Test fun invalidOrConflictingPagesCannotRotateTheTrustedSession() = runTest {
+        val menu = "<div class=topmenuo><a href='profile.php?action=show&amp;uid=82'>我的资料</a></div>"
+        for ((html, issue) in listOf(
+            "<h1>未知页面</h1>" to Problem.Changed,
+            Samples.Home to Problem.Changed,
+            menu + Samples.Home to Problem.Expired,
+        )) {
+            val session = Session().apply { receive(listOf("example=original; Path=/")) }
+            val engine = MockEngine {
+                respond(html, headers = headersOf(HttpHeaders.SetCookie, "example=replacement; Path=/"))
+            }
+            ForumClient(session, { fail("Invalid page persisted") }, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                assertEquals(issue, assertFailsWith<ForumFailure> { api.fetch(PageKey.Home) }.problem)
+                assertEquals("example=original", session.header())
             }
         }
     }

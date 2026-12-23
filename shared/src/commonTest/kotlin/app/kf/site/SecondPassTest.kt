@@ -30,7 +30,6 @@ class SecondPassTest {
     """
 
     @Test fun profileInTheTopMenuIsDistinctFromThePostAuthor() {
-        // Probe the observed selector only. This is not an authentication decision.
         val doc = Ksoup.parse(menu + reply)
         val links = doc.select(".topmenuo a[href]").mapNotNull { it.attr("href").route("profile.php") }
         assertEquals("show", links.single().parameters["action"])
@@ -41,6 +40,25 @@ class SecondPassTest {
         assertNull("https://example.org/profile.php?action=show&uid=71".route("profile.php"))
         val page = ForumParser.parse(read, menu + reply) as ForumPage.Reading
         assertEquals("示例作者", page.posts.single().author)
+    }
+
+    @Test fun viewerRequiresOneUnambiguousSameSiteProfileInTheAccountMenu() {
+        fun viewer(header: String): Long? {
+            var uid: Long? = null
+            ForumParser.parse(PageKey.Home, header + Samples.Home + reply) { uid = it }
+            return uid
+        }
+        assertEquals(71L, viewer(menu))
+        for (ambiguous in listOf(
+            "", menu + menu, menu + menu.replace("71", "82"), menu.replace("topmenuo", "user"),
+            menu.replace("我的资料", "个人资料"), menu.replace("show", "edit"),
+            menu.replace("profile.php", "https://example.org/profile.php"),
+            menu.replace("71", "0"), menu.replace("71", "-1"),
+            menu.replace("71", "9223372036854775808"), menu.replace("71", "71#extra"),
+            menu.replace("show", "show&amp;action=show"), menu.replace("71", "71&amp;uid=71"),
+            "<div class=k_flr_body>$menu</div>", "<div class=indexlbtc>$menu</div>",
+            menu.replace("71", "71&amp;uid=82"), menu.replace("71", "71&amp;sf=xyz"),
+        )) assertNull(viewer(ambiguous))
     }
 
     @Test fun duplicatePaginationBarsExcludePreviousAndCurrentlyDropBlankToread() {
