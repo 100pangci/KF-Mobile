@@ -113,6 +113,14 @@ internal data class Cost(val unit: String, val value: String) {
     override fun toString() = "Cost"
 }
 
+internal fun Extras.passwordError(): String? = when {
+    oldPassword.isEmpty() && newPassword.isEmpty() && confirmPassword.isEmpty() -> null
+    newPassword != confirmPassword -> "两次密码不一致"
+    oldPassword.isBlank() || newPassword.isBlank() -> "修改密码需填写原密码和两次新密码"
+    newPassword.encodeToByteArray().size > 16 -> "新密码不能超过 16 字节"
+    else -> null
+}
+
 internal fun EditorDefaults.pointsError(choices: Map<String, String>): String? {
     if (choices.keys != pointLabels.keys || choices.values.any { !it.matches(Regex("[0-9]{1,3}")) }) return "各项需为 0 至 999 的整数"
     val total = extras.points.values.sumOf { it.toInt() }

@@ -210,6 +210,19 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     if ("[sell=" in draft.body.lowercase()) Text("正文包含出售内容，请核对标价和版规。", color = MaterialTheme.colorScheme.error)
                 }
                 if (!draft.pending && !op.money && !op.post && !form?.notice.isNullOrBlank()) Text(form.notice)
+                if (!draft.pending && form != null) {
+                    form.categories[draft.category]?.let { Text(if (op == Move) "移入分类 · $it" else "分类 · $it") }
+                    if (op == Profile) {
+                        if (draft.body != form.draft.body) Text(if (draft.body.isBlank()) "将清空个性签名" else "将更新个性签名")
+                        if (extras.email != form.extras.email) Text("新邮箱 · ${extras.email}")
+                        if (extras.width != form.extras.width || extras.height != form.extras.height) Text("将调整头像尺寸")
+                        if (extras.topics != form.extras.topics) Text("每页主题 · ${form.topics[extras.topics]}")
+                        if (extras.posts != form.extras.posts) Text("每页楼层 · ${form.posts[extras.posts]}")
+                        if (extras.newPassword.isNotEmpty()) Text("将修改登录密码，请确认已记住新密码。", color = MaterialTheme.colorScheme.error)
+                    }
+                    if (op == Block) Text(if (draft.body.isBlank()) "将清空屏蔽名单" else "更新后的屏蔽名单\n${draft.body}")
+                    if (op == Mail) Text(if (draft.saveCopy) "保留站内副本" else "不保留站内副本，发送后需自行核对。")
+                }
                 if (op == Allocate && !draft.pending && form != null) for ((id, label) in form.pointLabels) {
                     if (extras.points[id] != form.extras.points[id]) Text("$label   ${form.extras.points[id]} → ${extras.points[id]}")
                 }
@@ -271,8 +284,7 @@ private fun Editing.validation(): String? {
         op == Profile && ((extras.width.isNotEmpty() && extras.width.toIntOrNull() !in 1..140) ||
             (extras.height.isNotEmpty() && extras.height.toIntOrNull() !in 1..200)) -> "头像宽度需在 1 至 140，高度需在 1 至 200 之间"
         op in setOf(Profile, Block, Edit) && draft == defaults.draft && extras == defaults.extras -> "内容尚未修改"
-        extras.newPassword != extras.confirmPassword -> "两次密码不一致"
-        extras.newPassword.isNotBlank() && (extras.oldPassword.isBlank() || extras.newPassword.encodeToByteArray().size > 16) -> "请填写原密码，新密码不超过 16 字节"
+        op == Profile -> extras.passwordError()
         (extras.packetEnabled || extras.packet.isNotBlank() || extras.count.isNotBlank()) &&
             (!extras.packet.matches(Regex("[0-9]+(?:\\.[0-9]+)?")) || extras.packet.toDoubleOrNull()?.let { it.isFinite() && it > 0 } != true ||
                 extras.count.toIntOrNull() !in 1..500) -> "请核对贡献总额和个数"

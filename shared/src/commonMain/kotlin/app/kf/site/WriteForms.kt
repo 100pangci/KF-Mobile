@@ -107,8 +107,7 @@ internal class Prepared internal constructor(
                 Profile -> {
                     checkForm(extra.topics in defaults.topics && extra.posts in defaults.posts &&
                         extra.email.isNotBlank() && extra.email.length <= 75 && extra.uploads.size <= 1)
-                    checkForm(extra.newPassword == extra.confirmPassword && extra.newPassword.encodeToByteArray().size <= 16 &&
-                        (extra.newPassword.isEmpty() || extra.oldPassword.isNotEmpty()))
+                    checkForm(extra.passwordError() == null)
                     checkForm((extra.width.isEmpty() || extra.width.toIntOrNull() in 1..140) &&
                         (extra.height.isEmpty() || extra.height.toIntOrNull() in 1..200))
                     append("prohonor", draft.body); append("proemail", extra.email)

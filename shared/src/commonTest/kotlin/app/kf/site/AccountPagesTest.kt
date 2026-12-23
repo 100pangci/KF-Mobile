@@ -8,7 +8,7 @@ import io.ktor.http.*
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
-private const val settingsExample = viewerMenu + """<form name=creator method=post action='profile.php?action=modify' enctype='multipart/form-data'>
+internal const val settingsExample = viewerMenu + """<form name=creator method=post action='profile.php?action=modify' enctype='multipart/form-data'>
     <input type=hidden name=step value=2><input type=hidden name=timedf value=8>
     <input name=proemail value='demo@example.org'><input name=prohonor value='原签名'>
     <input name='uploadurl[1]' value=80><input name='uploadurl[2]' value=90>
@@ -52,7 +52,9 @@ class AccountPagesTest {
         val defaults = WriteForms.prepare(target, settingsExample, 71).defaults
         val base = defaults.extras
         for (extra in listOf(base.copy(width = "141"), base.copy(height = "201"), base.copy(topics = "100"),
-            base.copy(email = ""), base.copy(newPassword = "other"), base.copy(newPassword = "other", confirmPassword = "other"))) {
+            base.copy(email = ""), base.copy(newPassword = "other"), base.copy(newPassword = "other", confirmPassword = "other"),
+            base.copy(oldPassword = "old"), base.copy(oldPassword = "old", newPassword = " ", confirmPassword = " "),
+            base.copy(oldPassword = "old", newPassword = "长".repeat(6), confirmPassword = "长".repeat(6)))) {
             assertFailsWith<ForumFailure> { WriteForms.prepare(target, settingsExample, 71).consume(defaults.draft, extra) }
         }
         assertFailsWith<ForumFailure> { WriteForms.prepare(target, settingsExample.replace("timedf", "unknown"), 71) }
