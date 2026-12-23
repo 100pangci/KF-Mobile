@@ -33,6 +33,22 @@ class ReaderTest {
     private val first = ForumPage.Threads(listOf(topic), PageKey.Listing(1, 2))
     private val home = ForumPage.Home(listOf(board), listOf(topic), emptyList(), emptyList())
 
+    @Test fun additionsCompareTopicIdsAcrossDifferentFeedsWithoutGuessingReplyCounts() = runTest {
+        val store = Memory()
+        var result = home
+        val reader = Reader(backgroundScope, ForumRepository(backgroundScope, store, { result }), store) { fail() }
+        runCurrent()
+        assertTrue(reader.feedAdditions.value.isEmpty())
+        result = home.copy(feed = listOf(other, topic.copy(title = "改名", replies = 99)))
+        reader.home.refresh()
+        runCurrent()
+        assertEquals(setOf(3L), reader.feedAdditions.value)
+        result = home.copy(feed = listOf(topic, other))
+        reader.home.refresh()
+        runCurrent()
+        assertTrue(reader.feedAdditions.value.isEmpty())
+    }
+
     private fun page(vararg numbers: Int?, next: Int? = null, title: String = topic.title) = ForumPage.Reading(
         title, board.title, numbers.map { Post(it, null, null, emptyList()) }, next?.let { PageKey.Read(topic.ref, it) },
     )

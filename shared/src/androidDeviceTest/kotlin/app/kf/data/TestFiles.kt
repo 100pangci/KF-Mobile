@@ -50,6 +50,7 @@ internal class TestFiles : SecureFiles, AutoCloseable {
         check(failAt != Failure.BeforeClear)
         ticket = null
         clearPages()
+        clearImages()
         users.remove("temporary")
     }
 
@@ -57,6 +58,9 @@ internal class TestFiles : SecureFiles, AutoCloseable {
         check(failAt != Failure.ClearPages)
         check(pages.deleteRecursively())
     }
+    var imageBytes = 0L
+    override fun clearImages() { imageBytes = 0L }
+    override fun cacheUsage() = CacheUsage(pages.listFiles()?.sumOf { it.length() } ?: 0L, imageBytes, 0L)
     override fun accountSlot(uid: Long) = slots.getOrPut(uid) { UUID.randomUUID().toString() }
     override fun listAccounts() = users.keys.filterNot { it == "temporary" }.sorted()
     override fun readRecords(slot: String?) = users[slot ?: "temporary"]?.copyOf()

@@ -172,6 +172,29 @@ class ReadingJourneyTest {
         assertEquals(saved, f.data)
     }
 
+    @Test fun compactReadingChromeAndParagraphGapTravelWithTheSavedStop() = runTest {
+        val f = Fixture(backgroundScope)
+        f.fetch = { page(it) }
+        val stop = anchor.copy(compactBar = true, fraction = 1f, gap = 6)
+        f.library.observed(topic, stop)
+        f.library.flush()
+        val stored = Json.decodeFromString<AccountData>(Json.encodeToString(f.data))
+        assertEquals(stop, stored.positions.getValue(22).copy(updatedAt = 0))
+        f.reader.resume(topic)
+        runCurrent()
+        assertTrue(f.journey.session!!.compactBar.value)
+        f.journey.follow(PostLink(target, PostId.Reply(88)), topic.title)
+        runCurrent()
+        assertFalse(f.journey.session!!.compactBar.value)
+        f.reader.back()
+        runCurrent()
+        assertTrue(f.journey.session!!.compactBar.value)
+        assertEquals(6, f.journey.session!!.destination.position?.gap)
+        f.reader.open(topic)
+        runCurrent()
+        assertFalse(f.journey.session!!.compactBar.value)
+    }
+
     @Test fun onlyASettledDetourBecomesAVisit() = runTest {
         val f = Fixture(backgroundScope)
         f.library.observed(topic, anchor, Recording.Preview)
@@ -187,6 +210,32 @@ class ReadingJourneyTest {
         f.library.forget(topic.ref.id)
         advanceTimeBy(5_001)
         assertTrue(f.data.positions.isEmpty())
+    }
+
+    @Test fun nestedSettledPreviewsRestoreOnImmediateBackgroundWithoutADrag() = runTest {
+        val f = Fixture(backgroundScope)
+        f.fetch = { page(it) }
+        f.reader.open(topic)
+        runCurrent()
+        f.journey.follow(PostLink(target, anchor.post), topic.title)
+        runCurrent()
+        val owner = f.journey.session!!
+        f.journey.observe(owner, anchor, false)
+        advanceTimeBy(4_999)
+        assertEquals(Recording.Preview, owner.recording)
+        advanceTimeBy(2)
+        assertEquals(Recording.Normal, owner.recording)
+        f.journey.follow(PostLink(target, PostId.Reply(88)), topic.title)
+        runCurrent()
+        f.journey.observe(f.journey.session!!, anchor.copy(floor = 345, post = PostId.Reply(88)), false)
+        advanceTimeBy(5_001)
+        f.reader.back()
+        runCurrent()
+        assertEquals(Recording.Returning, f.journey.session!!.recording)
+        f.journey.observe(f.journey.session!!, anchor, false)
+        f.library.flush()
+        assertEquals(328, f.data.positions.getValue(22).floor)
+        assertEquals(345, f.data.furthest.getValue(22).floor)
     }
 
     @Test fun returningFromALongDetourRestoresTheOriginalStopWithoutLosingFurthest() = runTest {

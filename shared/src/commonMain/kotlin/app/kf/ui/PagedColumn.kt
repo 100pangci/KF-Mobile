@@ -26,6 +26,7 @@ internal fun <T, P : ForumPage> PagedColumn(
     loader: PageLoader<P>,
     load: Load<P>,
     content: PageRows<T>,
+    modifier: Modifier = Modifier,
     header: (@Composable () -> Unit)? = null,
     leading: List<PageRow<T>> = emptyList(),
     restoring: @Composable (LazyListState, List<String>) -> Boolean = { _, _ -> false },
@@ -50,7 +51,7 @@ internal fun <T, P : ForumPage> PagedColumn(
         }
     }
     if (!restoring(list, remember(lines) { lines.map { it.key } })) TrackWindow(list, lines, loader, load)
-    LazyColumn(Modifier.fillMaxSize(), state = list) {
+    LazyColumn(modifier.fillMaxSize(), state = list) {
         items(lines, key = { it.key }, contentType = { it.kind }) { line ->
             val n = line.page
             when (line.kind) {

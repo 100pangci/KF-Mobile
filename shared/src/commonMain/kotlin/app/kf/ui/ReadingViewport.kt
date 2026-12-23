@@ -41,18 +41,23 @@ internal class PostGeometry(count: Int) {
         }
     }
 
-    fun measure(offset: Int): Pair<Int, Float> {
+    fun measure(offset: Int): Triple<Int, Float, Int> {
         val bands = bands()
         val index = bands.indexOfLast { it.first <= offset }
-        if (index < 0) return -1 to 0f
+        if (index < 0) return Triple(-1, 0f, 0)
         val (top, height) = bands[index]
-        return index to ((offset - top).toFloat() / height).coerceIn(0f, 1f)
+        // Preserve the pixels below a paragraph without changing how older fractions reflow.
+        val gap = (offset - top - height).coerceAtLeast(0)
+        return Triple(index, ((offset - top).toFloat() / height).coerceIn(0f, 1f), gap)
     }
 
     fun offset(position: ReadingPosition): Int {
         if (position.paragraph < 0) return position.offset
-        val (top, height) = bands().getOrNull(position.paragraph) ?: return 0
-        return top + (height * position.fraction.coerceIn(0f, 1f)).roundToInt()
+        val bands = bands()
+        val (top, height) = bands.getOrNull(position.paragraph) ?: return 0
+        val next = bands.getOrNull(position.paragraph + 1)?.first ?: row?.size?.height ?: top + height
+        val gap = position.gap.coerceIn(0, (next - top - height - 1).coerceAtLeast(0))
+        return top + (height * position.fraction.coerceIn(0f, 1f)).roundToInt() + gap
     }
 }
 
@@ -144,10 +149,10 @@ internal class ReadingViewport(private val reader: Reader, private val owner: Re
                 }
                 val loaded = load.pages.firstOrNull { it.number == row.page } ?: return@collect
                 val route = loaded.key as PageKey.Read
-                val (paragraph, fraction) = metrics.measure(offset)
+                val (paragraph, fraction, gap) = metrics.measure(offset)
                 val ordinal = loaded.data.posts.indexOf(row.item).coerceAtLeast(0)
                 reader.journey.observe(owner, ReadingPosition(route.page, row.item.number, paragraph, offset,
-                    0, row.item.id, route, fraction, ordinal), moved)
+                    0, row.item.id, route, fraction, ordinal, gap, owner.compactBar.value), moved)
             }
         }
         return restoring

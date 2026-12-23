@@ -12,6 +12,8 @@ import app.kf.domain.Topic
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.uuid.Uuid
 
@@ -39,6 +41,8 @@ internal class Reader(
     val favorites = library.favorites
     val bookmarkProblem = library.problem
     val cached = repository.cached
+    private val additions = MutableStateFlow<Set<Long>>(emptySet())
+    val feedAdditions = additions.asStateFlow()
     private var sequence = 0
     val journey = ReadingJourney(scope, repository, reading, library, expired, ::warn) { topic ->
         route.value = route.value.copy(topic = topic, step = ++sequence)
@@ -46,6 +50,15 @@ internal class Reader(
 
     init {
         home.open(PageKey.Home)
+        scope.launch {
+            // Only compare actual homepage entries. The site's numeric badge has no verified meaning.
+            var previous: Set<Long>? = null
+            home.state.mapNotNull { it.value?.feed }.distinctUntilChanged().collect { topics ->
+                val ids = topics.mapTo(mutableSetOf()) { it.ref.id }
+                additions.value = previous?.let { ids - it }.orEmpty()
+                previous = ids
+            }
+        }
         scope.launch {
             try { repository.refreshIndex() } catch (e: Exception) { warn(e.problem()) }
         }
@@ -59,6 +72,7 @@ internal class Reader(
 
     fun open(board: Board) {
         home.pause()
+        library.visit(board)
         route.value = route.value.copy(board = board)
         listing.open(PageKey.Listing(board.id))
     }
@@ -71,6 +85,7 @@ internal class Reader(
         val pages = listing.state.value
         val parent = pages.pages.firstOrNull { it.number == pages.focus }?.key as? PageKey.Listing
         journey.visitBoard(BoardOrigin(current.board, parent))
+        library.visit(board)
         route.value = current.copy(topic = null, board = board, step = 0)
         listing.open(key)
     }

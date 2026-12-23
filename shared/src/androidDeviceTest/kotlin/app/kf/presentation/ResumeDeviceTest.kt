@@ -1,12 +1,14 @@
 package app.kf.presentation
 
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import app.kf.data.AccountRecords
 import app.kf.data.ReadingPosition
 import app.kf.domain.*
 import app.kf.ui.KfApp
+import app.kf.ui.Appearance
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -24,7 +26,10 @@ class ResumeDeviceTest {
 
     private fun start(): Reader {
         val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
-        ui.setContent { KfApp(forum.model, handleBack = { _, _ -> }) }
+        ui.setContent {
+            var appearance by remember { mutableStateOf(Appearance()) }
+            KfApp(forum.model, appearance = appearance, save = { appearance = it }, handleBack = { _, _ -> })
+        }
         return reader
     }
 
@@ -63,6 +68,30 @@ class ResumeDeviceTest {
     }
 
     private fun paragraph() = ui.onNodeWithText("第 5 段内容", substring = true).assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+
+    @Test fun changingTypeReflowsTheSameParagraphAndReturningKeepsTheNewOffset() {
+        val reader = reachParagraph()
+        val original = reader.journey.session!!.last!!
+        ui.onNodeWithContentDescription("阅读操作").performClick()
+        ui.onNodeWithText("字号与行距").performClick()
+        repeat(3) { ui.onNodeWithContentDescription("增大字号").performClick() }
+        ui.onNodeWithContentDescription("增大行距").performClick()
+        ui.onNodeWithText("19 sp").assertIsDisplayed()
+        ui.onNodeWithText("完成").performClick()
+        val adjusted = ui.runOnIdle { reader.journey.session!!.last!! }
+        assertEquals(original.floor, adjusted.floor)
+        assertEquals(original.paragraph, adjusted.paragraph)
+        assertEquals(original.fraction, adjusted.fraction, .03f)
+        assertTrue(adjusted.offset > original.offset)
+        val y = paragraph()
+        jump("跳楼", 323)
+        ui.waitUntil(10_000) { reader.reading.state.value.value?.source == key }
+        ui.onNodeWithText("323 楼").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.waitUntil(10_000) { reader.reading.state.value.value?.source == key }
+        assertEquals(y, paragraph(), 1f)
+        println("Reflow floor 328 offset ${original.offset} -> ${adjusted.offset}, paragraph at $y and ${paragraph()}")
+    }
 
     @Test fun sameTopicQuoteCrossTopicLinkAndLocalAuthorListReturnToTheSameParagraph() {
         val reader = reachParagraph()

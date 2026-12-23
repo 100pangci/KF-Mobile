@@ -2,6 +2,7 @@ package app.kf.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -10,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -18,7 +20,7 @@ import app.kf.data.AccountData
 import app.kf.data.CachedPages
 import app.kf.data.ReadingPosition
 import app.kf.domain.Topic
-import app.kf.presentation.Reader
+import app.kf.presentation.*
 import kotlin.time.Clock
 
 internal fun ReadingPosition.label() = when (floor) {
@@ -40,14 +42,14 @@ private fun ago(timestamp: Long): String {
 private fun progress(topic: Topic, data: AccountData, cache: CachedPages): String {
     val id = topic.ref.id
     val position = data.positions[id]
-    val offline = cache.includes(id, position?.page ?: 1)
+    val target = position?.page ?: 1
     return buildList {
         if (position != null) {
             add("上次读到${position.label()}")
             data.furthest[id]?.takeIf { it.label() != position.label() }?.let { add("最远${it.label()}") }
             add(ago(position.updatedAt))
         }
-        add(if (offline) "可离线阅读" else "需联网")
+        add("第 $target 页" + if (cache.includes(id, target)) "可离线阅读" else "需联网")
     }.joinToString("  ·  ")
 }
 
@@ -63,7 +65,7 @@ internal fun ContinueReading(reader: Reader) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("继续阅读", color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelLarge)
                 Text(topic.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(progress(topic, data, cached), style = MaterialTheme.typography.bodySmall)
+                Text(progress(topic, data, cached), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Glyph(Symbol.Next, size = 19)
         }
@@ -71,46 +73,103 @@ internal fun ContinueReading(reader: Reader) {
 }
 
 @Composable
-internal fun LibraryScreen(reader: Reader) {
+internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () -> Unit) -> Unit) {
     val library = reader.library
     val data by library.data.collectAsStateWithLifecycle()
     val cached by reader.cached.collectAsStateWithLifecycle()
     var history by rememberSaveable { mutableStateOf(false) }
     val bookmarks = rememberLazyListState()
     val visits = rememberLazyListState()
-    var remove by remember { mutableStateOf<Long?>(null) }
+    var remove by remember { mutableStateOf<Set<Long>?>(null) }
     var clearing by remember { mutableStateOf(false) }
+    var selection by remember(history) { mutableStateOf<Set<Long>?>(null) }
+    var query by rememberSaveable(history) { mutableStateOf("") }
+    var filtering by rememberSaveable(history) { mutableStateOf(false) }
+    var order by rememberSaveable(history) { mutableStateOf(LibraryOrder.Recent) }
+    var sorting by remember { mutableStateOf(false) }
+    val topics = remember(history, data, query, order, cached) { data.listTopics(history, query, order, cached) }
+    val selected = selection
+    val editing = selected != null
+    fun closeFilter() { query = ""; filtering = false }
+    handleBack(editing || filtering) { if (editing) selection = null else closeFilter() }
     val colors = MaterialTheme.colorScheme
-    SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()) {
-        listOf("我的收藏", "阅读历史").forEachIndexed { index, label ->
-            SegmentedButton(selected = history == (index == 1), onClick = { history = index == 1 },
-                shape = SegmentedButtonDefaults.itemShape(index, 2)) { Text(label) }
+    if (selected != null) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton({ selection = null }) { Glyph(Symbol.Close, "退出多选") }
+            Text("已选 ${selected.size}", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            val all = selected.size == topics.size
+            TextButton({ selection = if (all) emptySet() else topics.mapTo(mutableSetOf()) { it.ref.id } }) {
+                Text(if (all) "全不选" else "全选")
+            }
+            TextButton({ remove = selected }, enabled = selected.isNotEmpty()) { Text("移除") }
+        }
+    } else if (filtering) {
+        OutlinedTextField(query, { query = it }, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(),
+            label = { Text(if (history) "筛选历史" else "筛选收藏") }, singleLine = true,
+            placeholder = { Text("标题、作者或来源") },
+            trailingIcon = { IconButton(::closeFilter) { Glyph(Symbol.Close, "退出筛选") } })
+    } else {
+        SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()) {
+            listOf("我的收藏", "阅读历史").forEachIndexed { index, label ->
+                SegmentedButton(selected = history == (index == 1), onClick = { history = index == 1 },
+                    shape = SegmentedButtonDefaults.itemShape(index, 2), icon = {}) { Text(label) }
+            }
         }
     }
-    if (history) {
-        val recording = data.preferences.recordHistory
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ library.setRecording(!recording) }) { Text(if (recording) "暂停记录" else "恢复记录") }
-            Spacer(Modifier.weight(1f))
-            TextButton({ clearing = true }, enabled = data.history.isNotEmpty() || data.positions.isNotEmpty()) { Text("清空历史") }
+    if (!editing) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("${topics.size} 项", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            Text(order.label, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
         }
-        if (!recording) Text("已暂停记录，历史和阅读进度都不会更新。", Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
-            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        if (!filtering) IconButton({ filtering = true }) { Glyph(Symbol.Search, "本地筛选", 21) }
+        Box {
+            IconButton({ sorting = true }) { Glyph(Symbol.Sort, "排序", 21) }
+            DropdownMenu(sorting, { sorting = false }) {
+                for (mode in LibraryOrder.entries) DropdownMenuItem({ Text(mode.label) }, { sorting = false; order = mode })
+            }
+        }
+        IconButton({ selection = emptySet() }, enabled = topics.isNotEmpty()) { Glyph(Symbol.Select, "批量移除", 21) }
     }
-    val topics = if (history) data.history.map { it.topic } else data.bookmarks
-    if (topics.isEmpty()) Hint(if (history) "暂无阅读历史" else "阅读主题时，点右上角的书签即可收藏")
-    else LazyColumn(Modifier.fillMaxSize(), state = if (history) visits else bookmarks) {
+    val state = if (history) visits else bookmarks
+    var prior by remember(history) { mutableStateOf(query to order) }
+    LaunchedEffect(query, order) {
+        if (prior != (query to order)) state.scrollToItem(0)
+        prior = query to order
+    }
+    LazyColumn(Modifier.fillMaxSize(), state = state) {
+        if (history && !editing && !filtering) item("recording") {
+            val recording = data.preferences.recordHistory
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ library.setRecording(!recording) }) { Text(if (recording) "暂停记录" else "恢复记录") }
+                Spacer(Modifier.weight(1f))
+                TextButton({ clearing = true }, enabled = data.history.isNotEmpty() || data.positions.isNotEmpty() || data.recentBoards.isNotEmpty()) { Text("清空历史") }
+            }
+            if (!recording) Text("已暂停记录，历史、阅读进度和最近访问的版块都不会更新。", Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        if (topics.isEmpty()) item {
+            Hint(when { query.isNotBlank() -> "没有匹配的主题"; history -> "暂无阅读历史"; else -> "阅读主题时，点右上角的书签即可收藏" })
+        }
         items(topics, key = { it.ref.id }) { topic ->
             val id = topic.ref.id
-            Column(Modifier.fillMaxWidth().clickable { reader.resume(topic) }.padding(horizontal = 18.dp, vertical = 12.dp)) {
-                Text(topic.title, fontWeight = FontWeight.Medium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            val click = if (selected == null) Modifier.clickable { reader.resume(topic) }
+                else Modifier.toggleable(id in selected, role = Role.Checkbox) { selection = if (it) selected + id else selected - id }
+            Column(Modifier.fillMaxWidth().then(click).padding(horizontal = 18.dp, vertical = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (selected != null) Checkbox(id in selected, null, Modifier.padding(end = 12.dp))
+                    Text(topic.title, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
                 Spacer(Modifier.height(6.dp))
                 Text(progress(topic, data, cached), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ reader.resume(topic) }) { Text(if (id in data.positions) "继续阅读" else "打开主题") }
-                    if (id in data.positions) TextButton({ reader.open(topic) }) { Text("从头阅读") }
-                    Spacer(Modifier.weight(1f))
-                    IconButton({ if (history) remove = id else reader.toggle(topic) }) {
+                val pages = remember(cached, id) { cached.numbers(id) }
+                if (pages.any { it != (data.positions[id]?.page ?: 1) }) Text("离线页  ${pages.pageRanges()}",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (!editing) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(Modifier.weight(1f)) {
+                        TextButton({ reader.resume(topic) }) { Text(if (id in data.positions) "继续阅读" else "打开主题") }
+                        if (id in data.positions) TextButton({ reader.open(topic) }) { Text("从头阅读") }
+                    }
+                    IconButton({ if (history) remove = setOf(id) else reader.toggle(topic) }) {
                         if (history) Glyph(Symbol.Close, "删除这条历史", size = 19)
                         else Glyph(Symbol.Saved, "取消收藏", tint = colors.primary)
                     }
@@ -121,10 +180,19 @@ internal fun LibraryScreen(reader: Reader) {
     }
     if (clearing || remove != null) {
         fun dismiss() { clearing = false; remove = null }
+        val ids = remove.orEmpty()
         AlertDialog(onDismissRequest = ::dismiss,
-            title = { Text(if (clearing) "清空全部阅读历史？" else "删除这条阅读历史？") },
-            text = { Text("同时删除对应的续读位置和最远已读记录。收藏和页面缓存会保留。") },
+            title = { Text(when { clearing -> "清空全部阅读历史？"; history -> "删除 ${ids.size} 条阅读历史？"; else -> "移除 ${ids.size} 个收藏？" }) },
+            text = { Text(when {
+                clearing -> "同时删除全部续读位置、最远已读记录和最近访问的版块。保留收藏、固定版块、缓存和设置。"
+                history -> "同时删除对应的续读位置和最远已读记录。保留收藏、版块和缓存。"
+                else -> "只移除选中的本机收藏。保留历史、续读位置和缓存。"
+            }) },
             dismissButton = { TextButton(::dismiss) { Text("取消") } },
-            confirmButton = { TextButton({ library.forget(remove); dismiss() }) { Text(if (clearing) "确认清空" else "确认删除") } })
+            confirmButton = { TextButton({
+                if (history) library.forgetTopics(remove) else library.removeBookmarks(ids)
+                selection = null
+                dismiss()
+            }) { Text(when { clearing -> "确认清空"; history -> "确认删除"; else -> "确认移除" }) } })
     }
 }

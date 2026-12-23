@@ -4,6 +4,7 @@ import app.kf.data.AccountData
 import app.kf.data.ImagePolicy
 import app.kf.data.LibraryStore
 import app.kf.data.ReadingPosition
+import app.kf.domain.Board
 import app.kf.domain.Problem
 import app.kf.domain.Topic
 import kotlinx.coroutines.CoroutineScope
@@ -53,12 +54,25 @@ internal class Library(
         store.update { it.copy(preferences = it.preferences.copy(images = policy)) }
     }
 
-    fun forget(id: Long?) {
-        if (id == null || pending?.topic?.ref?.id == id) discard()
-        write { store.update { it.forget(id) } }
+    fun visit(board: Board) = write { store.update { it.visit(board) } }
+    fun pin(board: Board, pinned: Boolean) = write { store.update { it.pin(board, pinned) } }
+    fun moveBoard(id: Long, direction: Int) = write { store.update { it.moveBoard(id, direction) } }
+    fun removeRecent(id: Long) = write {
+        store.update { data -> data.copy(recentBoards = data.recentBoards.filterNot { it.id == id }) }
     }
 
-    fun observed(topic: Topic, position: ReadingPosition, recording: Recording = Recording.Normal) {
+    fun removeBookmarks(ids: Set<Long>) = write {
+        store.update { data -> data.withBookmarks(data.bookmarks.filterNot { it.ref.id in ids }) }
+    }
+
+    fun forget(id: Long?) = forgetTopics(id?.let { setOf(it) })
+
+    fun forgetTopics(ids: Set<Long>?) {
+        if (ids == null || pending?.topic?.ref?.id in ids) discard()
+        write { store.update { it.forgetTopics(ids) } }
+    }
+
+    fun observed(topic: Topic, position: ReadingPosition, recording: Recording = Recording.Normal, onSettledPreview: () -> Unit = {}) {
         if (!profile.value.preferences.recordHistory || recording == Recording.AfterScroll) return
         if (pending?.topic?.ref?.id != topic.ref.id) flush()
         pending = Stop(topic, position, recording)
@@ -66,6 +80,7 @@ internal class Library(
         timer = scope.launch {
             // A brief detour should not replace the source, but a long stop is a real visit.
             delay(if (recording == Recording.Preview) 5_000 else 750)
+            if (recording == Recording.Preview) onSettledPreview()
             commit()
         }
     }
@@ -79,6 +94,8 @@ internal class Library(
     fun flush() {
         if (pending?.recording == Recording.Preview) discard() else commit()
     }
+
+    suspend fun awaitWrites() = lock.withLock { }
 
     private fun commit() {
         val checkpoint = pending

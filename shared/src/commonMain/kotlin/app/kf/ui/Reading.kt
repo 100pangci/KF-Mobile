@@ -13,10 +13,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -44,7 +51,10 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
         }?.item?.authorId
     }
     ReadingNotice(reader, topic, session, load)
-    if (load.pages.isEmpty()) return
+    if (load.pages.isEmpty()) {
+        if (load.busy) LoadingSkeleton()
+        return
+    }
     val ids = remember(rows) { rows.rows.mapNotNull { it.item.id }.toSet() }
     val media = rememberMedia(reader, rows.rows)
     var external by remember(session) { mutableStateOf<BodyLink.External?>(null) }
@@ -57,11 +67,26 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
                 Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.height(6.dp))
             }
-            Text(page?.title ?: topic.title, fontSize = 21.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold)
+            Text(page?.title ?: topic.title, Modifier.semantics { heading() }, fontSize = 21.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold)
         }
         DividerInset()
     }
-    PagedColumn(reader.reading, load, rows, header = if (load.previous == null) heading else null,
+    val threshold = with(LocalDensity.current) { 24.dp.toPx() }
+    val bar = remember(session, threshold) {
+        object : NestedScrollConnection {
+            var distance = 0f
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    if (distance * consumed.y < 0f) distance = 0f
+                    distance += consumed.y
+                    if (distance <= -threshold) session.compactBar.value = true
+                    if (distance >= threshold || available.y > 0f) session.compactBar.value = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    PagedColumn(reader.reading, load, rows, modifier = Modifier.nestedScroll(bar), header = if (load.previous == null) heading else null,
         restoring = { list, keys -> view.track(list, keys, load, rows.rows) }) { row ->
         val metrics = remember(row.item.content) { PostGeometry(row.item.content.size) }
         DisposableEffect(view, row.key, metrics) {
@@ -92,42 +117,44 @@ private class PostActions(
 private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, byOriginal: Boolean) {
     val colors = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
-    Column(Modifier.onGloballyPositioned { metrics.row = it }.padding(horizontal = 18.dp, vertical = 16.dp)) {
+    Column(Modifier.onGloballyPositioned { metrics.row = it }.padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(when (post.number) { 0 -> "楼主"; null -> "楼层"; else -> "${post.number} 楼" },
-                fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = colors.primary)
-            if (byOriginal && post.id != PostId.Original) Text("楼主", color = colors.primary, fontSize = 12.sp)
-            Text(post.author ?: "佚名", Modifier.weight(1f), fontWeight = FontWeight.Medium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-            post.time?.let { time ->
-                Box(Modifier.weight(1.3f), contentAlignment = Alignment.CenterEnd) {
-                    Text(time, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = colors.onSurfaceVariant)
+            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(when (post.number) { 0 -> "楼主"; null -> "楼层"; else -> "${post.number} 楼" },
+                        Modifier.background(colors.primaryContainer, MaterialTheme.shapes.small)
+                            .padding(horizontal = 8.dp, vertical = 2.dp).semantics { heading() },
+                        fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge, color = colors.onPrimaryContainer)
+                    if (byOriginal && post.id != PostId.Original) Text("楼主", color = colors.primary, fontSize = 12.sp)
+                    Text(post.author ?: "佚名", fontWeight = FontWeight.SemiBold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                 }
+                post.time?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
             }
             if (post.content.isNotEmpty()) IconButton({
                 clipboard.setText(AnnotatedString(post.content.plainText(body.media::expanded)))
-            }, Modifier.size(24.dp)) { Glyph(Symbol.Copy, "复制本楼正文", 17, colors.onSurfaceVariant) }
+            }, Modifier.size(48.dp)) { Glyph(Symbol.Copy, "复制本楼正文", 19, colors.onSurfaceVariant) }
         }
-        Spacer(Modifier.height(9.dp))
+        Spacer(Modifier.height(4.dp))
         if (post.content.isEmpty()) Text("此楼层暂无可显示的内容", color = colors.onSurfaceVariant)
         Blocks(post.content, body, metrics)
     }
 }
 
 @Composable
-private fun Blocks(blocks: List<Block>, body: PostActions, metrics: PostGeometry? = null, quoted: Boolean = false) {
+private fun Blocks(blocks: List<Block>, body: PostActions, metrics: PostGeometry? = null, depth: Int = 0) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         blocks.forEachIndexed { index, block ->
             val box = if (metrics == null) Modifier else Modifier.onGloballyPositioned { metrics.blocks[index] = it }
             Box(box) {
                 when (block) {
-                    is Block.Text -> Paragraph(block, body, quoted) { metrics?.texts?.set(index, it) }
-                    is Block.Quote -> Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow)
-                        .drawBehind { drawRect(colors.primary, size = Size(3.dp.toPx(), size.height)) }
+                    is Block.Text -> Paragraph(block, body, depth > 0) { metrics?.texts?.set(index, it) }
+                    is Block.Quote -> Column(Modifier.fillMaxWidth().background(if (depth % 2 == 0) colors.surfaceContainerLow else colors.surfaceContainerHigh)
+                        .drawBehind { drawRect(if (depth == 0) colors.primary else colors.outline, size = Size(3.dp.toPx(), size.height)) }
                         .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 8.dp)) {
-                        Blocks(block.blocks, body, quoted = true)
+                        Blocks(block.blocks, body, depth = depth + 1)
                         block.target?.takeIf(body::canOpen)?.let { target ->
                             TextButton({ body.reader.journey.follow(target, "引用主题") }) { Text("查看原回复") }
                         }
@@ -139,7 +166,7 @@ private fun Blocks(blocks: List<Block>, body: PostActions, metrics: PostGeometry
                             Text(block.title, Modifier.weight(1f), fontWeight = FontWeight.Medium)
                             Text(if (expanded) "收起" else "展开", color = colors.primary)
                         }
-                        if (expanded) Blocks(block.content, body, quoted = quoted)
+                        if (expanded) Blocks(block.content, body, depth = depth)
                     }
                     is Block.Notice -> Text(block.message, Modifier.fillMaxWidth()
                         .background(colors.surfaceContainerHigh, MaterialTheme.shapes.small).padding(12.dp),
@@ -203,9 +230,10 @@ private fun Paragraph(block: Block.Text, body: PostActions, quoted: Boolean, mea
             }
         }.toMap()
     }
+    val style = LocalAppearance.current
     SelectionContainer {
-        Text(annotated, inlineContent = content, fontSize = if (quoted) 14.sp else 16.sp,
-            lineHeight = if (quoted) 22.sp else 26.sp, color = if (quoted) colors.onSurfaceVariant else colors.onSurface,
+        Text(annotated, inlineContent = content, fontSize = style.size(quoted).sp,
+            lineHeight = style.height(quoted).sp, color = if (quoted) colors.onSurfaceVariant else colors.onSurface,
             letterSpacing = 0.sp, onTextLayout = measured)
     }
 }

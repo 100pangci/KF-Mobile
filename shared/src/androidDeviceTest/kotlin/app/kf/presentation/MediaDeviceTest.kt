@@ -65,7 +65,7 @@ class MediaDeviceTest {
         assertEquals(setOf("/000/post/one.png", "/000/post/two.png"), images.paths.toSet())
         ui.onAllNodesWithText("加载图片")[0].performClick()
         waitFor(hasContentDescription("预览图片"))
-        ui.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 380f) }
+        ui.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { assertTrue(it(0f, 380f)) }
         ui.waitForIdle()
         fun stop() = ui.onNodeWithText("第一张 · 暮色").assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
         val y = stop()
@@ -172,7 +172,7 @@ class MediaDeviceTest {
         start(narrow = true)
         for (part in listOf("沿着山脊", "日落后", long)) {
             val layouts = mutableListOf<TextLayoutResult>()
-            ui.onNodeWithText(part, substring = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            ui.onNodeWithText(part, substring = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
             val layout = layouts.single()
             assertFalse(layout.didOverflowWidth)
             assertTrue(layout.size.width <= (320 * ui.density.density).toInt())

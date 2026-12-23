@@ -125,12 +125,22 @@ class AndroidFiles(context: Context) : SecureFiles {
         synchronized(this) { keys.clear() }
         forget(TEMPORARY)
         clearPages()
+        clearImages()
         check(session.deleteRecursively())
     }
 
     override fun clearPages() {
         forget(PAGES)
         check(pages.deleteRecursively())
+    }
+
+    override fun cacheUsage(): CacheUsage {
+        val images = SingletonImageLoader.get(app)
+        val bytes = if (pages.exists()) checkNotNull(pages.listFiles()).sumOf { it.length() } else 0L
+        return CacheUsage(bytes, images.diskCache?.size ?: 0L, images.memoryCache?.size ?: 0L)
+    }
+
+    override fun clearImages() {
         val images = SingletonImageLoader.get(app)
         images.memoryCache?.clear()
         images.diskCache?.clear()

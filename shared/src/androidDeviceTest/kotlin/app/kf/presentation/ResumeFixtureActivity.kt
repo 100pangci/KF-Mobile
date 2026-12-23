@@ -5,8 +5,10 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.AndroidViewModel
@@ -14,7 +16,7 @@ import androidx.lifecycle.viewModelScope
 import app.kf.data.AndroidFiles
 import app.kf.site.ForumClient
 import app.kf.site.Samples
-import app.kf.ui.KfApp
+import app.kf.ui.AndroidKfApp
 import app.kf.ui.LocalMediaClient
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -34,8 +36,12 @@ class ResumeFixtureActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent { CompositionLocalProvider(LocalMediaClient provides holder.images.client) {
-            KfApp(holder.model) { enabled, back -> BackHandler(enabled, back) }
+            AndroidKfApp(holder.model, onDarkChanged = { dark ->
+                val bars = SystemBarStyle.auto(0, 0) { dark }
+                enableEdgeToEdge(bars, bars)
+            }) { enabled, back -> BackHandler(enabled, back) }
         } }
     }
     override fun onStart() {
@@ -61,8 +67,8 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
                 "/login.php" -> if (request.method == HttpMethod.Get) respond(Samples.Login) else respond(
                     "<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>跳转</a>",
                     headers = headersOf(HttpHeaders.SetCookie, "sample=fixture; Secure; Max-Age=3600; Path=/"))
-                "/index.php" -> respond("<div class=topmenuo><a href='profile.php?action=show&amp;uid=71'>我的资料</a></div>" + Samples.Home + MEDIA_HOME)
-                "/thread.php" -> respond(Samples.Listing.substringBefore("<ul class=\"pages\"").replace("顶", ""))
+                "/index.php" -> respond("<div class=topmenuo><a href='profile.php?action=show&amp;uid=71'>我的资料</a></div>" + fixtureHome)
+                "/thread.php" -> respond(fixtureListing)
                 "/read.php" -> respond(fixturePage(request.url.parameters["tid"]!!.toLong(),
                     request.url.parameters["page"]?.toInt() ?: 1, returning))
                 else -> error("Unexpected test route")
@@ -77,7 +83,49 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
+private data class SampleTopic(val title: String, val author: String, val board: String, val time: String)
+
+private val discussions = listOf(
+    SampleTopic("从入门到第一次拍到银河，分享这半年在不同季节和光线下选取机位、构图与后期调色的心得", "山野来信", "摄影交流", "12 分钟前"),
+    SampleTopic("想听听大家最近在循环哪张专辑", "半夏", "音乐分享", "18 分钟前"),
+    SampleTopic("雨天的旧书店和一张手绘地图", "小川", "日常闲谈", "26 分钟前"),
+    SampleTopic("整理了一份适合周末出发的近郊徒步路线", "远山", "旅行手记", "昨天 22:15"),
+    SampleTopic("分享几张秋天的城市速写", "橙子", "绘画交流", "昨天 20:30"),
+    SampleTopic("大家习惯怎样整理自己的阅读笔记？", "青木", "读书会", "昨天 19:45"),
+)
+
+internal val fixtureHome = buildString {
+    append(Samples.Home)
+    append(MEDIA_HOME.replace("title=", "uname='远山' title=").replace("</a>", "<span class=indexlbtc_s>5 分钟前</span></a>"))
+    for ((group, list) in discussions.withIndex().chunked(3).withIndex()) {
+        append("<li class=topmenuo3><a>${if (group == 0) "兴趣" else "分享"}</a><ul class=topmenuo2>")
+        for ((i, topic) in list) append("<li><a href='thread.php?fid=${i + 2}'>${topic.board}</a></li>")
+        append("</ul></li>")
+    }
+    discussions.forEachIndexed { i, topic ->
+        append("<div class=indexlbtc><a href='read.php?tid=${i + 5}&amp;sf=abc' title='《${topic.title}》' uname='${topic.author}'>")
+        append("<span class=indexlbtc_l>${topic.board}</span><span class=indexlbtc_s>${topic.time}</span></a></div>")
+    }
+}
+
+internal val fixtureListing = buildString {
+    append("<table class=k_thlist>")
+    discussions.forEachIndexed { i, topic ->
+        append("<tr><td><a class=k_tt href='read.php?tid=${i + 5}&amp;sf=abc'>${topic.title}</a></td>")
+        append("<td><ul><li><a>${15 + i * 7}</a></li></ul></td><td class=bl>${topic.author}</td><td>${topic.time}</td></tr>")
+    }
+    append("</table>")
+    append(Samples.Listing.substringBefore("<ul class=\"pages\"").replace("顶", ""))
+}
+
 internal fun fixturePage(topicId: Long, page: Int, revised: Boolean) = buildString {
+    if (topicId >= 5L) {
+        val topic = discussions[(topicId - 5).toInt()]
+        append("<h1 class=k_head_title>${topic.title}</h1>")
+        append("<div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><a class=k_flr_name>${topic.author}</a>")
+        append("<span class=k_flr_time>${topic.time}</span><div class=k_flr_body>欢迎大家在这里分享自己的体验。</div></div>")
+        return@buildString
+    }
     if (topicId == 4L) {
         append(MEDIA_PAGE)
         return@buildString

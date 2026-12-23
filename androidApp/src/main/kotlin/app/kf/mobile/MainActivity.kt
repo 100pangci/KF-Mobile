@@ -4,36 +4,21 @@ import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.kf.data.AndroidFiles
 import app.kf.presentation.ForumModel
-import app.kf.ui.KfApp
+import app.kf.ui.AndroidKfApp
 
 internal class ReaderViewModel(app: Application) : AndroidViewModel(app) {
     val model = ForumModel(viewModelScope, AndroidFiles(app))
-    private val preferences = app.getSharedPreferences("appearance", 0)
-    var dynamic by mutableStateOf(preferences.getBoolean("dynamic", false))
-        private set
-
-    fun toggleColors() {
-        dynamic = !dynamic
-        preferences.edit { putBoolean("dynamic", dynamic) }
-    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -71,10 +56,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val colors = if (Build.VERSION.SDK_INT >= 31 && reader.dynamic) {
-                if (isSystemInDarkTheme()) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
-            } else null
-            KfApp(reader.model, colors, if (Build.VERSION.SDK_INT >= 31) reader::toggleColors else null) { enabled, back ->
+            AndroidKfApp(reader.model, onDarkChanged = { dark ->
+                val bars = SystemBarStyle.auto(0, 0) { dark }
+                enableEdgeToEdge(bars, bars)
+            }) { enabled, back ->
                 BackHandler(enabled, back)
             }
         }

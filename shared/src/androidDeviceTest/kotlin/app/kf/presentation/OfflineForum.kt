@@ -35,6 +35,7 @@ internal class OfflineForum : AutoCloseable {
     @Volatile var omitFloor: Int? = null
     @Volatile var onRead: suspend () -> Unit = {}
     @Volatile var customPage: ((Long, Int) -> String)? = null
+    @Volatile var homeBody = Samples.Home
     var model = newModel()
         private set
 
@@ -48,7 +49,7 @@ internal class OfflineForum : AutoCloseable {
                 "/index.php" -> {
                     if (request.headers[HttpHeaders.Cookie] == "sample=legacy") verifiedLegacyCookie = true
                     val menu = uid?.let { "<div class=topmenuo><a href='profile.php?action=show&amp;uid=$it'>我的资料</a></div>" }.orEmpty()
-                    respond(menu + Samples.Home, homeStatus)
+                    respond(menu + homeBody, homeStatus)
                 }
                 "/thread.php" -> {
                     val number = request.url.parameters["page"]?.toInt() ?: 1

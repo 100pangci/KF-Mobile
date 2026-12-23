@@ -277,22 +277,28 @@ private fun ZoomImage(painter: Painter, zoom: Float, change: (Float) -> Unit) {
         contentScale = ContentScale.Fit)
 }
 
+internal val ImagePolicy.label: String get() = when (this) {
+    ImagePolicy.OnDemand -> "按需加载"
+    ImagePolicy.TextOnly -> "纯文字"
+    ImagePolicy.Automatic -> "自动加载"
+}
+
 @Composable
 internal fun ImageSettings(reader: Reader, dismiss: () -> Unit) {
     val selected by reader.library.imagePolicy.collectAsStateWithLifecycle()
     AlertDialog(onDismissRequest = dismiss, title = { Text("图片加载") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            for ((item, title, description) in listOf(
-                Triple(ImagePolicy.OnDemand, "按需加载", "自动显示站内表情，点按后加载其他图片。"),
-                Triple(ImagePolicy.TextOnly, "纯文字", "表情与图片都显示为文字，不请求图片。"),
-                Triple(ImagePolicy.Automatic, "自动加载", "阅读时会直接连接外部图床，消耗流量并向图床暴露网络地址。"),
+            for ((item, description) in listOf(
+                ImagePolicy.OnDemand to "自动显示站内表情，点按后加载其他图片。",
+                ImagePolicy.TextOnly to "表情与图片都显示为文字，不请求图片。",
+                ImagePolicy.Automatic to "阅读时会直接连接外部图床，消耗流量并向图床暴露网络地址。",
             )) Row(Modifier.fillMaxWidth().selectable(item == selected, role = Role.RadioButton) {
                 reader.library.setImages(item)
                 dismiss()
             }.padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 RadioButton(item == selected, null)
                 Column {
-                    Text(title, style = MaterialTheme.typography.titleSmall)
+                    Text(item.label, style = MaterialTheme.typography.titleSmall)
                     Text(description, style = MaterialTheme.typography.bodyMedium)
                 }
             }

@@ -2,8 +2,10 @@ package app.kf.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -11,12 +13,17 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.kf.domain.Board
 import app.kf.domain.Problem
 import app.kf.domain.Topic
 import app.kf.presentation.Reader
@@ -24,57 +31,106 @@ import app.kf.presentation.topicRows
 
 @Composable
 internal fun FeedScreen(reader: Reader) {
-    ContinueReading(reader)
     val load by reader.home.state.collectAsStateWithLifecycle()
-    val home = load.value ?: return
+    val home = load.value
+    val additions by reader.feedAdditions.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableIntStateOf(0) }
-    val streams = listOf(home.feed, home.fresh, home.promoted)
+    val stream = when (selected) { 1 -> home?.fresh; 2 -> home?.promoted; else -> home?.feed }
     val states = listOf(rememberLazyListState(), rememberLazyListState(), rememberLazyListState())
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val short = maxHeight < 360.dp
+        Column {
+            if (!short) ContinueReading(reader)
+            if (home != null && !short) FeedTabs(selected) { selected = it }
+            LazyColumn(Modifier.fillMaxSize(), state = states[selected]) {
+                if (short) {
+                    item("resume") { ContinueReading(reader) }
+                    if (home != null) item("tabs") { FeedTabs(selected) { selected = it } }
+                }
+                when {
+                    stream == null && load.busy -> item { LoadingSkeleton() }
+                    stream == null -> Unit
+                    stream.isEmpty() -> item { Hint("暂时没有可读的主题") }
+                    else -> topicItems(stream, reader, if (selected == 0) additions else emptySet())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedTabs(selected: Int, select: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(26.dp)) {
+    val largeText = LocalDensity.current.fontScale > 1.3f
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = if (largeText) 10.dp else 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (largeText) 8.dp else 26.dp)) {
         listOf("社区动态", "新主题", "被推帖").forEachIndexed { index, title ->
             val current = selected == index
-            Column(Modifier.selectable(current, role = Role.Tab) { selected = index }.heightIn(min = 46.dp),
+            Column(Modifier.selectable(current, role = Role.Tab) { select(index) }.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
                 Text(title, Modifier.padding(vertical = 10.dp), fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
-                    fontSize = 15.sp, color = if (current) colors.primary else colors.onSurfaceVariant)
+                    fontSize = if (largeText) 14.sp else 15.sp, color = if (current) colors.primary else colors.onSurfaceVariant)
                 Spacer(Modifier.height(3.dp).width(26.dp).then(if (current) Modifier.background(colors.primary, RoundedCornerShape(2.dp)) else Modifier))
             }
         }
     }
     HorizontalDivider(color = colors.outlineVariant)
-    if (streams[selected].isEmpty()) Hint("暂时没有可读的主题")
-    else LazyColumn(Modifier.fillMaxSize(), state = states[selected]) {
-        topicItems(streams[selected], reader)
-    }
 }
 
 @Composable
 internal fun BoardsScreen(reader: Reader) {
     val load by reader.home.state.collectAsStateWithLifecycle()
-    val home = load.value ?: return
+    val data by reader.library.data.collectAsStateWithLifecycle()
+    val boards = load.value?.boards.orEmpty()
     var query by rememberSaveable { mutableStateOf("") }
-    val groups = remember(query, home.boards) {
-        home.boards.filter { it.title.contains(query.trim(), ignoreCase = true) }.groupBy { it.group }
+    val groups = remember(query, boards, data.boards, data.recentBoards) {
+        val directory = boards.associateBy { it.id }
+        val shown = mutableSetOf<Long>()
+        fun matching(source: List<Board>) = source.map { directory[it.id] ?: it }
+            .filter { it.title.contains(query.trim(), ignoreCase = true) && shown.add(it.id) }
+        buildList {
+            add("常用版块" to matching(data.boards))
+            add("最近访问" to matching(data.recentBoards))
+            addAll(matching(boards).groupBy { it.group }.toList())
+        }.filter { it.second.isNotEmpty() }
     }
-    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
-        placeholder = { Text("筛选版块") }, leadingIcon = { Glyph(Symbol.Search, size = 21) },
-        trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Glyph(Symbol.Close, "清空") } },
+    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+        label = { Text("筛选版块") }, leadingIcon = { Glyph(Symbol.Search, size = 21) },
+        trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Glyph(Symbol.Close, "清空筛选") } },
         shape = RoundedCornerShape(16.dp), singleLine = true)
-    if (groups.isEmpty()) Hint("没有匹配的版块")
+    if (groups.isEmpty()) {
+        if (load.value == null && load.busy) LoadingSkeleton() else if (load.value != null) Hint("没有匹配的版块")
+        return
+    }
     key(query) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-            groups.forEach { (title, boards) ->
-                item(key = "group-$title", contentType = "label") {
-                    Text(title, Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp),
+            groups.forEachIndexed { index, (title, group) ->
+                item(key = "group-$index-$title", contentType = "label") {
+                    Text(title, Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp).semantics { heading() },
                         color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold)
                 }
-                items(boards, key = { it.id }, contentType = { "board" }) { board ->
-                    Row(Modifier.fillMaxWidth().clickable { reader.open(board) }.heightIn(min = 52.dp)
-                        .padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                items(group, key = { it.id }, contentType = { "board" }) { board ->
+                    val pinned = data.boards.indexOfFirst { it.id == board.id }
+                    val recent = data.recentBoards.any { it.id == board.id }
+                    var open by remember { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth().clickable { reader.open(board) }.heightIn(min = 56.dp)
+                        .padding(start = 20.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(board.title, Modifier.weight(1f), fontSize = 16.sp)
-                        Glyph(Symbol.Next, size = 17, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (pinned >= 0) Glyph(Symbol.Pin, size = 18, tint = MaterialTheme.colorScheme.primary)
+                        Box {
+                            IconButton({ open = true }) { Glyph(Symbol.Menu, "管理${board.title}") }
+                            DropdownMenu(open, { open = false }) {
+                                DropdownMenuItem({ Text(if (pinned >= 0) "取消固定" else "固定到常用版块") }, {
+                                    open = false; reader.library.pin(board, pinned < 0)
+                                })
+                                if (pinned >= 0) {
+                                    DropdownMenuItem({ Text("上移") }, { open = false; reader.library.moveBoard(board.id, -1) }, enabled = pinned > 0)
+                                    DropdownMenuItem({ Text("下移") }, { open = false; reader.library.moveBoard(board.id, 1) }, enabled = pinned < data.boards.lastIndex)
+                                }
+                                if (recent) DropdownMenuItem({ Text("移出最近访问") }, { open = false; reader.library.removeRecent(board.id) })
+                            }
+                        }
                     }
                     DividerInset()
                 }
@@ -86,6 +142,7 @@ internal fun BoardsScreen(reader: Reader) {
 @Composable
 internal fun ListingScreen(reader: Reader) {
     val load by reader.listing.state.collectAsStateWithLifecycle()
+    if (load.pages.isEmpty() && load.busy) { LoadingSkeleton(); return }
     var expanded by rememberSaveable { mutableStateOf(false) }
     val topics = remember(load.pages) { load.pages.topicRows() }
     val pinned = remember(topics) { topics.rows.filter { it.item.pinned } }
@@ -102,14 +159,14 @@ internal fun ListingScreen(reader: Reader) {
         leading = if (expanded) pinned else emptyList()) { TopicItem(it.item, reader) }
 }
 
-private fun LazyListScope.topicItems(topics: List<Topic>, reader: Reader) {
+private fun LazyListScope.topicItems(topics: List<Topic>, reader: Reader, additions: Set<Long>) {
     items(topics, key = { it.ref.id }, contentType = { "topic" }) { topic ->
-        TopicItem(topic, reader)
+        TopicItem(topic, reader, topic.ref.id in additions)
     }
 }
 
 @Composable
-private fun TopicItem(topic: Topic, reader: Reader) {
+private fun TopicItem(topic: Topic, reader: Reader, added: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val data by reader.library.data.collectAsStateWithLifecycle()
     val progress = data.positions[topic.ref.id]
@@ -117,20 +174,22 @@ private fun TopicItem(topic: Topic, reader: Reader) {
     Column(Modifier.fillMaxWidth().clickable {
         if (progress == null) reader.open(topic) else choose = true
     }.padding(horizontal = 18.dp, vertical = 13.dp)) {
-        Text(topic.title, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium,
-            fontSize = 16.sp, lineHeight = 23.sp, letterSpacing = 0.sp)
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        Text(topic.title, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold,
+            fontSize = 17.sp, lineHeight = 25.sp, letterSpacing = 0.sp)
+        FlowRow(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
             topic.category?.let {
-                Text(it, color = colors.primary, style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.widthIn(max = 100.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(it, color = colors.primary, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(listOfNotNull(topic.author, topic.activity).joinToString("  ·  "), Modifier.weight(1f),
-                color = colors.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            for (text in listOfNotNull(topic.author, topic.activity)) Text(text, color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             topic.replies?.let {
-                Glyph(Symbol.Chat, size = 15, tint = colors.onSurfaceVariant)
-                Text("$it", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Glyph(Symbol.Chat, "回复", size = 15, tint = colors.onSurfaceVariant)
+                    Text("$it", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
             }
+            if (added) Text("新出现在动态", style = MaterialTheme.typography.labelMedium, color = colors.primary)
         }
     }
     if (choose && progress != null) AlertDialog(onDismissRequest = { choose = false },
@@ -139,6 +198,20 @@ private fun TopicItem(topic: Topic, reader: Reader) {
         dismissButton = { TextButton({ choose = false; reader.open(topic) }) { Text("从头阅读") } },
         confirmButton = { TextButton({ choose = false; reader.resume(topic) }) { Text("继续阅读") } })
     DividerInset()
+}
+
+@Composable
+internal fun LoadingSkeleton() {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().semantics { contentDescription = "正在加载内容" }.padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        repeat(5) { row ->
+            Spacer(Modifier.fillMaxWidth(if (row % 2 == 0) .84f else .66f).height(18.dp)
+                .background(colors.surfaceContainerHigh, MaterialTheme.shapes.small))
+            Spacer(Modifier.fillMaxWidth(.44f).height(12.dp).background(colors.surfaceContainer, MaterialTheme.shapes.small))
+            Spacer(Modifier.height(10.dp))
+        }
+    }
 }
 
 @Composable

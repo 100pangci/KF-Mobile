@@ -201,13 +201,30 @@ class ForumModel internal constructor(
         return previous
     }
 
-    internal fun clearCache() {
-        val previous = detach() ?: return
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+    internal suspend fun cacheUsage() = storage { files.cacheUsage() }
+
+    internal fun clearCache(target: CacheTarget = CacheTarget.All): Job? {
+        val reader = (current.value as? AppState.Active)?.reader ?: return null
+        val previous = account ?: return null
+        if (target == CacheTarget.Images) {
+            return previous.active.launch {
+                try { storage { files.clearImages() } } catch (e: Exception) { reader.warn(e.problem()) }
+            }
+        }
+        current.value = AppState.Starting
+        reader.library.flush()
+        return scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            // Let an immediately preceding preference or bookmark edit finish before cancelling this reader.
+            reader.library.awaitWrites()
+            if (account !== previous) return@launch
+            detach()
             val warning = try {
                 withContext(NonCancellable) {
                     previous.close()
-                    storage { files.clearPages() }
+                    storage {
+                        files.clearPages()
+                        if (target == CacheTarget.All) files.clearImages()
+                    }
                 }
                 null
             } catch (e: Exception) {

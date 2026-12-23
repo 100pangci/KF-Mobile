@@ -6,6 +6,9 @@ import app.kf.domain.Topic
 /** Persist the user's deletion choice until every cleanup step has completed. */
 class SessionCleanup(val deleteSlot: String? = null)
 
+data class CacheUsage(val pages: Long, val imageDisk: Long, val imageMemory: Long)
+internal enum class CacheTarget { Pages, Images, All }
+
 /** Platform operations are blocking. Call only from the storage dispatcher. */
 interface SecureFiles {
     fun pendingCleanup(): SessionCleanup?
@@ -16,6 +19,8 @@ interface SecureFiles {
     fun readSession(): ByteArray?
     fun writeSession(bytes: ByteArray)
     fun clearPages()
+    fun clearImages()
+    fun cacheUsage(): CacheUsage
     fun databasePath(namespace: String): String
     fun sealPage(bytes: ByteArray): ByteArray
     fun openPage(bytes: ByteArray): ByteArray

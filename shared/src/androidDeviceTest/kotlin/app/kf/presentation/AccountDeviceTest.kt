@@ -15,6 +15,53 @@ class AccountDeviceTest {
         }
     }
 
+    @Test fun separateCacheActionsRetainQueuedPreferencesAndAccountRecords() = scenario {
+        val reader = signIn()
+        val ticket = files.readSession()
+        reader.open(topic)
+        reader.reading.state.first { it.value != null && !it.busy }
+        reader.back()
+        reader.library.pin(board, true)
+        reader.library.visit(board)
+        reader.toggle(topic)
+        reader.library.observed(topic, ReadingPosition(1, 1, 0, 0, 1))
+        reader.library.flush()
+        files.imageBytes = 500
+        val original = model.cacheUsage()
+        assertTrue(original.pages > 0L)
+        assertEquals(500L, original.imageDisk)
+        model.clearCache(CacheTarget.Images)!!.join()
+        assertEquals(original.copy(imageDisk = 0L), model.cacheUsage())
+        assertSame(reader, assertIs<AppState.Active>(model.state.value).reader)
+        assertTrue(reader.cached.value.includes(topic.ref.id, 1))
+        files.imageBytes = 1024
+        reader.library.setImages(ImagePolicy.TextOnly)
+        model.clearCache(CacheTarget.Pages)!!.join()
+        val next = assertIs<AppState.Active>(model.state.value).reader
+        assertFalse(next.cached.value.includes(topic.ref.id, 1))
+        assertContentEquals(ticket, files.readSession())
+        assertEquals(1024L, model.cacheUsage().imageDisk)
+        val data = next.library.data.first { it.bookmarks.isNotEmpty() }
+        assertEquals(ImagePolicy.TextOnly, data.preferences.images)
+        assertEquals(listOf(topic), data.bookmarks)
+        assertEquals(1, data.positions[2]?.floor)
+        assertEquals(listOf(board), data.boards)
+        assertEquals(data.boards, data.recentBoards)
+        model.logout()
+        model.state.first { it is AppState.SignIn }
+        assertEquals(CacheUsage(0, 0, 0), files.cacheUsage())
+        uid = 82
+        val other = signIn()
+        other.library.awaitWrites()
+        assertEquals(AccountData(1), other.library.data.value)
+        model.logout()
+        model.state.first { it is AppState.SignIn }
+        uid = 71
+        val restored = signIn()
+        restored.library.awaitWrites()
+        assertEquals(data, restored.library.data.value)
+    }
+
     @Test fun expirationLocksRecordsUntilSameOwnerReturnsAndDeletionIsScoped() = scenario {
         val reader = signIn()
         val first = files.accountSlot(71)

@@ -13,6 +13,8 @@ internal data class ReadingPosition(
     val page: Int, val floor: Int?, val paragraph: Int, val offset: Int, val updatedAt: Long,
     val post: PostId? = null, val entry: PageKey.Read? = null, val fraction: Float = 0f,
     val ordinal: Int = 0,
+    val gap: Int = 0,
+    val compactBar: Boolean = false,
 ) {
     fun furtherThan(other: ReadingPosition): Boolean {
         val samePost = post != null && post == other.post
@@ -42,6 +44,7 @@ internal data class AccountData(
     val boards: List<Board> = emptyList(),
     val preferences: AccountPreferences = AccountPreferences(),
     val furthest: Map<Long, ReadingPosition> = emptyMap(),
+    val recentBoards: List<Board> = emptyList(),
 ) {
     fun withBookmarks(topics: List<Topic>) = copy(bookmarks = topics)
 
@@ -56,8 +59,25 @@ internal data class AccountData(
         )
     }
 
-    fun forget(id: Long?) = if (id == null) copy(history = emptyList(), positions = emptyMap(), furthest = emptyMap())
-        else copy(history = history.filterNot { it.topic.ref.id == id }, positions = positions - id, furthest = furthest - id)
+    fun visit(board: Board) = if (!preferences.recordHistory) this else copy(
+        recentBoards = (listOf(board) + recentBoards.filterNot { it.id == board.id }).take(8),
+    )
+
+    fun pin(board: Board, pinned: Boolean): AccountData {
+        if (pinned == boards.any { it.id == board.id }) return this
+        return copy(boards = if (pinned) boards + board else boards.filterNot { it.id == board.id })
+    }
+
+    fun moveBoard(id: Long, direction: Int): AccountData {
+        val source = boards.indexOfFirst { it.id == id }
+        val target = source + direction
+        if (source < 0 || target !in boards.indices) return this
+        return copy(boards = boards.toMutableList().apply { add(target, removeAt(source)) })
+    }
+
+    fun forgetTopics(ids: Set<Long>?) = if (ids == null) copy(
+        history = emptyList(), positions = emptyMap(), furthest = emptyMap(), recentBoards = emptyList(),
+    ) else copy(history = history.filterNot { it.topic.ref.id in ids }, positions = positions - ids, furthest = furthest - ids)
 }
 
 internal class AccountRecords(private val files: SecureFiles, private val slot: String?) : LibraryStore {

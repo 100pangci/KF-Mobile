@@ -4,6 +4,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,9 +26,9 @@ internal fun ReadingNotice(reader: Reader, topic: Topic, session: ReadingSession
     val issue = load.problem
     if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (issue != null && load.pages.isEmpty()) {
-        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
             Text(if (issue == Problem.Offline) "第 ${load.focus} 页尚未缓存，联网后可重试。" else issue.message)
-            Row {
+            FlowRow {
                 TextButton(reader.reading::retry) { Text("重试") }
                 if (issue != Problem.Denied && cache.numbers(topic.ref.id).any { it != load.focus }) {
                     TextButton(reader.journey::cachedAlternative) { Text("打开已缓存页") }
@@ -45,10 +47,10 @@ internal fun ReadingNotice(reader: Reader, topic: Topic, session: ReadingSession
     }
 }
 
-private enum class Action { Page, Floor, Author, Images }
+private enum class Action { Page, Floor, Author, Images, Typography }
 
 @Composable
-internal fun ReadingActions(reader: Reader, topic: Topic) {
+internal fun ReadingActions(reader: Reader, topic: Topic, save: (Appearance) -> Unit) {
     val journey = reader.journey
     val session = journey.session ?: return
     val load by reader.reading.state.collectAsStateWithLifecycle()
@@ -57,7 +59,7 @@ internal fun ReadingActions(reader: Reader, topic: Topic) {
     var dialog by remember { mutableStateOf<Action?>(null) }
     val available = load.pages.isNotEmpty()
     Box {
-        IconButton({ expanded = true }) { Glyph(Symbol.Menu, "阅读操作") }
+        IconButton({ expanded = true }, Modifier.size(48.dp)) { Glyph(Symbol.Menu, "阅读操作") }
         DropdownMenu(expanded, { expanded = false }) {
             DropdownMenuItem({ Text("从头阅读") }, { expanded = false; reader.open(topic) })
             DropdownMenuItem({ Text("回到顶部") }, { expanded = false; journey.page(1) }, enabled = available)
@@ -69,6 +71,7 @@ internal fun ReadingActions(reader: Reader, topic: Topic) {
             if (author != null && available) DropdownMenuItem({ Text("只看楼主 · 已加载") },
                 { expanded = false; dialog = Action.Author })
             DropdownMenuItem({ Text("图片加载") }, { expanded = false; dialog = Action.Images })
+            DropdownMenuItem({ Text("字号与行距") }, { expanded = false; dialog = Action.Typography })
             if (load.problem == Problem.Changed) DropdownMenuItem({ Text("更新入口") },
                 { expanded = false; reader.refreshEntry(topic) })
         }
@@ -76,6 +79,10 @@ internal fun ReadingActions(reader: Reader, topic: Topic) {
     val action = dialog ?: return
     if (action == Action.Images) {
         ImageSettings(reader) { dialog = null }
+    } else if (action == Action.Typography) {
+        AlertDialog(onDismissRequest = { dialog = null }, title = { Text("字号与行距") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) { TypeControls(save) } },
+            confirmButton = { TextButton({ dialog = null }) { Text("完成") } })
     } else if (action == Action.Author) {
         if (author == null || !available) return
         val posts = load.pages.postRows().rows.filter { it.item.authorId == author }

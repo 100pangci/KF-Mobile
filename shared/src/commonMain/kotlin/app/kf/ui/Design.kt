@@ -1,7 +1,6 @@
 package app.kf.ui
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -23,7 +22,7 @@ import app.kf.domain.Problem
 
 @Composable
 internal fun Theme(system: ColorScheme?, content: @Composable () -> Unit) {
-    val palette = system ?: if (isSystemInDarkTheme()) darkColorScheme(
+    val palette = system ?: if (LocalAppearance.current.isDark()) darkColorScheme(
         primary = Color(0xFFFFACC0), onPrimary = Color(0xFF5E102E),
         primaryContainer = Color(0xFF70283E), onPrimaryContainer = Color(0xFFFFD9E1),
         secondaryContainer = Color(0xFF572C3C), onSecondaryContainer = Color(0xFFFFD9E1),
@@ -43,7 +42,7 @@ internal fun Theme(system: ColorScheme?, content: @Composable () -> Unit) {
     MaterialExpressiveTheme(colorScheme = palette, content = content)
 }
 
-internal enum class Symbol { Moon, Feed, Grid, Save, Saved, Back, Refresh, Menu, Next, Search, Close, Chat, Copy, Picture }
+internal enum class Symbol { Moon, Feed, Grid, Save, Saved, Back, Refresh, Menu, Next, Search, Close, Chat, Copy, Picture, Pin, Sort, Select, Add, Minus }
 
 @Composable
 internal fun Glyph(
@@ -84,6 +83,19 @@ internal fun Glyph(
                     drawPath(shape(19 to 3, 20 to 9, 14 to 9), tint, style = line)
                 }
                 Symbol.Menu -> for (y in listOf(5f, 12f, 19f)) drawCircle(tint, 1.8f, Offset(12f, y))
+                Symbol.Pin -> {
+                    drawPath(shape(6 to 3, 18 to 3, 16 to 5, 16 to 10, 20 to 14, 4 to 14, 8 to 10, 8 to 5, 6 to 3), tint, style = line)
+                    drawPath(shape(12 to 14, 12 to 22), tint, style = line)
+                }
+                Symbol.Sort -> for (y in listOf(5, 12, 19)) drawPath(shape(3 to y, (24 - y * 3 / 4) to y), tint, style = line)
+                Symbol.Select -> {
+                    drawRoundRect(tint, Offset(3f, 3f), Size(18f, 18f), CornerRadius(4f), style = line)
+                    drawPath(shape(7 to 12, 11 to 16, 17 to 8), tint, style = line)
+                }
+                Symbol.Add, Symbol.Minus -> {
+                    drawPath(shape(5 to 12, 19 to 12), tint, style = line)
+                    if (icon == Symbol.Add) drawPath(shape(12 to 5, 12 to 19), tint, style = line)
+                }
                 Symbol.Next -> drawPath(shape(9 to 6, 15 to 12, 9 to 18), tint, style = line)
                 Symbol.Search -> {
                     drawCircle(tint, 7f, Offset(10f, 10f), style = line)
