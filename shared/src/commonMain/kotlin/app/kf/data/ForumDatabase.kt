@@ -90,6 +90,12 @@ internal class ForumDatabase(
         }
     }
 
+    override suspend fun searchableKeys(): List<String> = query {
+        prepare("SELECT id FROM pages_v1 ORDER BY saved DESC, rowid DESC LIMIT 241").use { sql ->
+            buildList { while (sql.step()) add(sql.getText(0)) }
+        }
+    }
+
     override suspend fun removeTopic(topicId: Long) = query {
         prepare("DELETE FROM pages_v1 WHERE id LIKE ?").use { sql ->
             sql.bindText(1, "r2:$topicId:%")

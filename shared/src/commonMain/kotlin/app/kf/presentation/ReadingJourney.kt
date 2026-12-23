@@ -29,7 +29,7 @@ internal class ReadingSession(val destination: Destination, var recording: Recor
 }
 
 internal data class Landing(val row: PageRow<Post>, val exact: Boolean)
-internal data class BoardOrigin(val parent: Board?, val page: PageKey.Listing?)
+internal data class BoardOrigin(val parent: Board?, val page: PageKey.Listing?, val panel: CommunityFrame? = null)
 
 internal fun List<PageRow<Post>>.locate(position: ReadingPosition): Landing? {
     if (position.post != null) firstOrNull { it.item.id == position.post }?.let { return Landing(it, true) }

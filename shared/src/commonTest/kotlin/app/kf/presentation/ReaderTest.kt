@@ -12,6 +12,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
 import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -32,6 +33,40 @@ class ReaderTest {
     private val other = Topic(TopicRef(3, "def"), "主题二")
     private val first = ForumPage.Threads(listOf(topic), PageKey.Listing(1, 2))
     private val home = ForumPage.Home(listOf(board), listOf(topic), emptyList(), emptyList())
+
+    @Test fun localSearchDoesNotFetchOrDuplicateAndReturnsThroughNestedPanels() = runTest {
+        val store = Memory()
+        store.data = AccountData(1, bookmarks = listOf(topic), history = listOf(app.kf.data.Visit(topic, 1)))
+        var calls = 0
+        val repo = ForumRepository(backgroundScope, store, { key ->
+            calls++
+            if (key == PageKey.Home) home else ForumPage.Reading("主题", null, emptyList(), null)
+        })
+        val reader = Reader(backgroundScope, repo, store) { fail() }
+        runCurrent()
+        reader.show(Section.Local)
+        val frame = reader.navigation.value.panel!!
+        frame.keyword = "主题"
+        assertNull(frame.state.value.page)
+        frame.search(); frame.search(); frame.cancel(); runCurrent()
+        assertNull(frame.state.value.page)
+        frame.search(); frame.state.first { !it.loading }
+        assertEquals(1, frame.state.value.page?.rows?.size)
+        frame.search(); runCurrent(); assertEquals(1, frame.state.value.version)
+        frame.keyword = "不存在"; frame.search(); frame.state.first { !it.loading }
+        assertTrue(frame.state.value.page!!.rows.isEmpty())
+        assertEquals(1, calls)
+        reader.open(topic); runCurrent()
+        reader.show(CommunityRoute(Section.Member, MemberRef(8))); runCurrent()
+        val profile = reader.navigation.value.panel
+        reader.show(CommunityRoute(Section.Local, MemberRef(8))); runCurrent()
+        reader.open(other); runCurrent(); reader.back(); reader.back()
+        assertSame(profile, reader.navigation.value.panel)
+        reader.back(); runCurrent(); assertEquals(topic, reader.navigation.value.topic)
+        reader.back(); assertSame(frame, reader.navigation.value.panel)
+        assertEquals("不存在", frame.keyword)
+        reader.back(); assertEquals(Navigation(), reader.navigation.value)
+    }
 
     @Test fun switchingFiltersCancelsLateDataAndRestoresOnlyTheSelectedWindow() = runTest {
         val store = Memory()

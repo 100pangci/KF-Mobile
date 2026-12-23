@@ -4,6 +4,9 @@ import app.kf.domain.ForumFailure
 import app.kf.domain.ForumPage
 import app.kf.domain.PageKey
 import app.kf.domain.Problem
+import app.kf.domain.CommunityRoute
+import app.kf.domain.CommunityPage
+import app.kf.domain.Section
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.forms.FormDataContent
@@ -39,6 +42,25 @@ internal class ForumClient(
     internal class Login(val home: ForumPage.Home, val uid: Long?)
 
     fun bindOwner(uid: Long?) { owner = uid }
+    val viewer get() = owner
+
+    suspend fun community(route: CommunityRoute): CommunityPage = withContext(Dispatchers.Default) {
+        access.withLock {
+            val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
+            val address = if (route.section == Section.Mentions) {
+                // The menu target contains the current name. Keep it out of routes and snapshots.
+                request(INDEX) { html ->
+                    val doc = verifiedDocument(html, uid)
+                    doc.select(".topmenuo a[href]").singleOrNull { it.text().contains("被@记录") }
+                        ?.attr("href")?.route("guanjianci.php")?.takeIf { it.only("gjc") && !it.parameters["gjc"].isNullOrBlank() }
+                        ?.toString() ?: ForumParser.fail(doc)
+                }
+            } else route.address()
+            val result = request(address) { CommunityPages.parse(route, it, uid) }
+            persist(session.encode())
+            result
+        }
+    }
 
     suspend fun login(user: String, password: String): Login = withContext(Dispatchers.Default) {
         access.withLock {

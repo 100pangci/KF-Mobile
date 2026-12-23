@@ -127,7 +127,9 @@ private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, by
                             .padding(horizontal = 8.dp, vertical = 2.dp).semantics { heading() },
                         fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge, color = colors.onPrimaryContainer)
                     if (byOriginal && post.id != PostId.Original) Text("楼主", color = colors.primary, fontSize = 12.sp)
-                    Text(post.author ?: "佚名", fontWeight = FontWeight.SemiBold,
+                    Text(post.author ?: "佚名", if (post.member == null) Modifier else Modifier.clickable(onClickLabel = "查看用户主页") {
+                        body.reader.show(CommunityRoute(Section.Member, post.member))
+                    }, color = if (post.member == null) colors.onSurface else colors.primary, fontWeight = FontWeight.SemiBold,
                         maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                 }
                 post.time?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }

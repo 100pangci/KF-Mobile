@@ -178,7 +178,7 @@ class ForumModel internal constructor(
 
     private fun activate(next: Account, warning: Problem? = null) {
         account = next
-        val reader = Reader(next.active, next.repository, next.records, next.namespace) {
+        val reader = Reader(next.active, next.repository, next.records, next.namespace, next.client) {
             if (account === next) logout(Problem.Expired)
         }
         if (warning != null) reader.warn(warning)

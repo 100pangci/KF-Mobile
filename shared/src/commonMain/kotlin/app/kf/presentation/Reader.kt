@@ -11,6 +11,9 @@ import app.kf.domain.ForumPage.Threads
 import app.kf.domain.PageKey
 import app.kf.domain.Problem
 import app.kf.domain.Topic
+import app.kf.domain.CommunityRoute
+import app.kf.domain.Section
+import app.kf.site.ForumClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,22 +22,25 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.uuid.Uuid
 
-internal enum class Tab(val label: String) { Feed("动态"), Boards("版块"), Saved("收藏") }
+internal enum class Tab(val label: String) { Feed("动态"), Boards("版块"), Saved("收藏"), Account("我的") }
 
 internal data class Navigation(
     val tab: Tab = Tab.Feed, val board: Board? = null, val topic: Topic? = null, val step: Int = 0,
     val filter: BoardFilter = BoardFilter(),
+    val panel: CommunityFrame? = null,
 ) {
-    val atRoot get() = topic == null && board == null
+    val atRoot get() = topic == null && board == null && panel == null
 }
 
 internal class Reader(
     private val scope: CoroutineScope,
-    repository: ForumRepository,
+    private val repository: ForumRepository,
     records: LibraryStore,
     private val imageNamespace: String = Uuid.random().toString(),
-    expired: () -> Unit,
+    private val client: ForumClient? = null,
+    private val expired: () -> Unit,
 ) {
+    val viewer get() = client?.viewer
     val home = PageLoader<Home>(scope, repository, expired) { it as Home }
     val listing = PageLoader<Threads>(scope, repository, expired) { it as Threads }
     val reading = PageLoader<Reading>(scope, repository, expired) { it as Reading }
@@ -74,7 +80,21 @@ internal class Reader(
     fun select(tab: Tab) {
         if (!route.value.atRoot) return
         route.value = Navigation(tab)
-        if (tab == Tab.Saved) home.pause() else home.resume()
+        if (tab == Tab.Saved || tab == Tab.Account) home.pause() else home.resume()
+    }
+
+    fun show(section: Section) = show(CommunityRoute(section))
+
+    fun show(target: CommunityRoute) {
+        val origin = route.value
+        if ((origin.panel?.depth ?: 0) >= 20) return
+        val frame = CommunityFrame(++sequence, target, origin, scope, repository, library, client, expired)
+        if (origin.topic != null) journey.visitBoard(BoardOrigin(origin.board, null, origin.panel))
+        home.pause()
+        listing.pause()
+        origin.panel?.cancel()
+        route.value = origin.copy(topic = null, panel = frame, step = 0)
+        frame.load()
     }
 
     fun open(board: Board) {
@@ -102,10 +122,10 @@ internal class Reader(
             ?: Board(key.boardId, label.take(100), "")
         val pages = listing.state.value
         val parent = pages.pages.firstOrNull { it.number == pages.focus }?.key as? PageKey.Listing
-        journey.visitBoard(BoardOrigin(current.board, parent))
+        journey.visitBoard(BoardOrigin(current.board, parent, current.panel))
         library.visit(board)
         previousOptions = emptyList()
-        route.value = current.copy(topic = null, board = board, step = 0, filter = key.filter)
+        route.value = current.copy(topic = null, board = board, step = 0, filter = key.filter, panel = null)
         listing.open(key)
     }
 
@@ -113,6 +133,7 @@ internal class Reader(
     fun resume(topic: Topic) = enter(topic, resume = true)
 
     private fun enter(topic: Topic, resume: Boolean) {
+        route.value.panel?.cancel()
         if (route.value.board == null) home.pause() else listing.pause()
         journey.start(topic, resume)
     }
@@ -123,13 +144,21 @@ internal class Reader(
             current.topic != null -> {
                 if (journey.back()) return
                 route.value = current.copy(topic = null, step = 0)
-                if (current.board != null) listing.resume() else if (current.tab != Tab.Saved) home.resume()
+                if (current.panel == null) resumeParent(current)
+            }
+            current.panel != null -> {
+                val frame = current.panel
+                frame.cancel()
+                val origin = frame.origin
+                route.value = origin.copy(topic = null)
+                if (origin.topic != null) journey.back(fromBoard = true)
+                else if (origin.panel == null) resumeParent(origin)
             }
             current.board != null -> {
                 val origin = journey.boardOrigin()
                 listing.reset()
                 previousOptions = emptyList()
-                route.value = current.copy(board = origin?.parent, filter = origin?.page?.filter ?: BoardFilter())
+                route.value = current.copy(board = origin?.parent, filter = origin?.page?.filter ?: BoardFilter(), panel = origin?.panel)
                 if (origin != null) {
                     origin.parent?.let {
                         listing.open(origin.page ?: PageKey.Listing(it.id), paused = true)
@@ -139,6 +168,11 @@ internal class Reader(
             }
             else -> select(Tab.Feed)
         }
+    }
+
+    private fun resumeParent(parent: Navigation) {
+        if (parent.board != null) listing.resume()
+        else if (parent.tab == Tab.Feed || parent.tab == Tab.Boards) home.resume()
     }
 
     fun recoverOfflinePages() {

@@ -26,6 +26,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.domain.Board
 import app.kf.domain.BoardFilter
 import app.kf.domain.BoardOption
+import app.kf.domain.CommunityRoute
+import app.kf.domain.Section
 import app.kf.domain.Problem
 import app.kf.domain.Topic
 import app.kf.presentation.Reader
@@ -185,7 +187,7 @@ private fun LazyListScope.topicItems(topics: List<Topic>, reader: Reader, additi
 }
 
 @Composable
-private fun TopicItem(topic: Topic, reader: Reader, added: Boolean = false) {
+internal fun TopicItem(topic: Topic, reader: Reader, added: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     var choose by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clickable {
@@ -199,7 +201,10 @@ private fun TopicItem(topic: Topic, reader: Reader, added: Boolean = false) {
             topic.category?.let {
                 Text(it, color = colors.primary, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            for (text in listOfNotNull(topic.author, topic.activity)) Text(text, color = colors.onSurfaceVariant,
+            if (topic.member != null && topic.author != null) Text(topic.author,
+                Modifier.clickable(onClickLabel = "查看用户主页") { reader.show(CommunityRoute(Section.Member, topic.member)) },
+                color = colors.primary, style = MaterialTheme.typography.bodySmall)
+            for (text in listOfNotNull(topic.author.takeIf { topic.member == null }, topic.activity)) Text(text, color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             topic.replies?.let {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

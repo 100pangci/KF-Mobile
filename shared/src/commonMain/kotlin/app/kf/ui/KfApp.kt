@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.presentation.*
+import app.kf.domain.Section
 
 @Composable
 internal fun KfApp(
@@ -92,6 +93,7 @@ private fun ReaderShell(
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             if (settings) SettingsBar(::closeSettings)
+            else if (nav.panel != null && nav.topic == null) CommunityBar(reader, nav.panel)
             else Toolbar(nav, selected, reader, current::refresh, load, slot, model, more, save) { settings = true }
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -101,6 +103,7 @@ private fun ReaderShell(
                     Tab.Feed -> Symbol.Feed
                     Tab.Boards -> Symbol.Grid
                     Tab.Saved -> if (nav.tab == tab) Symbol.Saved else Symbol.Save
+                    Tab.Account -> Symbol.Chat
                 }
                 NavigationBarItem(nav.tab == tab, { reader.select(tab) }, icon = { Glyph(icon) }, label = { Text(tab.label) })
             }
@@ -108,7 +111,7 @@ private fun ReaderShell(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
-                if (!settings && (nav.tab != Tab.Saved || !nav.atRoot)) {
+                if (!settings && (nav.topic != null || nav.panel == null && (nav.board != null || nav.tab == Tab.Feed || nav.tab == Tab.Boards))) {
                     val status = load
                     Box(Modifier.fillMaxWidth().height(2.dp)) {
                         if (status.focus in status.loading) LinearProgressIndicator(Modifier.fillMaxSize())
@@ -118,6 +121,7 @@ private fun ReaderShell(
                 when {
                     settings -> SettingsScreen(model, reader, supportsDynamic, save)
                     nav.topic != null -> key(nav.step) { TopicScreen(reader, nav.topic) }
+                    nav.panel != null -> key(nav.panel.key) { CommunityScreen(reader, nav.panel) }
                     boardKey != null -> holder.SaveableStateProvider(boardKey) { ListingScreen(reader) }
                     else -> holder.SaveableStateProvider(nav.tab.name) {
                         when (nav.tab) {
@@ -132,6 +136,7 @@ private fun ReaderShell(
                             }
                             Tab.Feed -> FeedScreen(reader)
                             Tab.Boards -> BoardsScreen(reader)
+                            Tab.Account -> AccountScreen(reader)
                         }
                     }
                 }
@@ -160,6 +165,7 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             nav.board != null -> nav.board.title
             nav.tab == Tab.Feed -> "绯月"
             nav.tab == Tab.Boards -> "全部版块"
+            nav.tab == Tab.Account -> "我的社区"
             else -> "收藏与历史"
         }
         val retry = !nav.atRoot && load.value != null && load.problem != null
@@ -170,13 +176,14 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
         } else if (!retry) Spacer(Modifier.weight(1f))
         if (retry) {
             TextButton(refresh, Modifier.weight(1f)) { Text("重试第 ${load.focus} 页", color = colors.error) }
-        } else if (!nav.atRoot || nav.tab != Tab.Saved) {
+        } else if (!nav.atRoot || nav.tab == Tab.Feed || nav.tab == Tab.Boards) {
             if (paged) {
                 Text("第 ${load.focus} 页", Modifier.padding(horizontal = 6.dp), maxLines = 1,
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             }
             IconButton(refresh, Modifier.size(48.dp)) { Glyph(Symbol.Refresh, "刷新", 22) }
         }
+        if (nav.atRoot) IconButton({ reader.show(Section.Local) }, Modifier.size(48.dp)) { Glyph(Symbol.Search, "本机搜索") }
         if (nav.topic != null) {
             IconButton({ reader.toggle(nav.topic) }, Modifier.size(48.dp)) {
                 if (saved) Glyph(Symbol.Saved, "取消收藏", tint = colors.primary) else Glyph(Symbol.Save, "收藏到本机")

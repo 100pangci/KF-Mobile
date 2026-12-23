@@ -1,0 +1,207 @@
+package app.kf.site
+
+import app.kf.domain.*
+import app.kf.domain.Section.*
+import com.fleeksoft.ksoup.Ksoup
+import com.fleeksoft.ksoup.nodes.Document
+import com.fleeksoft.ksoup.nodes.Element
+
+internal val mailboxes = mapOf(Inbox to "receivebox", Outbox to "sendbox", Tracking to "scout")
+private val details = mapOf(Inbox to "read", Outbox to "readsnd", Tracking to "readscout")
+private val ranks = setOf("sm", "cz", "ft", "gx")
+private val scores = setOf("2", "3", "4", "5", "6", "8")
+private val shareType = Regex("cn|[1-9][0-9]{0,8}")
+
+internal fun CommunityRoute.address(): String {
+    require(page > 0 && (id == null || id > 0))
+    return ROOT + when (section) {
+        Member -> {
+            val ref = requireNotNull(member)
+            require(ref.uid > 0 && ref.locator?.matches(locatorPattern) != false)
+            "profile.php?action=show&uid=${ref.uid}" + (ref.locator?.let { "&sf=$it" } ?: "")
+        }
+        Shared -> {
+            require(selector.isEmpty() || shareType.matches(selector))
+            val args = listOfNotNull(selector.takeIf { it.isNotEmpty() }?.let { "ti=$it" }, "new=1".takeIf { newOnly })
+            "kf_share.php" + if (args.isEmpty()) "" else args.joinToString("&", "?")
+        }
+        Rank -> "kf_no1.php" + if (selector.isEmpty()) "" else "?no1=${selector.also { require(it in ranks) }}"
+        Help -> "faq.php" + (id?.let { "?id=$it" } ?: "")
+        Scores -> "kf_fw_1wkfb.php" + if (selector.isEmpty()) "" else "?ping=${selector.also { require(it in scores) }}"
+        Favorites -> "profile.php?action=favor" + (id?.let { "&type=$it" } ?: "")
+        Inbox, Outbox, Tracking -> "message.php?action=${mailboxes.getValue(section)}" + if (page == 1) "" else "&page=$page"
+        Banned -> "message.php?action=banned"
+        Message -> {
+            require(selector in details.values && id != null)
+            "message.php?action=$selector&mid=$id"
+        }
+        Author -> {
+            val uid = requireNotNull(member).uid
+            val ref = requireNotNull(topic).ref
+            require(uid > 0 && ref.id > 0 && ref.locator.matches(locatorPattern))
+            "read.php?tid=${ref.id}&sf=${ref.locator}&uid=$uid"
+        }
+        Preferences -> "profile.php?action=modify"
+        else -> error("Local view or session-provided address required")
+    }
+}
+
+internal fun verifiedDocument(html: String, uid: Long): Document {
+    val doc = Ksoup.parse(html)
+    if (doc.selectFirst("form[name=login]") != null) ForumParser.fail(doc, Problem.Expired)
+    val observed = ForumParser.owner(doc) ?: ForumParser.fail(doc)
+    if (observed != uid) throw ForumFailure(Problem.Expired)
+    return doc
+}
+
+internal object CommunityPages {
+    fun parse(route: CommunityRoute, html: String, uid: Long): CommunityPage {
+        val doc = verifiedDocument(html, uid)
+        return when (route.section) {
+            Member -> member(doc, requireNotNull(route.member))
+            Inbox, Outbox, Tracking -> messages(doc, route)
+            Message -> message(doc)
+            Shared, Favorites, Mentions -> topics(doc, route)
+            Help, Rank, Scores -> info(doc, route)
+            Author -> {
+                val topic = requireNotNull(route.topic)
+                val page = ForumParser.parse(PageKey.Read(topic.ref), html) as ForumPage.Reading
+                if (page.posts.any { it.authorId != route.member?.uid }) ForumParser.fail(doc)
+                CommunityPage(title = page.title.orEmpty(), rows = page.posts.map {
+                    Entry("${it.number ?: "?"} 楼 · ${it.author.orEmpty()}", it.content.plainText(), topic, post = it)
+                })
+            }
+            else -> ForumParser.fail(doc)
+        }
+    }
+
+    private fun member(doc: Document, ref: MemberRef): CommunityPage {
+        val card = doc.select(".k_prf").singleOrNull() ?: ForumParser.fail(doc)
+        val name = card.selectFirst(".k_prf_name")?.ownText()?.trim()?.takeIf { it.isNotEmpty() } ?: ForumParser.fail(doc)
+        val actions = card.select(".k_prf_ops a[href]")
+        val recipients = actions.mapNotNull { a -> a.attr("href").route("message.php")?.takeIf {
+            it.only("action", "touid") && it.parameters["action"] == "write"
+        }?.number("touid") }
+        val authors = actions.mapNotNull { it.attr("href").route("search.php")?.takeIf { u -> u.only("authorid") }?.number("authorid") }
+        if ((recipients + authors).toSet() != setOf(ref.uid)) ForumParser.fail(doc)
+        val stats = card.select(".k_prf_item").mapNotNull { row ->
+            val label = row.selectFirst("span")?.text() ?: return@mapNotNull null
+            if (label !in setOf("发帖数量", "神秘等级", "神秘系数", "论坛货币", "贡献数值", "日均发帖")) return@mapNotNull null
+            Entry(label, row.selectFirst("b")?.text() ?: return@mapNotNull null)
+        }
+        val detail = listOfNotNull(card.selectFirst(".k_prf_badge")?.text(), card.selectFirst(".k_prf_sign")?.text())
+            .filter { it.isNotBlank() }.joinToString("\n")
+        return CommunityPage(name, detail, stats, recipient = ref.takeIf { recipients.isNotEmpty() })
+    }
+
+    private fun messages(doc: Document, route: CommunityRoute): CommunityPage {
+        val box = mailboxes.getValue(route.section)
+        val table = doc.selectFirst(".k_msg_tbl") ?: ForumParser.fail(doc)
+        if (doc.selectFirst(".k_msg_tab_on")?.attr("href")?.route("message.php")?.parameters?.get("action") != box) ForumParser.fail(doc)
+        val rows = table.select("tr").mapNotNull { row ->
+            val title = row.selectFirst("td.tl a[href]") ?: return@mapNotNull null
+            val link = title.attr("href").route("message.php") ?: ForumParser.fail(doc)
+            val action = details.getValue(route.section)
+            if (!link.only("action", "mid") || link.parameters["action"] != action) ForumParser.fail(doc)
+            val target = CommunityRoute(Message, selector = action, id = link.number("mid") ?: ForumParser.fail(doc))
+            val cells = row.select("td")
+            val correspondent = cells.getOrNull(if (route.section == Inbox) 2 else 3)
+            val status = cells.getOrNull(5)?.text()
+            val label = listOfNotNull(correspondent?.text(), cells.getOrNull(4)?.text(),
+                status?.let { if (it == "是") "已读" else if (it == "否") "未读" else it }).joinToString(" · ")
+            Entry(title.text().ifBlank { "无标题" }, label, target = target,
+                member = correspondent?.selectFirst("a[href]")?.attr("href")?.memberRef(),
+                confirmRead = route.section == Inbox && status != "是" && status != "已读")
+        }
+        if (rows.isEmpty() && table.selectFirst("td.tl") != null) ForumParser.fail(doc)
+        val pages = doc.select(".k_msg_pages a[href]").mapNotNull { a ->
+            val link = a.attr("href").route("message.php") ?: return@mapNotNull null
+            if (!link.only("action", "page") || link.parameters["action"] != box) return@mapNotNull null
+            link.number("page")?.takeIf { it <= Int.MAX_VALUE }?.toInt()
+        }
+        fun neighbor(n: Int) = route.copy(page = n).takeIf { n in pages }
+        return CommunityPage(detail = doc.selectFirst(".k_msg_sttxt")?.text().orEmpty(), rows = rows,
+            next = neighbor(route.page + 1), previous = neighbor(route.page - 1))
+    }
+
+    private fun message(doc: Document): CommunityPage {
+        val item = doc.select(".k_msg_read").singleOrNull() ?: ForumParser.fail(doc)
+        val body = item.selectFirst(".k_msg_read_body") ?: ForumParser.fail(doc)
+        val contact = item.select(".k_msg_read_ops a[href]").mapNotNull { a ->
+            a.attr("href").route("message.php")?.takeIf { it.only("action", "touid") && it.parameters["action"] == "write" }
+                ?.number("touid")?.let { MemberRef(it) }
+        }.singleOrNull()
+        return CommunityPage(item.selectFirst(".k_msg_read_tit")?.text().orEmpty(), item.selectFirst(".k_msg_read_meta")?.text().orEmpty(),
+            listOf(Entry(bodyBlocks(body).plainText())), recipient = contact)
+    }
+
+    private fun topics(doc: Document, route: CommunityRoute): CommunityPage {
+        val (container, rowSelector, titleSelector) = when (route.section) {
+            Shared -> Triple(".kshs_wrap", ".kshs_row", ".kshs_l a[href]")
+            Favorites -> Triple(".k_fav", ".k_fav_r", ".k_fav_title a[href]")
+            else -> Triple(".k_gjc_body", ".k_gjc_r", ".k_gjc_title a[href]")
+        }
+        val root = doc.selectFirst(container) ?: ForumParser.fail(doc)
+        val rows = root.select(rowSelector).mapNotNull { row ->
+            val a = row.selectFirst(titleSelector) ?: return@mapNotNull null
+            val url = a.attr("href").route("read.php") ?: return@mapNotNull null
+            if (!url.only("tid", "sf", "fid", "spid")) return@mapNotNull null
+            val cells = row.select("td")
+            val member = row.selectFirst(".k_fav_author a[href]")?.attr("href")?.memberRef()
+            val category = row.selectFirst(".k_fav_forum")?.text() ?: cells.getOrNull(1)?.text()
+            val author = row.selectFirst(".k_fav_author")?.text() ?: cells.getOrNull(3)?.text()
+            val topic = Topic(url.topicRef() ?: return@mapNotNull null, a.text(), category, author,
+                cells.firstOrNull()?.text()?.takeUnless { route.section == Favorites }, member = member)
+            Entry(topic.title, topic = topic)
+        }
+        if (rows.isEmpty() && (root.selectFirst(rowSelector) != null || root.selectFirst("table") == null)) ForumParser.fail(doc)
+        return CommunityPage(rows = rows, tabs = tabs(doc, route))
+    }
+
+    private fun tabs(doc: Document, route: CommunityRoute): List<Pair<String, CommunityRoute>> {
+        val (selector, path) = when (route.section) {
+            Favorites -> ".k_fav_cate" to "profile.php"
+            Rank -> ".kf_no11" to "kf_no1.php"
+            Shared -> ".kshs_nav" to "kf_share.php"
+            Help -> ".kfaq_nav" to "faq.php"
+            Scores -> ".k_pf_tabs" to "kf_fw_1wkfb.php"
+            else -> return emptyList()
+        }
+        return doc.select("$selector a[href]").mapNotNull { a ->
+            val url = a.attr("href").route(path) ?: return@mapNotNull null
+            val arg = url.parameters
+            val to = when {
+                route.section == Favorites && url.only("action", "type") && arg["action"] == "favor" ->
+                    route.copy(id = arg["type"]?.let { url.number("type") ?: return@mapNotNull null })
+                route.section == Rank && url.only("no1") && arg["no1"] in ranks -> route.copy(selector = arg["no1"]!!)
+                route.section == Help && url.only("id") -> route.copy(id = url.number("id") ?: return@mapNotNull null)
+                route.section == Shared && url.only("ti", "new") && arg["ti"]?.matches(shareType) != false &&
+                    arg["new"] in listOf(null, "1") -> route.copy(selector = arg["ti"].orEmpty(), newOnly = arg["new"] != null)
+                route.section == Scores && url.only("ping") && (arg["ping"] == null || arg["ping"] in scores) ->
+                    route.copy(selector = arg["ping"].orEmpty())
+                else -> return@mapNotNull null
+            }
+            val prefix = if (to.newOnly) a.closest(".kshs_item")?.selectFirst("a")?.text().orEmpty() + " · " else ""
+            prefix + a.text() to to
+        }.distinctBy { it.second }
+    }
+
+    private fun info(doc: Document, route: CommunityRoute): CommunityPage {
+        val tabs = tabs(doc, route)
+        if (route.section == Help) {
+            val body = doc.selectFirst(".kfaq_body") ?: ForumParser.fail(doc)
+            return CommunityPage(rows = bodyBlocks(body).plainText().lines().filter { it.isNotBlank() }.map { Entry(it) }, tabs = tabs)
+        }
+        val rank = route.section == Rank
+        val root = (if (rank) doc.select("table.kf_no11").lastOrNull() else doc.selectFirst(".k_pf")) ?: ForumParser.fail(doc)
+        val rows = root.select("tr").mapNotNull { tr ->
+            val cells = tr.select("td").map { it.text() }
+            if (cells.isEmpty() || cells.first() == "名次") return@mapNotNull null
+            if (rank && cells.size == 7) Entry("${cells[0]}   ${cells[1]}",
+                listOf("神秘系数", "贡献属性", "KFB", "本月发帖", "综合等级").zip(cells.drop(2))
+                    .joinToString(" · ") { "${it.first} ${it.second}" })
+            else Entry(cells.joinToString(" · "))
+        }
+        return CommunityPage(rows = rows, tabs = tabs)
+    }
+}
