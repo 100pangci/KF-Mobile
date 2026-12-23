@@ -1,6 +1,5 @@
 package app.kf.ui
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
@@ -10,13 +9,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -62,7 +57,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     Text(if (preview) "本机预览" else op.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     if (op.post) TextButton({ preview = !preview }) { Text(if (preview) "继续编辑" else "预览") }
                     if (!locked && edit.receipt !is Receipt.Results && edit.receipt !is Receipt.Rejected) {
-                        Button({ confirm = true }, enabled = !edit.loading && form != null && issue == null && edit.issue == null) {
+                        Button({ preview = false; confirm = true }, enabled = !edit.loading && form != null && issue == null && edit.issue == null) {
                             Text(if (op.search) "查询" else "提交")
                         }
                     }
@@ -75,11 +70,14 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                 Column(Modifier.weight(1f).verticalScroll(scroll).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (preview) {
                         Text(previewTitle, style = MaterialTheme.typography.titleLarge)
-                        Text(previewText(draft.body), style = MaterialTheme.typography.bodyLarge)
+                        Text(remember(draft.body) { previewText(draft.body) }, style = MaterialTheme.typography.bodyLarge)
                         Text("仅预览基础排版，图片和附件不会在此加载。", style = MaterialTheme.typography.bodySmall)
                         return@Column
                     }
-                    if (edit.sending) Text("正在提交，请勿重复操作")
+                    if (edit.waitingForSearch) {
+                        Text("查询已经开始，停止等待后仍可能计费。请先核对站内结果。")
+                        OutlinedButton(composer::stopWaiting) { Text("停止等待") }
+                    } else if (edit.sending) Text("正在提交，请勿重复操作")
                     val receipt = edit.receipt
                     when (receipt) {
                         Receipt.Unknown -> {
@@ -115,7 +113,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                             }
                         }
                     }
-                    if (op.search) Text("全站查询和用户主题都经过论坛搜索。扣费、配额及频率尚未确认，可能消耗积分。只在明确授权后提交一次。")
+                    if (op.search) Text("论坛搜索可能消耗积分。扣费、配额和间隔尚未确认，请先核对站内规则。每次确认只发送一次。")
                     if (op.money && !draft.pending) {
                         if (op == Withdraw) {
                             ChoiceRow("取款类型", mapOf("1" to "活期", "2" to "定期"), extras.accountType, !locked) {
@@ -145,7 +143,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         Text("标题预览 · $previewTitle", color = MaterialTheme.colorScheme.primary)
                     }
                     if (op.writing || op == Block || op == Profile) {
-                        BodyInput(draft.body, op, !locked) { composer.edit(draft.copy(body = it)) }
+                        BodyInput(reader, draft.body, op, !locked, form?.smileRoot != null) { composer.edit(draft.copy(body = it)) }
                     }
                     if (op == Mail) CheckRow("保存到站内发件箱", draft.saveCopy, !locked) {
                         composer.edit(draft.copy(saveCopy = it))
@@ -170,7 +168,8 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     }
                     if (op == Profile || op == Block) Text("此处修改论坛账号设置。离开后不会保存密码或所选文件。")
                     if (!op.writing && !op.search && op != Profile && op != Block) Text("此操作将更改站内记录，请核对目标后再提交。")
-                    if (!locked && issue != null) Text(issue, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    if (!locked && issue != null) Text(issue, color = if (draft == form?.draft && extras == form.extras)
+                        MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -250,17 +249,25 @@ private fun ResourceFields(value: ResourceTitle, enabled: Boolean, update: (Reso
 }
 
 @Composable
-private fun BodyInput(value: String, op: Operation, enabled: Boolean, update: (String) -> Unit) {
+private fun BodyInput(reader: Reader, value: String, op: Operation, enabled: Boolean, faces: Boolean, update: (String) -> Unit) {
     var editor by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     val actual = if (editor.text == value) editor else TextFieldValue(value, TextRange(value.length))
     fun change(new: TextFieldValue) { editor = new; if (new.text != value) update(new.text) }
     var restriction by remember { mutableStateOf<String?>(null) }
-    fun wrap(tag: String) {
-        val range = actual.selection
-        val content = value.substring(range.min, range.max)
-        val replacement = "[$tag]$content[/${tag.substringBefore('=')}]"
-        val caret = range.min + if (range.collapsed) tag.length + 2 else replacement.length
-        change(TextFieldValue(value.replaceRange(range.min, range.max, replacement), TextRange(caret)))
+    var destination by remember { mutableStateOf<String?>(null) }
+    fun wrap(tag: String) = change(actual.applyTag(tag))
+    destination?.let { tag ->
+        var address by remember { mutableStateOf(value.substring(actual.selection.min, actual.selection.max).takeIf {
+            it.startsWith("https://") && it.length <= 512
+        }.orEmpty()) }
+        val result = actual.insertAddress(tag, address)
+        AlertDialog({ destination = null }, title = { Text(if (tag == "img") "插入图片地址" else "插入链接") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                Field("HTTPS 地址", address) { address = it }
+                Text(if (tag == "img") "发布后其他人可能直接访问图床。" else "选中的正文将作为链接文字，未选中文字时显示地址。")
+                if (result == null && address.isNotBlank()) Text("请检查地址和格式，最长 512 个字符。", color = MaterialTheme.colorScheme.error)
+            } }, confirmButton = { Button({ result?.let(::change); destination = null }, enabled = result != null) { Text("插入") } },
+            dismissButton = { TextButton({ destination = null }) { Text("取消") } })
     }
     restriction?.let { tag ->
         var number by remember { mutableStateOf("") }
@@ -272,36 +279,16 @@ private fun BodyInput(value: String, op: Operation, enabled: Boolean, update: (S
             } }, confirmButton = { Button({ wrap("$tag=$number"); restriction = null }, enabled = number.toIntOrNull() in 1..(if (sell) 10000 else 999999)) { Text("插入") } },
             dismissButton = { TextButton({ restriction = null }) { Text("取消") } })
     }
-    if (op.post) Row(Modifier.horizontalScroll(rememberScrollState())) {
-        for ((label, tag) in listOf("粗体" to "b", "斜体" to "i", "下划线" to "u", "引用" to "quote", "链接" to "url",
-            "图片" to "img", "代码" to "code", "删除线" to "strike", "居中" to "align=center", "列表" to "list",
-            "出售" to "sell", "等级限制" to "hide")) {
-            TextButton({ if (tag == "sell" || tag == "hide") restriction = tag else wrap(tag) }, enabled = enabled) { Text(label) }
+    if (op.post) EditorTools(reader, enabled, faces) { tag ->
+        when (tag) {
+            "sell", "hide" -> restriction = tag
+            "url", "img" -> destination = tag
+            else -> wrap(tag)
         }
     }
     OutlinedTextField(actual, ::change, Modifier.fillMaxWidth(), enabled = enabled, minLines = if (op == Profile) 2 else 6,
         label = { Text(when (op) { Block -> "屏蔽名单"; Profile -> "个性签名"; Dispute -> "异议理由"; else -> "正文" }) },
         supportingText = { Text("${if (op.post) value.forumLength() else value.encodeToByteArray().size} 字节") })
-}
-
-private val tags = Regex("\\[(b|i|u|s|strike|quote|url|img|code|sell|hide|align|list)(?:=([^]\\n]+))?]([\\s\\S]*?)\\[/\\1]")
-internal fun previewText(input: String) = buildAnnotatedString {
-    var start = 0
-    for (part in tags.findAll(input)) {
-        append(input.substring(start, part.range.first))
-        val style = when (part.groupValues[1]) {
-            "b" -> SpanStyle(fontWeight = FontWeight.Bold)
-            "i", "quote" -> SpanStyle(fontStyle = FontStyle.Italic)
-            "u", "url" -> SpanStyle(textDecoration = TextDecoration.Underline)
-            "s", "strike" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-            else -> SpanStyle()
-        }
-        if (part.groupValues[1] == "sell") append("【售价 ${part.groupValues[2]} KFB】")
-        if (part.groupValues[1] == "hide") append("【神秘等级 ${part.groupValues[2]}】")
-        pushStyle(style); append(part.groupValues[3]); pop()
-        start = part.range.last + 1
-    }
-    append(input.substring(start))
 }
 
 @Composable
