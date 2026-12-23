@@ -38,12 +38,19 @@ internal class OfflineForum : AutoCloseable {
     @Volatile var onRead: suspend () -> Unit = {}
     @Volatile var customPage: ((Long, Int) -> String)? = null
     @Volatile var homeBody = Samples.Home
+    @Volatile var community = false
+    val submissions = java.util.concurrent.atomic.AtomicInteger()
+    val detailReads = java.util.concurrent.atomic.AtomicInteger()
     var model = newModel()
         private set
 
     private fun newModel() = ForumModel(scope, files) { session, persist ->
         val engine = MockEngine { request ->
             if (request.url.encodedPath == "/login.php") loginRequests.incrementAndGet()
+            if (community && request.url.encodedPath != "/login.php" && request.method == HttpMethod.Post) {
+                submissions.incrementAndGet()
+                return@MockEngine respond("结果待核对")
+            }
             when (request.url.encodedPath) {
                 "/login.php" -> if (request.method == HttpMethod.Get) respond(Samples.Login) else respond(
                     "<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>跳转</a>",
@@ -52,12 +59,13 @@ internal class OfflineForum : AutoCloseable {
                 "/index.php" -> {
                     if (request.headers[HttpHeaders.Cookie] == "sample=legacy") verifiedLegacyCookie = true
                     val menu = uid?.let { "<div class=topmenuo><a href='profile.php?action=show&amp;uid=$it'>我的资料</a></div>" }.orEmpty()
-                    respond(menu + homeBody, homeStatus)
+                    respond(menu + homeBody + if (community) fixtureSearch else "", homeStatus)
                 }
                 "/thread.php" -> {
                     val number = request.url.parameters["page"]?.toInt() ?: 1
                     boardRequests += number
-                    respond(if (longBoard) listing(number) else Samples.Listing.replace("顶", "").substringBefore("<ul class=\"pages\""))
+                    respond(if (community) fixtureControls(1) + fixtureListing else if (longBoard) listing(number)
+                        else Samples.Listing.replace("顶", "").substringBefore("<ul class=\"pages\""))
                 }
                 "/read.php" -> {
                     val number = request.url.parameters["page"]?.toInt() ?: 1
@@ -66,7 +74,11 @@ internal class OfflineForum : AutoCloseable {
                     if (expire) respond("", HttpStatusCode.Unauthorized)
                     else respond(customPage?.invoke(request.url.parameters["tid"]!!.toLong(), number) ?: reading(number), readStatus)
                 }
-                else -> error("Unexpected path in offline test")
+                else -> {
+                    check(community)
+                    if (request.url.parameters["action"] == "read") detailReads.incrementAndGet()
+                    respond(communityFixture(request.url))
+                }
             }
         }
         ForumClient(session, persist, HttpClient(engine) { followRedirects = false })

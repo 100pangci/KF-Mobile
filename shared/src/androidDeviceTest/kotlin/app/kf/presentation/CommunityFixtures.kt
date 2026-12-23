@@ -1,0 +1,37 @@
+package app.kf.presentation
+
+import app.kf.site.*
+import io.ktor.http.Url
+
+internal const val fixtureInbox = viewerMenu + """<a class=k_msg_tab_on href='message.php?action=receivebox'>收件箱</a>
+    <table class=k_msg_tbl><tr><td></td><td class=tl><a href='message.php?action=read&mid=2'>周六观星的集合时间</a></td>
+    <td><a href='profile.php?action=show&uid=82'>小川</a></td><td>远山</td><td>今天 09:30</td><td>否</td></tr>
+    <tr><td></td><td class=tl><a href='message.php?action=read&mid=3'>回复你的摄影笔记</a></td>
+    <td>山野来信</td><td>远山</td><td>昨天 22:10</td><td>是</td></tr></table>"""
+
+internal fun fixtureControls(board: Long) = viewerMenu + """<div class=b_tit2><a href='post.php?fid=$board'>发表主题</a></div>
+    <div class=pages><a href='thread.php?fid=$board&type=2'>摄影</a><a href='thread.php?fid=$board&type=3'>日常</a>
+    <a href='thread.php?fid=$board&orderway=postdate'>最新发布</a><a href='thread.php?fid=$board&orderway=lastpost'>最新回复</a></div>"""
+
+internal const val fixtureSearch = """<form action=search.php method=post><input type=hidden name=step value=2>
+    <input type=hidden name=f_fid value=all><input name=keyword><input name=pwuser></form>"""
+
+internal fun communityFixture(url: Url): String = when (url.encodedPath) {
+    "/post.php" -> newExample.replace("fid value=1", "fid value=${url.parameters["fid"]}")
+    "/profile.php" -> viewerMenu + profileCard.replace("82", url.parameters["uid"] ?: "71")
+    "/message.php" -> when (url.parameters["action"]) {
+        "receivebox" -> fixtureInbox
+        "read" -> viewerMenu + """<div class=k_msg_read><div class=k_msg_read_tit>周六观星的集合时间</div>
+            <div class=k_msg_read_meta>小川 · 今天 09:30</div><div class=k_msg_read_body>我们下午五点在北站碰头，记得带三脚架。</div>
+            <div class=k_msg_read_ops><a href='message.php?action=write&touid=82'>回复</a></div></div>"""
+        "write" -> mailExample
+        else -> error("Unexpected mailbox")
+    }
+    "/hack.php" -> bankExample
+    "/kf_fw_ig_index.php" -> pointsForm
+    "/kf_fw_ig_mybp.php" -> inventoryExample
+    "/kf_fw_ig_shop.php" -> shopExample
+    "/kf_fw_ig_halo.php" -> auraExample
+    "/kf_growup.php" -> growthExample
+    else -> error("Unexpected fixture route")
+}

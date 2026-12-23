@@ -63,15 +63,16 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
     val model = ForumModel(viewModelScope, files) { session, persist ->
         val engine = MockEngine { request ->
             if (network.activeNetwork == null) throw IOException("Offline fixture")
+            if (request.method == HttpMethod.Post && request.url.encodedPath != "/login.php") return@MockEngine respond("结果待核对")
             when (request.url.encodedPath) {
                 "/login.php" -> if (request.method == HttpMethod.Get) respond(Samples.Login) else respond(
                     "<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>跳转</a>",
                     headers = headersOf(HttpHeaders.SetCookie, "sample=fixture; Secure; Max-Age=3600; Path=/"))
-                "/index.php" -> respond("<div class=topmenuo><a href='profile.php?action=show&amp;uid=71'>我的资料</a></div>" + fixtureHome)
-                "/thread.php" -> respond(fixtureListing)
+                "/index.php" -> respond("<div class=topmenuo><a href='profile.php?action=show&amp;uid=71'>我的资料</a></div>" + fixtureHome + fixtureSearch)
+                "/thread.php" -> respond(fixtureControls(request.url.parameters["fid"]!!.toLong()) + fixtureListing)
                 "/read.php" -> respond(fixturePage(request.url.parameters["tid"]!!.toLong(),
                     request.url.parameters["page"]?.toInt() ?: 1, returning))
-                else -> error("Unexpected test route")
+                else -> respond(communityFixture(request.url))
             }
         }
         ForumClient(session, persist, HttpClient(engine) { followRedirects = false })

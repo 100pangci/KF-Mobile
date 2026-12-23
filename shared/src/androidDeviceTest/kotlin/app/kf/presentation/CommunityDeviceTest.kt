@@ -1,0 +1,125 @@
+package app.kf.presentation
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import app.kf.data.TestFiles
+import app.kf.domain.*
+import app.kf.domain.Target
+import app.kf.ui.KfApp
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import org.junit.After
+import org.junit.Rule
+import kotlin.test.*
+
+class CommunityDeviceTest {
+    @get:Rule val ui = createComposeRule()
+    private val forum = OfflineForum().apply { community = true }
+    @After fun close() = forum.close()
+
+    private fun open(): Reader {
+        val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
+        ui.setContent { KfApp(forum.model, handleBack = { _, _ -> }) }
+        return reader
+    }
+    private fun editor(reader: Reader) = ui.waitUntil(12_000) { reader.composer.state.value?.defaults != null }
+    private fun panel(reader: Reader, section: Section) = ui.waitUntil(12_000) {
+        reader.navigation.value.panel?.let { it.route.section == section && it.state.value.page != null } == true
+    }
+
+    @Test fun unopenedPrivateMessageRequiresConfirmationAndReturnsToSameMailbox() {
+        val reader = open()
+        ui.onNodeWithText("我的").performClick()
+        ui.onNodeWithText("收件箱").performClick(); panel(reader, Section.Inbox)
+        val inbox = reader.navigation.value.panel
+        ui.onNodeWithText("周六观星的集合时间").performClick()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, forum.detailReads.get())
+        ui.onNodeWithText("周六观星的集合时间").performClick()
+        ui.onNodeWithText("打开").performClick(); panel(reader, Section.Message)
+        ui.onNodeWithText("记得带三脚架", substring = true).assertIsDisplayed()
+        assertEquals(1, forum.detailReads.get())
+        ui.onNodeWithContentDescription("返回").performClick()
+        assertSame(inbox, reader.navigation.value.panel)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun boardFilterNativeEditorPreviewAndLocalDraftRecovery() {
+        val reader = open()
+        ui.onNodeWithText("版块").performClick(); ui.onNodeWithText(forum.board.title).performClick()
+        ui.waitUntil(12_000) { reader.listing.state.value.value != null }
+        ui.onNodeWithText("摄影").performClick()
+        ui.waitUntil(12_000) { reader.navigation.value.filter.category == 2L && reader.listing.state.value.value != null }
+        ui.onNodeWithContentDescription("发表主题").performClick(); editor(reader)
+        ui.onAllNodes(hasSetTextAction())[0].performTextInput("观星手记")
+        ui.onAllNodes(hasSetTextAction())[1].performTextInput("[b]山顶的星星[/b]非常亮。")
+        ui.onNodeWithText("预览").performClick()
+        ui.onNodeWithText("山顶的星星非常亮。").assertExists()
+        ui.onNodeWithText("继续编辑").performClick()
+        ui.runOnIdle { reader.composer.close() }
+        ui.waitUntil(8_000) { reader.composer.state.value == null }
+        val draft = reader.library.data.value.drafts.single()
+        assertEquals("观星手记", draft.title)
+        ui.onNodeWithContentDescription("发表主题").performClick(); editor(reader)
+        assertEquals(draft, reader.composer.state.value?.draft)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun transferShowsFeeConsentBeforeSendingAndUnknownDoesNotReplay() {
+        val reader = open()
+        ui.onNodeWithText("我的").performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("KFB 银行"))
+        ui.onNodeWithText("KFB 银行").performClick(); panel(reader, Section.Bank)
+        ui.onNodeWithText("贡献转账").performClick(); editor(reader)
+        ui.onAllNodes(hasSetTextAction())[0].performTextInput("小川")
+        ui.onAllNodes(hasSetTextAction())[1].performTextInput("1.5")
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("确认提交").assertIsNotEnabled()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, forum.submissions.get())
+        ui.onNodeWithText("提交").performClick()
+        ui.onNode(isToggleable() and hasAnyAncestor(isDialog())).performClick()
+        ui.onNodeWithText("确认提交").performClick()
+        ui.waitUntil(15_000) { reader.composer.state.value?.draft?.pending == true }
+        ui.onNodeWithText("结果尚未确认").assertIsDisplayed()
+        ui.runOnIdle { forum.model.onConnected(); reader.composer.close() }
+        ui.onNodeWithText("贡献转账").performClick()
+        ui.waitUntil(8_000) { reader.composer.state.value?.draft?.pending == true }
+        ui.onNodeWithText("已核对，解除锁定").assertExists()
+        assertEquals(1, forum.submissions.get())
+    }
+
+    @Test fun diskFailureRestartAndSwitchingAccountsProtectPrivateDrafts() = runBlocking {
+        withTimeout(35_000) {
+            suspend fun logout() {
+                withContext(Dispatchers.Main) { forum.model.logout() }
+                forum.model.state.first { it is AppState.SignIn }
+            }
+            val reader = forum.signIn()
+            val target = Target(Operation.Mail)
+            withContext(Dispatchers.Main) { reader.composer.open(target) }
+            val note = reader.composer.state.first { it?.defaults != null }!!.draft.copy(title = "私信草稿", body = "下周末去看星星")
+            forum.files.failAt = TestFiles.Failure.DiskFull
+            withContext(Dispatchers.Main) { reader.composer.edit(note); reader.composer.send() }
+            reader.composer.state.first { it?.issue == Problem.Storage }
+            assertEquals(0, forum.submissions.get())
+            forum.files.failAt = null
+            logout()
+            forum.uid = 82
+            val other = forum.signIn("另一个示例")
+            other.library.awaitWrites(); assertTrue(other.library.data.value.drafts.isEmpty())
+            logout(); forum.uid = 71
+            val resumed = forum.signIn()
+            resumed.library.awaitWrites(); assertEquals(note, resumed.library.data.value.drafts.single())
+            withContext(Dispatchers.Main) { resumed.composer.open(target) }
+            resumed.composer.state.first { it?.defaults != null }
+            withContext(Dispatchers.Main) { resumed.composer.send() }
+            resumed.composer.state.first { it?.draft?.pending == true }
+            val restarted = assertIs<AppState.Active>(forum.recreate()).reader
+            withContext(Dispatchers.Main) { restarted.composer.open(target) }
+            restarted.composer.state.first { it?.receipt == Receipt.Unknown }
+            withContext(Dispatchers.Main) { restarted.composer.send(); forum.model.onConnected() }
+            assertEquals(1, forum.submissions.get())
+        }
+    }
+}
