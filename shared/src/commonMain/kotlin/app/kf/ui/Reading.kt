@@ -137,7 +137,7 @@ private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, by
                 }
                 post.time?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
             }
-            if (body.reader.viewer != null && post.controls != FloorControls()) {
+            if (body.reader.viewer != null && post.controls.let { it.author || it.quote || it.edit || it.recommend }) {
                 FloorMenu(body.reader, post, topic, page, board)
             }
             if (post.content.isNotEmpty()) IconButton({

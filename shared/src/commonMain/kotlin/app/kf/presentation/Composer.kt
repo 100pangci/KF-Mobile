@@ -13,12 +13,14 @@ internal data class Editing(
     val draft: Draft, val defaults: EditorDefaults? = null, val extras: Extras = Extras(),
     val loading: Boolean = false, val sending: Boolean = false, val issue: Problem? = null,
     val receipt: Receipt? = null, val saved: Boolean = false,
+    val restored: Boolean = false, val closing: Boolean = false, val saveIssue: Boolean = false,
 )
 
 /** One editor per account. No callback from network recovery enters this controller. */
 internal class Composer(
     private val scope: CoroutineScope, private val library: Library, private val repository: ForumRepository,
     private val client: ForumClient?, private val expired: () -> Unit, private val warn: (Problem) -> Unit,
+    private val confirmed: (Target) -> Unit = {},
 ) {
     private val current = MutableStateFlow<Editing?>(null)
     val state = current.asStateFlow()
@@ -31,39 +33,52 @@ internal class Composer(
     fun open(target: Target) {
         if (current.value != null) return
         if (client?.viewer == null) { warn(Problem.UnknownOwner); return }
-        val stored = library.data.value.drafts.firstOrNull { it.target.key == target.key }
-        val draft = stored?.copy(target = target) ?: Draft(target)
-        changed = stored != null
-        current.value = Editing(draft, receipt = if (draft.pending) Receipt.Unknown else null, saved = stored != null)
-        if (!draft.pending) prepare()
+        changed = false
+        current.value = Editing(Draft(target))
+        prepare()
     }
 
     fun prepare() {
         val active = current.value ?: return
-        if (active.sending || active.loading || active.draft.pending) return
+        if (active.sending || active.closing || active.loading || active.draft.pending || active.receipt == Receipt.Confirmed) return
         val token = ++generation
         val target = active.draft.target
         current.value = active.copy(loading = true, issue = null, receipt = null)
         prepared = null
-        loading = scope.launch {
+        loading = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 library.awaitWrites()
+                if (token != generation) return@launch
+                if (!active.restored && library.problem.value != null) {
+                    library.reload()
+                    library.awaitWrites()
+                    if (token != generation) return@launch
+                    library.problem.value?.let { throw ForumFailure(it) }
+                }
                 val stored = library.data.value.drafts.firstOrNull { it.target.key == target.key }
                 if (stored?.pending == true) {
-                    current.value = Editing(stored, receipt = Receipt.Unknown, saved = true)
+                    current.value = Editing(stored, receipt = Receipt.Unknown, saved = true, restored = true)
                     return@launch
+                }
+                if (!active.restored) {
+                    changed = stored != null
+                    current.value = Editing(stored?.copy(target = target) ?: active.draft, restored = true, loading = true, saved = stored != null)
                 }
                 val form = client?.prepare(target) ?: throw ForumFailure(Problem.UnknownOwner)
                 if (token != generation) return@launch
                 val now = current.value ?: return@launch
                 val draft = when {
-                    changed -> now.draft.copy(resource = now.draft.resource ?: form.defaults.draft.resource)
-                    stored != null -> stored.copy(target = target)
+                    changed -> now.draft.copy(resource = now.draft.resource ?: form.defaults.draft.resource,
+                        recipient = now.draft.recipient.ifEmpty {
+                            if (target.operation == Operation.Mail && now.defaults == null && stored == null) form.defaults.draft.recipient else ""
+                        })
                     else -> form.defaults.draft
                 }
                 prepared = form
-                current.value = now.copy(draft = draft, defaults = form.defaults, loading = false,
-                    extras = if (now.defaults != null) now.extras else form.defaults.extras)
+                val merged = changed && draft != now.draft
+                current.value = now.copy(draft = draft, defaults = form.defaults, loading = false, saved = now.saved && !merged,
+                    extras = if (now.defaults == null && target.operation in listOf(Operation.Profile, Operation.Allocate)) form.defaults.extras else now.extras)
+                if (merged && target.operation.writing) flush()
             } catch (e: Exception) {
                 val issue = e.problem()
                 if (token != generation) return@launch
@@ -75,41 +90,56 @@ internal class Composer(
 
     fun edit(draft: Draft, extras: Extras? = null) {
         val old = current.value ?: return
-        if (old.draft.target != draft.target || old.sending || old.draft.pending || old.receipt == Receipt.Confirmed) return
+        if (old.draft.target != draft.target || old.sending || old.closing || !old.restored || old.draft.pending || draft.pending || old.receipt == Receipt.Confirmed) return
         changed = true
         current.value = old.copy(draft = draft, extras = extras ?: old.extras, saved = false)
         saving?.cancel()
         if (draft.target.operation.writing) saving = scope.launch { delay(550); save(draft) }
     }
 
-    private suspend fun save(draft: Draft, remove: Boolean = false): Boolean = try {
-        library.saveDraft(draft, remove)
-        current.value?.takeIf { it.draft === draft }?.let { current.value = it.copy(saved = !remove) }
+    private suspend fun save(draft: Draft, remove: Boolean = false, resolve: Boolean = false): Boolean = try {
+        library.saveDraft(draft, remove, resolve)
+        current.value?.takeIf { it.draft === draft }?.let { current.value = it.copy(saved = !remove, saveIssue = false) }
         true
     } catch (e: Exception) {
         warn(e.problem())
+        current.value?.takeIf { it.draft === draft }?.let { current.value = it.copy(saveIssue = true) }
         false
     }
 
+    fun unsaved(): Draft? = current.value?.takeIf { changed && !it.sending && !it.draft.pending && !it.saved &&
+        it.draft.target.operation.writing && it.receipt != Receipt.Confirmed }?.draft
+
     fun flush() {
-        val active = current.value ?: return
-        if (!changed || active.sending || active.draft.pending || active.saved || !active.draft.target.operation.writing || active.receipt == Receipt.Confirmed) return
+        val draft = unsaved() ?: return
         saving?.cancel()
-        saving = scope.launch(start = CoroutineStart.UNDISPATCHED) { save(active.draft) }
+        saving = scope.launch(start = CoroutineStart.UNDISPATCHED) { save(draft) }
     }
 
     fun close() {
-        if (current.value?.sending == true) return
+        val active = current.value ?: return
+        if (active.sending || active.closing) return
         generation++
         loading?.cancel()
-        flush()
-        current.value = null
-        prepared = null
+        val draft = unsaved()
+        if (draft == null) {
+            current.value = null
+            prepared = null
+            return
+        }
+        saving?.cancel()
+        current.value = active.copy(closing = true, loading = false)
+        saving = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (save(draft)) {
+                current.value = null
+                prepared = null
+            } else current.value = active.copy(saveIssue = true, loading = false, issue = active.issue ?: Problem.Storage)
+        }
     }
 
     fun remove(draft: Draft) {
-        if (current.value != null) return
-        scope.launch { save(draft, remove = true) }
+        if (current.value != null || draft.pending) return
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { save(draft, remove = true) }
     }
 
     /** An uncertain submission can only be unlocked after a separate manual review. */
@@ -119,8 +149,9 @@ internal class Composer(
         current.value = active.copy(sending = true)
         scope.launch {
             val draft = active.draft.copy(pending = false)
-            if (save(draft, remove = !draft.target.operation.writing)) {
-                current.value = active.copy(draft = draft, receipt = null)
+            if (save(draft, remove = !draft.target.operation.writing, resolve = true)) {
+                current.value = Editing(if (draft.target.operation.writing) draft else Draft(draft.target),
+                    restored = true, saved = draft.target.operation.writing)
                 changed = draft.target.operation.writing
                 prepare()
             } else current.value = active.copy(issue = Problem.Storage)
@@ -130,7 +161,7 @@ internal class Composer(
     fun send(accepted: Boolean = false) {
         val active = current.value ?: return
         val form = prepared ?: return
-        if (active.sending || active.loading || active.receipt != null || active.draft.pending) return
+        if (active.sending || active.closing || active.loading || !active.restored || active.receipt != null || active.draft.pending) return
         val api = client ?: return
         val target = active.draft.target
         if ((target.operation.needsConsent || active.extras.packet.isNotBlank()) && !accepted) return
@@ -157,10 +188,11 @@ internal class Composer(
                 try { repository.invalidate(target) } catch (e: Exception) { warn(e.problem()) }
             }
             val pending = outcome == Receipt.Unknown || !save(active.draft,
-                remove = outcome == Receipt.Confirmed || !target.operation.writing)
+                remove = outcome == Receipt.Confirmed || !target.operation.writing, resolve = true)
             current.value = active.copy(receipt = if (pending) Receipt.Unknown else outcome,
                 extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,
-                draft = active.draft.copy(pending = pending), saved = pending || target.operation.writing && outcome != Receipt.Confirmed)
+                draft = active.draft.copy(pending = pending), saved = pending || target.operation.writing && outcome != Receipt.Confirmed, saveIssue = false)
+            if (!pending && outcome == Receipt.Confirmed) confirmed(target)
         }
     }
 }

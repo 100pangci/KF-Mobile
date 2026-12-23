@@ -213,6 +213,7 @@ class ForumModel internal constructor(
         }
         current.value = AppState.Starting
         reader.library.flush()
+        reader.composer.flush()
         return scope.launch(start = CoroutineStart.UNDISPATCHED) {
             // Let an immediately preceding preference or bookmark edit finish before cancelling this reader.
             reader.library.awaitWrites()
@@ -236,21 +237,30 @@ class ForumModel internal constructor(
     }
 
     internal fun logout(reason: Problem? = null, deleteRecords: Boolean = false) {
+        val reader = (current.value as? AppState.Active)?.reader
+        val draft = if (deleteRecords) null else reader?.composer?.unsaved()
         val previous = detach() ?: return
         val cleanup = SessionCleanup(if (deleteRecords) previous.slot else null)
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { finishLogout(previous, reason, cleanup) }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { finishLogout(previous, reason, cleanup) {
+            if (draft != null && reader != null) reader.library.saveDraft(draft)
+        } }
     }
 
-    private suspend fun finishLogout(previous: Account?, reason: Problem?, cleanup: SessionCleanup = SessionCleanup()) =
+    private suspend fun finishLogout(previous: Account?, reason: Problem?, cleanup: SessionCleanup = SessionCleanup(),
+                                     saveDraft: suspend () -> Unit = {}) =
         withContext(NonCancellable) {
             interrupted = cleanup
+            var warning = reason
             try {
                 // Revoke before waiting for outstanding jobs. If writing the marker fails, still
                 // try to remove the actual ticket. No new login starts while cleanup is incomplete.
                 try {
                     storage { files.revokeSession(cleanup) }
                 } finally {
-                    try { previous?.close() } finally {
+                    try {
+                        previous?.close()
+                        try { saveDraft() } catch (e: Exception) { warning = e.problem() }
+                    } finally {
                         storage {
                             files.clearSession()
                             cleanup.deleteSlot?.let(files::deleteAccount)
@@ -259,7 +269,7 @@ class ForumModel internal constructor(
                 }
                 storage { files.completeCleanup(cleanup) }
                 interrupted = null
-                showLogin(reason)
+                showLogin(warning)
             } catch (e: Exception) {
                 e.problem()
                 current.value = AppState.CleanupFailed

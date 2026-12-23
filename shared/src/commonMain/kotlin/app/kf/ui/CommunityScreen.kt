@@ -1,6 +1,8 @@
 package app.kf.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -12,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -46,7 +49,8 @@ internal fun AccountScreen(reader: Reader) {
             }
         }
         val groups = listOf("消息与互动" to listOf(Section.Inbox, Section.Outbox, Section.Tracking, Section.Mentions, Section.Scores),
-            "论坛" to listOf(Section.Favorites, Section.Shared, Section.Rank, Section.Progress, Section.Bank, Section.Help, Section.Local))
+            "论坛" to listOf(Section.Favorites, Section.Shared, Section.Rank, Section.Local, Section.Help),
+            "等级、资产与活动" to listOf(Section.Account, Section.Progress, Section.Growth, Section.Bank, Section.Game))
         for ((label, sections) in groups) {
             item { SectionTitle(label) }
             items(sections) { target ->
@@ -87,7 +91,7 @@ internal fun CommunityBar(reader: Reader, frame: CommunityFrame) {
         IconButton(reader::back) { Glyph(Symbol.Back, "返回") }
         Text(frame.route.section.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         if (state.loading) TextButton(frame::cancel) { Text("取消") }
-        else if (frame.route.section != Section.Message && frame.route.section != Section.Drafts) {
+        else if (frame.route.section !in setOf(Section.Message, Section.Drafts, Section.Results)) {
             IconButton(frame::load) { Glyph(Symbol.Refresh, "刷新") }
         }
     }
@@ -162,9 +166,32 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
             }
             page.previous?.let { item { MenuRow("上一页") { reader.show(it) } } }
             if (page.rows.isEmpty()) item { Hint(if (route.section == Section.Local) "本机没有匹配的主题" else "暂无记录") }
-            items(page.rows) { entry ->
+            val rows = if (route.section in listOf(Section.Local, Section.Results, Section.GameRank, Section.Auras)) page.rows.take(state.limit) else page.rows
+            items(rows) { entry ->
                 when {
-                    entry.post != null -> MenuRow(entry.title, entry.subtitle) { reader.open(requireNotNull(entry.topic)) }
+                    entry.actions.isNotEmpty() -> {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                entry.color?.let { rgb ->
+                                    Box(Modifier.size(26.dp).background(Color(rgb or 0xff000000.toInt()), CircleShape))
+                                    Spacer(Modifier.width(12.dp))
+                                }
+                                Text(entry.title, style = MaterialTheme.typography.bodyMedium)
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (target in entry.actions) OutlinedButton({ reader.composer.open(target) }, enabled = reader.viewer != null) {
+                                    Text(target.operation.label)
+                                }
+                            }
+                        }
+                        DividerInset()
+                    }
+                    entry.post != null -> MenuRow(entry.title, entry.subtitle) {
+                        val topic = requireNotNull(entry.topic)
+                        if (entry.post.id != null) reader.openReply(topic, entry.post.id) else reader.open(topic)
+                    }
+                    entry.reply != null && entry.topic != null -> MenuRow(entry.title,
+                        listOfNotNull(entry.topic.author, entry.topic.activity, "定位回复").joinToString(" · ")) { reader.openReply(entry.topic, entry.reply) }
                     entry.topic != null && route.section == Section.Favorites -> Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) { TopicItem(entry.topic, reader) }
                         ItemActions("管理站内收藏", listOf(Operation.Move, Operation.Unfavorite)) { op ->
@@ -184,12 +211,13 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                                 else Target(op, message = entry.target.id, box = route.section, page = route.page))
                         }
                     }
-                    route.section == Section.Message || route.section == Section.Help -> SelectionContainer {
+                    route.section == Section.Message || route.section == Section.Help || route.section == Section.GameHelp -> SelectionContainer {
                         Text(entry.title, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
                     }
                     else -> MenuRow(entry.title, entry.subtitle)
                 }
             }
+            if (rows.size < page.rows.size) item { MenuRow("加载更多 · ${rows.size} / ${page.rows.size}", click = frame::more) }
             page.next?.let { item { MenuRow("下一页") { reader.show(it) } } }
         }
     }

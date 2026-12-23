@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 internal data class CommunityState(
     val page: CommunityPage? = null, val loading: Boolean = false, val issue: Problem? = null,
     val query: LocalQuery? = null, val version: Int = 0,
+    val limit: Int = 25,
 )
 
 /** Requests only start on navigation, explicit refresh or search submission. */
@@ -27,12 +28,32 @@ internal class CommunityFrame(
     var area = SearchArea.All
     var firstIndex = 0
     var firstOffset = 0
+    fun results(page: CommunityPage) { current.value = CommunityState(page = page) }
+    fun more() { current.value = current.value.let { it.copy(limit = it.limit + 25) } }
+
+    fun resolve(topic: Topic, reply: PostId.Reply, open: (PageKey.Read) -> Unit) {
+        if (current.value.loading || client == null) return
+        cancel()
+        val token = generation
+        current.value = current.value.copy(loading = true, issue = null)
+        request = scope.launch {
+            try {
+                val key = client.resolveReply(topic.ref, reply)
+                if (generation == token) open(key)
+            } catch (e: Exception) {
+                val issue = e.problem()
+                if (token != generation) return@launch
+                current.value = current.value.copy(loading = false, issue = issue)
+                if (issue == Problem.Expired) expired()
+            }
+        }
+    }
 
     fun load() {
         if (current.value.loading) return
         when (route.section) {
             Section.Local -> if (route.member != null || keyword.isNotBlank()) search(refresh = true)
-            Section.Drafts, Section.Account -> Unit
+            Section.Drafts, Section.Results -> Unit
             else -> launch(null) { client?.community(route) ?: throw ForumFailure(Problem.UnknownOwner) }
         }
     }

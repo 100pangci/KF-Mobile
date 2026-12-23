@@ -15,6 +15,8 @@ import app.kf.domain.CommunityRoute
 import app.kf.domain.Section
 import app.kf.domain.Draft
 import app.kf.domain.Operation
+import app.kf.domain.CommunityPage
+import app.kf.domain.PostId
 import app.kf.site.ForumClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,7 +55,14 @@ internal class Reader(
     private val warning = MutableStateFlow<Problem?>(null)
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
-    val composer = Composer(scope, library, repository, client, expired, ::warn)
+    val composer = Composer(scope, library, repository, client, expired, ::warn) { target ->
+        val current = route.value
+        when {
+            current.topic != null && current.topic.ref.id == target.topic?.id -> reading.refresh()
+            current.panel?.route?.section in setOf(Section.Favorites, Section.Inbox, Section.Outbox, Section.Member, Section.Banned) -> current.panel?.load()
+            current.board != null && current.board.id == target.board -> listing.refresh()
+        }
+    }
     val favorites = library.favorites
     val bookmarkProblem = library.problem
     val cached = repository.cached
@@ -91,6 +100,7 @@ internal class Reader(
     fun review(draft: Draft) {
         composer.close()
         val target = draft.target
+        target.operation.activity?.let { show(if (target.operation == Operation.BuyItem) Section.Inventory else it); return }
         when (target.operation) {
             Operation.Favorite, Operation.Unfavorite, Operation.Folder, Operation.Move -> show(Section.Favorites)
             Operation.Mail -> show(Section.Outbox)
@@ -116,16 +126,28 @@ internal class Reader(
 
     private var returnTo: Navigation? = null
 
-    fun show(target: CommunityRoute) {
+    fun openReply(topic: Topic, id: PostId) {
+        val panel = route.value.panel ?: return
+        if (id is PostId.Reply) panel.resolve(topic, id) { key ->
+            if (route.value.panel === panel) {
+                panel.cancel()
+                journey.startAt(topic.copy(ref = key.topic), key, id)
+            }
+        } else open(topic)
+    }
+
+    fun show(target: CommunityRoute, results: CommunityPage? = null) {
         val origin = route.value
-        if ((origin.panel?.depth ?: 0) >= 20) return
-        val frame = CommunityFrame(++sequence, target, origin, scope, repository, library, client, expired)
+        val parent = if (origin.topic == null && origin.panel?.route?.section == target.section &&
+            target.section !in setOf(Section.Member, Section.Results, Section.Local)) origin.panel.origin else origin
+        if ((parent.panel?.depth ?: 0) >= 20) { warn(Problem.Busy); return }
+        val frame = CommunityFrame(++sequence, target, parent, scope, repository, library, client, expired)
         if (origin.topic != null) journey.visitBoard(BoardOrigin(origin.board, null, origin.panel))
         home.pause()
         listing.pause()
         origin.panel?.cancel()
         route.value = origin.copy(topic = null, panel = frame, step = 0)
-        frame.load()
+        if (results != null) frame.results(results) else frame.load()
     }
 
     fun open(board: Board) {

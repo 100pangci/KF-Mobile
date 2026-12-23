@@ -40,9 +40,17 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
     var accepted by remember(confirm) { mutableStateOf(false) }
     val risky = !draft.pending && (op.needsConsent || extras.packet.isNotBlank())
     var preview by remember { mutableStateOf(false) }
-    val locked = edit.sending || draft.pending || edit.receipt == Receipt.Confirmed
+    val locked = edit.sending || edit.closing || !edit.restored || draft.pending || edit.receipt == Receipt.Confirmed ||
+        (edit.loading && (op == Edit || op == Block || op == Profile || op == Quote))
     val issue = edit.validation()
     val action = if (draft.pending) "已核对，解除锁定" else if (op.search) "提交查询" else "确认提交"
+    val results = edit.receipt as? Receipt.Results
+    LaunchedEffect(results) {
+        if (results != null) {
+            composer.close()
+            reader.show(CommunityRoute(Section.Results), results.result)
+        }
+    }
     fun close() { if (preview) preview = false else composer.close() }
     Dialog(::close, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         Surface(Modifier.fillMaxSize()) {
@@ -57,10 +65,11 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         }
                     }
                 }
-                if (edit.loading || edit.sending) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (edit.loading || edit.sending || edit.closing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val failure = edit.issue
                 if (failure != null) Failure(failure, composer::prepare)
-                val scroll = rememberScrollState()
+                if (edit.saveIssue) Text("草稿保存失败，内容仍在编辑器中。请检查本机空间后重试。", Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
+                val scroll = key(preview, edit.receipt) { rememberScrollState() }
                 Column(Modifier.weight(1f).verticalScroll(scroll).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (preview) {
                         Text(previewTitle, style = MaterialTheme.typography.titleLarge)
@@ -82,13 +91,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                             Text(receipt.reason ?: receipt.problem.message, color = MaterialTheme.colorScheme.error)
                             OutlinedButton(composer::prepare) { Text("重新读取表单") }
                         }
-                        is Receipt.Results -> {
-                            if (receipt.result.rows.isEmpty()) Hint("没有匹配的主题")
-                            for (row in receipt.result.rows) row.topic?.let { topic ->
-                                TextButton({ composer.close(); reader.open(topic) }) { Text(topic.title) }
-                            }
-                            return@Column
-                        }
+                        is Receipt.Results -> return@Column
                         null -> Unit
                     }
                     if (op.writing && edit.saved) Text("已保存到当前账号的本机草稿箱", style = MaterialTheme.typography.labelMedium,
@@ -99,6 +102,17 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         Text("确认后将核实余额和最新售价，价格变动会取消提交。购买名单可能公开，付款后可能无法退款。")
                     }
                     if (op == Promote || op == Recommend) Text("站点尚未说明此次操作的费用和间隔，请核实后再提交。")
+                    if (op.activity != null && !draft.pending) {
+                        form?.cost?.let { cost -> Text("本次消耗 ${cost.value} ${cost.unit}", color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.titleLarge) }
+                        Text("提交前会重新读取活动页面。奖励、次数、费用或目标发生变化时请重新核对。", style = MaterialTheme.typography.bodySmall)
+                        if (op == Allocate && form != null) {
+                            val points = extras.points
+                            for ((id, label) in form.pointLabels) Field("$label · 原值 ${form.extras.points[id]}", points[id].orEmpty(), !locked) { value ->
+                                composer.edit(draft, extras.copy(points = points + (id to value.filter { it in '0'..'9' }.take(3))))
+                            }
+                        }
+                    }
                     if (op.search) Text("全站查询和用户主题都经过论坛搜索。扣费、配额及频率尚未确认，可能消耗积分。只在明确授权后提交一次。")
                     if (op.money && !draft.pending) {
                         if (op == Withdraw) {
@@ -140,12 +154,11 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     if (op == Profile && form != null && !locked) ProfileFields(form, extras) { composer.edit(draft, it) }
                     if (form?.attachments == true && !locked) Attachments(reader, edit)
                     if (form?.packet == true && !locked) {
-                        var packet by remember { mutableStateOf(false) }
-                        CheckRow("附带贡献红包", packet) {
-                            packet = it
-                            if (!it) composer.edit(draft, extras.copy(packet = "", count = ""))
+                        CheckRow("附带贡献红包", extras.packetEnabled) {
+                            composer.edit(draft, if (it) extras.copy(packetEnabled = true)
+                                else extras.copy(packetEnabled = false, packet = "", count = "", random = false))
                         }
-                        if (packet) {
+                        if (extras.packetEnabled) {
                             Text("发帖一次扣除全部贡献，未领不退，30 天失效。", color = MaterialTheme.colorScheme.error)
                             Field("贡献总额", extras.packet) { composer.edit(draft, extras.copy(packet = it)) }
                             Field("红包个数（1–500）", extras.count) { composer.edit(draft, extras.copy(count = it)) }
@@ -169,6 +182,10 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     op == Promote || op == Recommend || op == Rate -> "此操作可能立即改变站内记录或积分，扣费、奖励与撤销规则尚未核实。"
                     op == Mail -> "发给 ${draft.recipient}，发送后对方将能看到内容。"
                     op == DeleteMail || op == Unfavorite -> "将从论坛移除选定记录，可能无法撤销。本机收藏不受影响。"
+                    op == Allocate -> "本次会消耗一次配点机会。请核对更改的属性。"
+                    op == Smelt || op == OpenBox -> "物品会被消耗，操作可能无法撤销。请核对以下物品。"
+                    op == Aura || op == BuyItem -> "将消耗 ${form?.cost?.value} ${form?.cost?.unit}，可能无法退款。"
+                    op.activity != null -> "此操作可能立即改变奖励、次数或账号状态，请先核对站内规则。"
                     op == Profile -> "将更新论坛资料和偏好。修改密码可能导致当前会话失效。"
                     op.post -> "内容将提交到论坛，其他有权限的用户可以看到。"
                     else -> "只提交一次。如果结果不明，请到论坛记录中核对。"
@@ -181,6 +198,9 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     if ("[sell=" in draft.body.lowercase()) Text("正文包含出售内容，请核对标价和版规。", color = MaterialTheme.colorScheme.error)
                 }
                 if (!draft.pending && !op.money && !op.post && !form?.notice.isNullOrBlank()) Text(form.notice)
+                if (op == Allocate && !draft.pending && form != null) for ((id, label) in form.pointLabels) {
+                    if (extras.points[id] != form.extras.points[id]) Text("$label   ${form.extras.points[id]} → ${extras.points[id]}")
+                }
                 if (!draft.pending && op == Transfer && draft.body.isNotEmpty()) Text("附言 · ${draft.body}")
                 if (extras.packet.isNotBlank()) Text("一次扣除 ${extras.packet} 贡献，共 ${extras.count} 个红包，未领不退。", color = MaterialTheme.colorScheme.error)
                 if (draft.files > 0) Text("将上传 ${draft.files} 个文件，可能包含位置等元数据。")
@@ -196,6 +216,7 @@ private fun Editing.validation(): String? {
     return when {
         defaults == null -> null
         op.money -> defaults.moneyError(draft, extras)
+        op == Allocate -> defaults.pointsError(extras.points)
         op == Mail && draft.recipient.isBlank() -> "请填写收件人"
         op in setOf(Mail, New, Folder) && draft.title.isBlank() -> "请填写标题或分类名"
         op.writing && draft.body.isBlank() -> "请填写内容"
@@ -207,7 +228,8 @@ private fun Editing.validation(): String? {
         op == Search && draft.title.isBlank() && draft.recipient.isBlank() -> "请填写关键词或用户名"
         extras.newPassword != extras.confirmPassword -> "两次密码不一致"
         extras.newPassword.isNotBlank() && (extras.oldPassword.isBlank() || extras.newPassword.encodeToByteArray().size > 16) -> "请填写原密码，新密码不超过 16 字节"
-        (extras.packet.isNotBlank() || extras.count.isNotBlank()) && ((extras.packet.toDoubleOrNull() ?: 0.0) <= 0 || extras.count.toIntOrNull() !in 1..500) -> "请核对贡献总额和个数"
+        (extras.packetEnabled || extras.packet.isNotBlank() || extras.count.isNotBlank()) &&
+            (extras.packet.toDoubleOrNull()?.let { it.isFinite() && it > 0 } != true || extras.count.toIntOrNull() !in 1..500) -> "请核对贡献总额和个数"
         op.post -> draft.postError(defaults)
         else -> null
     }

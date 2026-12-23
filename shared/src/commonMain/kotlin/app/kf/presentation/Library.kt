@@ -102,8 +102,10 @@ internal class Library(
 
     suspend fun awaitWrites() = lock.withLock { }
 
-    suspend fun saveDraft(draft: Draft, remove: Boolean = false) = lock.withLock {
+    suspend fun saveDraft(draft: Draft, remove: Boolean = false, resolve: Boolean = false) = lock.withLock {
         val updated = store.update { data ->
+            val existing = data.drafts.firstOrNull { it.target.key == draft.target.key }
+            if ((existing?.pending == true) != resolve) throw app.kf.domain.ForumFailure(Problem.UserData)
             val rest = data.drafts.filterNot { it.target.key == draft.target.key }
             data.copy(drafts = if (remove) rest else listOf(draft) + rest)
         }

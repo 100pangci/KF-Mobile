@@ -11,6 +11,7 @@ import io.ktor.client.request.forms.MultiPartFormDataContent
 import io.ktor.client.request.forms.formData
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 /** A capability bound to one freshly validated same-origin document. Never serialized or logged. */
@@ -18,21 +19,27 @@ internal class Prepared internal constructor(
     val defaults: EditorDefaults, val source: String, private val destination: String,
     private val fields: Map<String, String>, private val multipart: Boolean = false,
     private val getAction: Boolean = false, private val keep: List<String> = emptyList(),
+    private val issued: TimeMark = TimeSource.Monotonic.markNow(),
 ) {
     private var used = false
-    private val issued = TimeSource.Monotonic.markNow()
     private var issuer: ForumClient? = null
-    fun bind(client: ForumClient): Prepared { checkForm(issuer == null); issuer = client; return this }
-    fun checkIssuer(client: ForumClient) = checkForm(issuer === client && !used)
+    private var account: Long? = null
+    fun bind(client: ForumClient): Prepared {
+        checkForm(issuer == null && client.viewer != null)
+        issuer = client
+        account = client.viewer
+        return this
+    }
+    fun checkIssuer(client: ForumClient) = checkForm(issuer === client && account == client.viewer && !used)
     fun refreshNeeded() = issued.elapsedNow().inWholeSeconds >= 120
     fun replaceWith(new: Prepared): Prepared {
         checkForm(!used)
         used = true
-        checkForm(new.source == source && new.defaults.let {
+        checkForm(new.source == source && keep == new.keep && new.defaults.let {
             defaults.draft == it.draft && defaults.categories == it.categories && defaults.extras == it.extras &&
                 defaults.notice == it.notice && defaults.balances == it.balances && defaults.packet == it.packet &&
                 defaults.attachments == it.attachments && defaults.topics == it.topics && defaults.posts == it.posts &&
-                defaults.resourceDate == it.resourceDate && defaults.price == it.price
+                defaults.resourceDate == it.resourceDate && defaults.price == it.price && defaults.cost == it.cost && defaults.pointLabels == it.pointLabels
         })
         return new
     }
@@ -47,6 +54,10 @@ internal class Prepared internal constructor(
         val values = Parameters.build {
             fields.forEach { (key, value) -> append(key, value) }
             when (op) {
+                Allocate -> {
+                    checkForm(defaults.pointsError(extra.points) == null)
+                    extra.points.forEach { (field, number) -> append(field, number) }
+                }
                 New, Reply, Edit, Quote -> {
                     checkForm(draft.body.isNotBlank() && (op != New || draft.title.isNotBlank()))
                     checkForm(draft.postError(defaults) == null)
@@ -72,9 +83,9 @@ internal class Prepared internal constructor(
                     }
                     checkForm(body.forumLength() <= 50000)
                     append("atc_content", body)
-                    if (extra.packet.isNotBlank() || extra.count.isNotBlank()) {
+                    if (extra.packetEnabled || extra.packet.isNotBlank() || extra.count.isNotBlank()) {
                         checkForm(defaults.packet && op == New && extra.packet.matches(Regex("[0-9]+(?:\\.[0-9]+)?")) &&
-                            (extra.packet.toDoubleOrNull() ?: 0.0) > 0 && extra.count.toIntOrNull() in 1..500)
+                            extra.packet.toDoubleOrNull()?.let { it.isFinite() && it > 0 } == true && extra.count.toIntOrNull() in 1..500)
                         append("packet_on", "1"); append("packet_mode", if (extra.random) "2" else "1")
                         append("packet_total", extra.packet); append("packet_cnt", extra.count)
                     }
@@ -197,6 +208,7 @@ internal object WriteForms {
             Search -> if (fid == null) INDEX else PageKey.Listing(fid).address()
             ByMember -> CommunityRoute(Section.Member, target.member ?: changed()).address()
             Transfer, Withdraw -> CommunityRoute(Section.Bank).address()
+            else -> CommunityRoute(op.activity ?: changed()).address()
         }
     }
 
@@ -206,6 +218,7 @@ internal object WriteForms {
         val op = target.operation
         val blank = Draft(target)
         val tid = target.topic?.id
+        if (op.activity != null) return prepareActivity(doc, target, source)
         if (op.money) {
             val transfer = op == Transfer
             val f = doc.form("hack.php") { it.closest(".k_bank_card") != null && it.attr("name") == if (transfer) "form3" else "form2" }
@@ -344,7 +357,7 @@ internal object WriteForms {
     }
 
     /** An HTTP 200, a redirect or an echoed message is never enough evidence of a successful write. */
-    fun receipt(op: Operation, html: String, uid: Long): Receipt {
+    fun receipt(op: Operation, html: String, uid: Long, destination: (String) -> Unit = {}): Receipt {
         val doc = Ksoup.parse(html)
         if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
         if (doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
@@ -353,17 +366,41 @@ internal object WriteForms {
                 val ref = a.attr("href").route("read.php")?.topicRef() ?: return@mapNotNull null
                 Entry(a.text(), topic = Topic(ref, a.text()))
             }
-            if (rows.isNotEmpty()) return Receipt.Results(CommunityPage(rows = rows))
+            if (rows.isNotEmpty()) return Receipt.Results(CommunityPage(rows = rows.distinctBy { it.topic?.ref?.id }))
         }
-        val text = doc.text().trim()
+        val box = doc.select(".k_msgbox .k_msgbox_txt").singleOrNull()
+        val text = (box?.text() ?: doc.text()).trim()
         if (text.length > 400) return Receipt.Unknown
+        if (op.post && box != null && ForumParser.owner(doc) == uid &&
+            text in setOf("发帖成功", "回复成功", "编辑成功", "发表成功", "修改成功")) {
+            doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
+                .distinct().singleOrNull()?.let(destination)
+        }
         return when {
             "验证码" in text || "安全验证" in text -> Receipt.Rejected(Problem.Verification)
             "无权" in text || "权限不足" in text -> Receipt.Rejected(Problem.Denied)
             "过于频繁" in text || "操作频繁" in text -> Receipt.Rejected(Problem.Busy)
             "积分不足" in text || "贡献不足" in text -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
+            "余额不足" in text || "KFB不足" in text -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
+            "标题不能为空" in text || "内容过短" in text || "没有选择主题分类" in text -> Receipt.Rejected(Problem.FormChanged, "站点拒绝了标题、分类或正文，请核对表单。")
+            "用户不存在" in text || "收件人不存在" in text -> Receipt.Rejected(Problem.Denied, "站点未找到目标用户。")
             op.search && text in setOf("没有符合条件的主题", "未找到相关主题") -> Receipt.Results(CommunityPage())
             else -> Receipt.Unknown
         }
     }
+}
+
+internal fun String.writeDestination(draft: Draft): PostLink? {
+    val target = draft.target
+    val url = route("read.php") ?: return null
+    val page = url.readKey() ?: return null
+    val anchor = url.fragment
+    val id = if (anchor.isBlank()) null else (anchor.postId() ?: "pid$anchor".postId() ?: return null)
+    if (target.operation == New) {
+        if (page.page != 1 || id != null && id != PostId.Original) return null
+        return PostLink(page, PostId.Original)
+    }
+    if (page.topic.id != target.topic?.id || (target.operation == Edit && id != target.post) ||
+        (target.operation != Edit && id !is PostId.Reply)) return null
+    return PostLink(page, id)
 }

@@ -71,6 +71,11 @@ internal class ReadingJourney(
         } else open(Destination(topic, route ?: Read(topic.ref), anchor), validate = anchor != null)
     }
 
+    fun startAt(topic: Topic, key: Read, post: PostId) {
+        while (stack.isNotEmpty() && stack.last().board == null) stack.removeLast()
+        open(Destination(topic, key, ReadingPosition(key.page, null, -1, 0, 0, post, key)), Recording.Preview)
+    }
+
     private fun open(destination: Destination, recording: Recording = Recording.Normal, validate: Boolean = false) {
         check(destination.key.topic.id == destination.topic.ref.id)
         lookup?.cancel()

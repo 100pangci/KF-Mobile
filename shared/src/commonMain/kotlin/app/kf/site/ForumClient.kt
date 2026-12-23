@@ -12,6 +12,10 @@ import app.kf.domain.Extras
 import app.kf.domain.Operation
 import app.kf.domain.Target
 import app.kf.domain.Receipt
+import app.kf.domain.TopicRef
+import app.kf.domain.PostId
+import app.kf.domain.PostLink
+import app.kf.domain.plainText
 import io.ktor.http.content.OutgoingContent
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
@@ -50,10 +54,31 @@ internal class ForumClient(
     fun bindOwner(uid: Long?) { owner = uid }
     val viewer get() = owner
 
+    /** Resolve the site's page locator without handing redirects (or credentials) to the engine. */
+    suspend fun resolveReply(topic: TopicRef, post: PostId.Reply): PageKey.Read = withContext(Dispatchers.Default) {
+        access.withLock {
+            val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
+            if (post.id <= 0 || topic.id <= 0 || !topic.locator.matches(locatorPattern)) throw ForumFailure(Problem.Changed)
+            val first = PageKey.Read(topic)
+            request(first.address() + "&spid=${post.id}", redirect = { location ->
+                val url = location.route("read.php")
+                url?.readKey()?.takeIf { it.topic == topic && "page" in url.parameters &&
+                    (url.fragment.isEmpty() || url.fragment == "pid${post.id}" || url.fragment == post.id.toString()) }
+            }) { html ->
+                val doc = verifiedDocument(html, uid)
+                val result = ForumParser.parse(first, html) as ForumPage.Reading
+                if (result.posts.none { it.id == post } || result.previous != null || doc.selectFirst(".pages") != null) ForumParser.fail(doc)
+                first
+            }
+        }
+    }
+
     suspend fun community(route: CommunityRoute): CommunityPage = withContext(Dispatchers.Default) {
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
-            val address = if (route.section == Section.Mentions) {
+            val address = if (route.section == Section.GameHelp) {
+                request(CommunityRoute(Section.Game).address()) { gameHelpLink(verifiedDocument(it, uid)) }
+            } else if (route.section == Section.Mentions) {
                 // The menu target contains the current name. Keep it out of routes and snapshots.
                 request(INDEX) { html ->
                     val doc = verifiedDocument(html, uid)
@@ -112,14 +137,19 @@ internal class ForumClient(
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             prepared.checkIssuer(this@ForumClient)
+            if (draft.target != prepared.defaults.draft.target || draft.pending) throw ForumFailure(Problem.FormChanged)
             val op = draft.target.operation
-            val form = if (prepared.refreshNeeded() || op.money || op == Operation.Buy || op == Operation.Profile || op == Operation.Edit ||
+            val form = if (prepared.refreshNeeded() || op.money || op.activity != null || op == Operation.Buy || op == Operation.Profile || op == Operation.Edit ||
                 draft.resource != null || extras.packet.isNotBlank()) {
                 try {
-                    if (op == Operation.Buy || extras.packet.isNotBlank()) {
-                        val balances = request(CommunityRoute(Section.Bank).address()) { verifiedDocument(it, uid).bankBalances() }
-                        val cost = prepared.defaults.price?.toDouble() ?: extras.packet.toDoubleOrNull() ?: return@withLock Receipt.Rejected(Problem.FormChanged)
-                        val amount = balances[if (op == Operation.Buy) "KFB" else "贡献"]?.toDoubleOrNull()
+                    val charge = prepared.defaults.cost
+                    if (op == Operation.Buy || extras.packet.isNotBlank() || charge != null) {
+                        val cost = charge?.value?.toDoubleOrNull() ?: prepared.defaults.price?.toDouble() ?: extras.packet.toDoubleOrNull()
+                            ?: return@withLock Receipt.Rejected(Problem.FormChanged)
+                        val unit = charge?.unit ?: if (op == Operation.Buy) "KFB" else "贡献"
+                        val amount = if (unit == "普通盒子") request(CommunityRoute(Section.Inventory).address()) {
+                            boxCount(verifiedDocument(it, uid), 1).toDouble()
+                        } else request(CommunityRoute(Section.Bank).address()) { verifiedDocument(it, uid).bankBalances()[unit]?.toDoubleOrNull() }
                         if (amount == null || cost > amount) return@withLock Receipt.Rejected(Problem.Denied, "可用余额不足，未提交。")
                     }
                     val fresh = request(prepared.source) { WriteForms.prepare(draft.target, it, uid) }
@@ -130,8 +160,14 @@ internal class ForumClient(
                 }
             } else prepared
             val send = form.consume(draft, extras)
+            var returned: PostLink? = null
             val result = try {
-                request(send.address, send.body, prepared.source, mutation = true) { html -> WriteForms.receipt(op, html, uid) }
+                request(send.address, send.body, prepared.source, mutation = true, redirect = { location ->
+                    if (op.post) returned = location.writeDestination(draft)
+                    Receipt.Unknown
+                }) { html ->
+                    WriteForms.receipt(op, html, uid) { location -> returned = location.writeDestination(draft) }
+                }
             } catch (e: ForumFailure) {
                 return@withLock when (e.problem) {
                     Problem.Expired -> throw e
@@ -141,26 +177,66 @@ internal class ForumClient(
             }
             if (result is Receipt.Results) persist(session.encode())
             if (result != Receipt.Unknown) return@withLock result
-            // An independent read can confirm the desired state without replaying the action.
-            if (op == Operation.Favorite || op == Operation.Unfavorite) {
-                val route = CommunityRoute(Section.Favorites)
-                val favorites = request(route.address()) { CommunityPages.parse(route, it, uid) }
-                val present = favorites.rows.any { it.topic?.ref?.id == draft.target.topic?.id }
-                if (present && op == Operation.Favorite) return@withLock Receipt.Confirmed
+            // After crossing the network boundary even a malformed verification page means unknown.
+            try {
+                val verified = confirmState(draft, extras, uid, returned)
+                persist(session.encode())
+                if (verified) Receipt.Confirmed else Receipt.Unknown
+            } catch (e: ForumFailure) {
+                if (e.problem == Problem.Expired) throw e
+                Receipt.Unknown
             }
-            if (op == Operation.Block || op == Operation.Profile && extras.uploads.isEmpty() && extras.newPassword.isEmpty()) {
-                val after = request(prepared.source) { WriteForms.prepare(draft.target, it, uid).defaults }
-                if (after.draft.body == draft.body && (op == Operation.Block || after.extras.let {
-                        it.email == extras.email && it.topics == extras.topics && it.posts == extras.posts &&
-                            it.width == extras.width && it.height == extras.height
-                    })) return@withLock Receipt.Confirmed
+        }
+    }
+
+    private suspend fun confirmState(draft: Draft, extras: Extras, uid: Long, returned: PostLink?): Boolean {
+        val target = draft.target
+        val op = target.operation
+        suspend fun communityPage(route: CommunityRoute) = request(route.address()) { CommunityPages.parse(route, it, uid) }
+        return when (op) {
+            Operation.New, Operation.Reply, Operation.Quote, Operation.Edit -> {
+                val key = returned?.page ?: return false
+                val page = request(key.address()) { html ->
+                    ForumParser.parse(key, html) { seen ->
+                        if (seen == null) throw ForumFailure(Problem.Changed)
+                        if (seen != uid) throw ForumFailure(Problem.Expired)
+                    } as ForumPage.Reading
+                }
+                val post = page.posts.singleOrNull { it.id == returned.post && it.authorId == uid } ?: return false
+                val text = post.content.plainText().trim()
+                // Only compare text that round-trips without interpreting markup or attachment IDs.
+                text.isNotEmpty() && text == draft.body.trim() && draft.files == 0 && extras.packet.isBlank() &&
+                    (op != Operation.New || page.title == draft.title)
             }
-            Receipt.Unknown
+            Operation.Folder, Operation.Move, Operation.Favorite, Operation.Unfavorite -> {
+                val category = if (op == Operation.Move) draft.category.toLongOrNull() ?: return false else null
+                val favorites = communityPage(CommunityRoute(Section.Favorites, id = category))
+                val present = favorites.rows.any { it.topic?.ref?.id == target.topic?.id }
+                when (op) {
+                    Operation.Favorite -> present
+                    Operation.Move -> present && favorites.activeCategory == category
+                    Operation.Folder -> favorites.tabs.any { it.first == draft.title && it.second.id != null }
+                    else -> favorites.complete && !present
+                }
+            }
+            Operation.DeleteMail -> {
+                val box = communityPage(CommunityRoute(target.box ?: return false))
+                box.complete && box.rows.none { it.target?.id == target.message }
+            }
+            Operation.Block, Operation.Profile -> {
+                if (extras.uploads.isNotEmpty() || extras.newPassword.isNotEmpty()) return false
+                val after = request(WriteForms.source(target)) { WriteForms.prepare(target, it, uid).defaults }
+                after.draft.body == draft.body && (op == Operation.Block || after.extras.let {
+                    it.email == extras.email && it.topics == extras.topics && it.posts == extras.posts &&
+                        it.width == extras.width && it.height == extras.height
+                })
+            }
+            else -> false
         }
     }
 
     private suspend fun <T> request(address: String, body: OutgoingContent? = null, referer: String = ROOT,
-                                    mutation: Boolean = false, parse: (String) -> T): T {
+                                    mutation: Boolean = false, redirect: ((String) -> T?)? = null, parse: (String) -> T): T {
         session.awaitRequestSlot()
         val response = try {
             http.request(address) {
@@ -185,9 +261,12 @@ internal class ForumClient(
             403 -> throw ForumFailure(Problem.Denied)
             429 -> throw ForumFailure(Problem.Busy)
             in 500..599 -> throw ForumFailure(if (mutation) Problem.Unexpected else Problem.Busy)
-            in 300..399 -> throw ForumFailure(
-                if (response.headers[HttpHeaders.Location]?.route("login.php") != null) Problem.Expired else Problem.Changed
-            )
+            in 300..399 -> {
+                val location = response.headers.getAll(HttpHeaders.Location)?.singleOrNull() ?: throw ForumFailure(Problem.Changed)
+                if (location.route("login.php") != null) throw ForumFailure(Problem.Expired)
+                if (response.status.value == 302 || response.status.value == 303) redirect?.invoke(location)?.let { return it }
+                throw ForumFailure(Problem.Changed)
+            }
             else -> throw ForumFailure(Problem.Changed)
         }
         // A rejected page must not mutate even the in-memory credentials used by the next request.

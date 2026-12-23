@@ -10,12 +10,22 @@ internal enum class Operation(val label: String) {
     Profile("修改站内资料"), Promote("推帖"), Recommend("提交优秀"),
     Search("论坛搜索"), ByMember("用户主题"),
     Transfer("贡献转账"), Withdraw("提取 KFB"), Rate("进入评分"), Buy("购买付费内容"),
+    Claim("领取神秘奖励"), NameColor("修改等级颜色"), Allocate("修改点数分配"), Battle("战斗一次"),
+    OpenBox("打开盒子"), Equip("装备"), Smelt("熔炼"), BuyItem("购买物品"), Aura("随机战力光环"),
     ;
     val post get() = this == New || this == Reply || this == Quote || this == Edit
     val writing get() = post || this == Mail
     val search get() = this == Search || this == ByMember
     val money get() = this == Transfer || this == Withdraw
-    val needsConsent get() = money || search || this == Rate || this == Promote || this == Recommend || this == Buy
+    val activity get() = when (this) {
+        Claim, NameColor -> Section.Growth
+        Allocate, Battle -> Section.Game
+        OpenBox, Equip, Smelt -> Section.Inventory
+        BuyItem -> Section.Shop
+        Aura -> Section.Auras
+        else -> null
+    }
+    val needsConsent get() = money || search || this == Rate || this == Promote || this == Recommend || this == Buy || activity != null
 }
 
 @Serializable
@@ -23,8 +33,11 @@ internal data class Target(
     val operation: Operation, val board: Long? = null, val topic: TopicRef? = null,
     val member: MemberRef? = null, val post: PostId? = null, val floor: Int? = null,
     val message: Long? = null, val box: Section? = null, val page: Int = 1,
+    val item: Long? = null,
 ) {
-    val key get() = listOf(operation.name, board, topic?.id, member?.uid, post, message, box).joinToString("/")
+    // Locator, referrer, optional board/author and page changes must not bypass a pending action.
+    val key get() = listOf(operation.name, board.takeIf { operation == Operation.New || operation == Operation.Search },
+        topic?.id, member?.uid.takeIf { operation == Operation.Mail || operation == Operation.ByMember }, post, message, box, item).joinToString("/")
     override fun toString() = operation.name
 }
 
@@ -64,8 +77,17 @@ internal fun Draft.postError(defaults: EditorDefaults): String? {
     val final = if (details != null && date != null) details.title(date, title) else title
     if (final.forumLength() > 100) return "标题超过站点的 100 字节上限"
     if (body.forumLength() !in 12..50_000) return "正文需在 12 至 50000 字节之间"
+    val maxPrice = if (details == null) 10000 else 200
+    val sales = saleTag.findAll(body).toList()
+    if (sales.any { it.groupValues[1].toIntOrNull() !in 1..maxPrice }) return "出售金额须在 1 至 $maxPrice KFB 之间"
+    if (sales.size != saleEnd.findAll(body).count()) return "请检查出售内容的起止标签"
+    if (fileTag.findAll(body).any { it.groupValues[1].toIntOrNull() !in 1..files }) return "正文引用了未选择的附件"
     return null
 }
+
+private val saleTag = Regex("""\[sell=([^]\n]*)]""", RegexOption.IGNORE_CASE)
+private val saleEnd = Regex("""\[/sell]""", RegexOption.IGNORE_CASE)
+private val fileTag = Regex("""\[upload=([^]\n]*)]""", RegexOption.IGNORE_CASE)
 
 internal class Upload(val extension: String, val bytes: ByteArray)
 
@@ -74,7 +96,8 @@ internal data class Extras(
     val uploads: List<Upload> = emptyList(), val packet: String = "", val count: String = "", val random: Boolean = false,
     val email: String = "", val width: String = "", val height: String = "", val oldPassword: String = "",
     val newPassword: String = "", val confirmPassword: String = "", val topics: String = "", val posts: String = "",
-    val amount: String = "", val accountType: String = "", val accepted: Boolean = false,
+    val amount: String = "", val accountType: String = "", val accepted: Boolean = false, val packetEnabled: Boolean = false,
+    val points: Map<String, String> = emptyMap(),
 ) { override fun toString() = "Extras" }
 
 internal class EditorDefaults(
@@ -82,7 +105,21 @@ internal class EditorDefaults(
     val attachments: Boolean = false, val extras: Extras = Extras(), val topics: Map<String, String> = emptyMap(),
     val posts: Map<String, String> = emptyMap(), val notice: String = "", val balances: Map<String, String> = emptyMap(),
     val resourceDate: String? = null, val price: Int? = null,
+    val cost: Cost? = null, val pointLabels: Map<String, String> = emptyMap(),
 )
+
+internal data class Cost(val unit: String, val value: String) {
+    override fun toString() = "Cost"
+}
+
+internal fun EditorDefaults.pointsError(choices: Map<String, String>): String? {
+    if (choices.keys != pointLabels.keys || choices.values.any { !it.matches(Regex("[0-9]{1,3}")) }) return "各项需为 0 至 999 的整数"
+    val total = extras.points.values.sumOf { it.toInt() }
+    val used = choices.values.sumOf { it.toInt() }
+    if (used != total) return "请保持分配总数不变，当前 $used / $total"
+    if (choices.all { (key, value) -> value.toInt() == extras.points.getValue(key).toInt() }) return "点数分配尚未改变"
+    return null
+}
 
 internal fun EditorDefaults.moneyError(draft: Draft, extras: Extras): String? {
     val transfer = draft.target.operation == Operation.Transfer

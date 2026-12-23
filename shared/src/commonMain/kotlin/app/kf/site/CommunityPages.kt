@@ -15,6 +15,7 @@ private val shareType = Regex("cn|[1-9][0-9]{0,8}")
 internal fun CommunityRoute.address(): String {
     require(page > 0 && (id == null || id > 0 || section == Favorites && id == 0L))
     return ROOT + when (section) {
+        Account -> "index.php"
         Member -> {
             val ref = requireNotNull(member)
             require(ref.uid > 0 && ref.locator?.matches(locatorPattern) != false)
@@ -33,6 +34,8 @@ internal fun CommunityRoute.address(): String {
         Banned -> "message.php?action=banned"
         Bank -> "hack.php?H_name=bank"
         Progress -> "kf_lv200.php"
+        Growth -> "kf_growup.php"
+        Game, Inventory, Auras, GameRank, Shop -> gamePaths.getValue(section)
         Ledger -> {
             require(selector in setOf("", "1"))
             "hack.php?H_name=bank&action=log" + if (page == 1) {
@@ -47,7 +50,7 @@ internal fun CommunityRoute.address(): String {
             val uid = requireNotNull(member).uid
             val ref = requireNotNull(topic).ref
             require(uid > 0 && ref.id > 0 && ref.locator.matches(locatorPattern))
-            "read.php?tid=${ref.id}&sf=${ref.locator}&uid=$uid"
+            "read.php?tid=${ref.id}&sf=${ref.locator}&uid=$uid" + if (page == 1) "" else "&page=$page"
         }
         Preferences -> "profile.php?action=modify"
         else -> error("Local view or session-provided address required")
@@ -66,6 +69,21 @@ internal object CommunityPages {
     fun parse(route: CommunityRoute, html: String, uid: Long): CommunityPage {
         val doc = verifiedDocument(html, uid)
         return when (route.section) {
+            Growth -> growthPage(doc)
+            Game, Inventory, Auras, GameRank, Shop -> gamePage(doc, route.section)
+            GameHelp -> gameHelp(doc)
+            Account -> {
+                val stats = doc.select(".ind_smcard .ind_sm_top .ind_sm_cell").mapNotNull { cell ->
+                    val label = cell.selectFirst("small")?.text() ?: return@mapNotNull null
+                    val value = cell.selectFirst("span")?.ownText() ?: return@mapNotNull null
+                    if (label !in setOf("系数", "KFB", "贡献")) return@mapNotNull null
+                    Entry(label, value)
+                }
+                if (stats.isEmpty()) ForumParser.fail(doc)
+                val rewards = doc.select(".ind_prog .ind_reward > div").map { Entry(it.text()) }
+                CommunityPage(doc.selectFirst(".ind_sm_rank")?.text().orEmpty(), doc.selectFirst(".ind_prog_link")?.text().orEmpty(),
+                    rows = stats + rewards, tabs = listOf("进度分详情" to CommunityRoute(Progress), "评分记录" to CommunityRoute(Scores)))
+            }
             Member -> member(doc, requireNotNull(route.member))
             Inbox, Outbox, Tracking -> messages(doc, route)
             Message -> message(doc)
@@ -92,9 +110,15 @@ internal object CommunityPages {
                 val topic = requireNotNull(route.topic)
                 val page = ForumParser.parse(PageKey.Read(topic.ref), html) as ForumPage.Reading
                 if (page.posts.any { it.authorId != route.member?.uid }) ForumParser.fail(doc)
+                val pages = doc.select(".pages a[href]").filter { it.closest(".k_flr") == null }.mapNotNull { a ->
+                    a.attr("href").route("read.php")?.takeIf {
+                        it.only("tid", "sf", "uid", "page") && it.topicRef() == topic.ref && it.number("uid") == route.member?.uid
+                    }?.number("page")?.takeIf { it <= Int.MAX_VALUE }?.toInt()
+                }
+                fun neighbor(n: Int) = route.copy(page = n).takeIf { n in pages }
                 CommunityPage(title = page.title.orEmpty(), rows = page.posts.map {
                     Entry("${it.number ?: "?"} 楼 · ${it.author.orEmpty()}", it.content.plainText(), topic, post = it)
-                })
+                }, previous = neighbor(route.page - 1), next = neighbor(route.page + 1))
             }
             else -> ForumParser.fail(doc)
         }
@@ -145,7 +169,11 @@ internal object CommunityPages {
             link.number("page")?.takeIf { it <= Int.MAX_VALUE }?.toInt()
         }
         fun neighbor(n: Int) = route.copy(page = n).takeIf { n in pages }
-        return CommunityPage(detail = doc.selectFirst(".k_msg_sttxt")?.text().orEmpty(), rows = rows,
+        val complete = route.page == 1 && doc.selectFirst(".k_msg_pages a[href]") == null &&
+            table.select("tr").filter { it.selectFirst("td") != null }.let { data ->
+                data.size == rows.size && data.isNotEmpty() || data.size == 1 && data.single().selectFirst("td[colspan]")?.text() in setOf("暂无消息", "暂无短消息")
+            }
+        return CommunityPage(detail = doc.selectFirst(".k_msg_sttxt")?.text().orEmpty(), rows = rows, complete = complete,
             next = neighbor(route.page + 1), previous = neighbor(route.page - 1))
     }
 
@@ -177,10 +205,16 @@ internal object CommunityPages {
             val author = row.selectFirst(".k_fav_author")?.text() ?: cells.getOrNull(3)?.text()
             val topic = Topic(url.topicRef() ?: return@mapNotNull null, a.text(), category, author,
                 cells.firstOrNull()?.text()?.takeUnless { route.section == Favorites }, member = member)
-            Entry(topic.title, topic = topic)
+            Entry(topic.title, topic = topic, reply = url.number("spid")?.let { PostId.Reply(it) })
         }
         if (rows.isEmpty() && (root.selectFirst(rowSelector) != null || root.selectFirst("table") == null)) ForumParser.fail(doc)
-        return CommunityPage(rows = rows, tabs = tabs(doc, route))
+        val selected = root.select(".k_fav_cate a[href]").singleOrNull {
+            it.hasClass("k_fav_cate_on") || it.attr("aria-current") == "page"
+        }?.attr("href")?.route("profile.php")?.takeIf { it.only("action", "type") && it.parameters["action"] == "favor" }
+        val active = selected?.parameters?.get("type")?.toLongOrNull()
+        return CommunityPage(rows = rows, tabs = tabs(doc, route), activeCategory = active,
+            complete = route.section == Favorites && route.id == null && root.selectFirst(".pages, .k_fav_pages") == null &&
+                root.select(rowSelector).size == rows.size && selected != null && active == null)
     }
 
     private fun tabs(doc: Document, route: CommunityRoute): List<Pair<String, CommunityRoute>> {
