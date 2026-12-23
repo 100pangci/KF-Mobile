@@ -200,7 +200,17 @@ class MediaDeviceTest {
         fun copy(): String {
             // Android can return a null primary clip while the foreground window is gaining focus.
             // Click only once and require a new, non-empty system clip before examining its contents.
-            ui.waitUntil(10_000) { ui.runOnUiThread { host.hasWindowFocus() } }
+            try {
+                ui.waitUntil(10_000) { ui.runOnUiThread { host.hasWindowFocus() } }
+            } catch (e: ComposeTimeoutException) {
+                val state = ui.runOnUiThread {
+                    val power = host.context.getSystemService(android.os.PowerManager::class.java)
+                    val guard = host.context.getSystemService(android.app.KeyguardManager::class.java)
+                    "interactive=${power?.isInteractive}, locked=${guard?.isKeyguardLocked}, attached=${host.isAttachedToWindow}, visible=${host.isShown}"
+                }
+                val root = InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow
+                throw AssertionError("Clipboard window lost focus ($state, appWindow=${root?.packageName == host.context.packageName})", e)
+            }
             val clipboard = ui.runOnIdle { requireNotNull(host.context.getSystemService(ClipboardManager::class.java)) }
             val previous = ui.runOnIdle { clipboard.primaryClipDescription?.timestamp }
             ui.onAllNodesWithContentDescription("复制本楼正文")[0].assertIsDisplayed().performClick()

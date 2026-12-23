@@ -85,7 +85,9 @@ jobs:
       - name: Boot accelerated Android 16
         run: |
           sudo chown "$(id -un)" /dev/kvm
-          image='system-images;android-36;google_apis;x86_64'
+          # No Play services are needed. Keep first-run setup and background services out of
+          # the foreground while exercising Android's focus-gated system clipboard.
+          image='system-images;android-36;default;x86_64'
           sdkmanager 'emulator' "$image"
           export ANDROID_USER_HOME="$HOME/.android"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
@@ -106,11 +108,15 @@ jobs:
             tail -80 "$RUNNER_TEMP/avd.log"
             exit 1
           }
-          adb shell input keyevent 82
-          adb shell svc power stayon true
-          adb shell wm dismiss-keyguard
           adb shell wm size 1080x2400
           adb shell wm density 420
+          adb shell settings put system screen_off_timeout 3600000
+          adb shell svc power stayon true
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell cmd statusbar collapse
+          adb shell input keyevent KEYCODE_HOME
+          adb shell dumpsys power | grep -F 'mWakefulness=Awake'
           adb shell getprop ro.build.version.sdk | grep -w 36
       - run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx2g :shared:connectedAndroidDeviceTest
       - if: ${{ !cancelled() }}
