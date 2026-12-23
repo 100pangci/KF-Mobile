@@ -99,7 +99,15 @@ data class Post(
     val number: Int?, val author: String?, val time: String?, val content: List<Block>,
     val id: PostId? = null, val authorId: Long? = null,
     val member: MemberRef? = null,
+    val controls: FloorControls = FloorControls(),
 )
+
+@Serializable
+data class FloorControls(val quote: Boolean = false, val edit: Boolean = false, val author: Boolean = false,
+                         val recommend: Boolean = false)
+
+@Serializable
+data class TopicControls(val replyBoard: Long? = null, val favorite: Boolean = false, val promote: Boolean = false)
 
 @Serializable
 sealed interface ForumPage {
@@ -122,6 +130,7 @@ sealed interface ForumPage {
         override val previous: PageKey.Read? = null,
         val source: PageKey.Read? = null, val links: List<PageKey.Read> = emptyList(),
         val last: PageKey.Read? = null,
+        val controls: TopicControls = TopicControls(),
     ) : ForumPage
 }
 

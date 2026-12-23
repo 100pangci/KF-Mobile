@@ -98,14 +98,14 @@ internal object ForumParser {
 
     private fun listing(doc: Document, key: PageKey.Listing): ForumPage.Threads {
         val options = doc.select(".pages a[href]").mapNotNull { a ->
-            if (a.closest(".k_thlist,.k_flr") != null) return@mapNotNull null
+            if (a.inContentRow()) return@mapNotNull null
             val url = a.attr("href").route("thread.php") ?: return@mapNotNull null
             if (url.parameters["page"] != null) return@mapNotNull null
             val filter = url.boardFilter(key.boardId)?.takeUnless { it == BoardFilter() } ?: return@mapNotNull null
             BoardOption(a.text().nonEmpty() ?: return@mapNotNull null, filter)
         }.distinctBy { it.filter }
-        val canPost = doc.select("a[href]").any { a ->
-            a.closest(".k_thlist,.k_flr") == null && a.attr("href").route("post.php")?.let {
+        val canPost = doc.select(".b_tit2 a[href]").any { a ->
+            !a.inContentRow() && a.attr("href").route("post.php")?.let {
                 it.only("fid") && it.number("fid") == key.boardId
             } == true
         }
@@ -128,6 +128,7 @@ internal object ForumParser {
     }
 
     private fun reading(doc: Document, key: PageKey.Read): ForumPage.Reading {
+        val controls = doc.topicControls(key.topic)
         val posts = doc.select(".k_flr").mapNotNull { floor ->
             if (floor.closest(".k_flr_body") != null) return@mapNotNull null
             val body = floor.selectFirst(".k_flr_body")?.takeIf { it.closest(".k_flr") === floor } ?: return@mapNotNull null
@@ -135,7 +136,7 @@ internal object ForumParser {
             val author = floor.select("a.k_flr_name[href]").singleOrNull { it.closest(".k_flr_body") == null }
             val member = author?.attr("href")?.memberRef()
             Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body),
-                floor.attr("id").postId(), member?.uid, member)
+                floor.attr("id").postId(), member?.uid, member, floor.floorControls(key.topic, controls, number, member))
         }
         if (posts.isEmpty()) {
             // A permission notice inside a damaged post is not a denial for the whole topic.
@@ -154,11 +155,15 @@ internal object ForumParser {
         val last = candidates.filter { it.second }.map { it.first }.distinct().singleOrNull()
             ?.takeIf { it.page >= key.page && it == links[it.page] && links.keys.none { n -> n > it.page } }
         return ForumPage.Reading(doc.label("h1.k_head_title"), doc.label(".k_head_crumb"), posts,
-            links[key.page + 1], links[key.page - 1], key, links.values.toList(), last)
+            links[key.page + 1], links[key.page - 1], key, links.values.toList(), last, controls)
     }
 
+    // The real site's toolbar and pagination bars are rows of the same table as the topics.
+    private fun Element.inContentRow() = closest(".k_flr,.k_tt_box") != null ||
+        (closest(".k_thlist") != null && closest("tr")?.selectFirst("a.k_tt") != null)
+
     private inline fun <reified K : PageKey> Document.neighbors(path: String, key: K): Map<Int, K?> =
-        select(".pages a[href]").asSequence().filter { it.closest(".k_flr, .k_thlist") == null }
+        select(".pages a[href]").asSequence().filterNot { it.inContentRow() }
             .mapNotNull { it.attr("href").route(path)?.neighbor(key) as? K }.distinct()
             .groupBy { it.page }.mapValues { it.value.singleOrNull() }
 

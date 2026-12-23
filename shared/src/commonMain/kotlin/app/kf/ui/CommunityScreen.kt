@@ -20,6 +20,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.domain.*
+import app.kf.domain.Target
 import app.kf.presentation.*
 
 @Composable
@@ -38,6 +39,12 @@ internal fun AccountScreen(reader: Reader) {
                 }
             }
         }
+        item {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton({ reader.composer.open(Target(Operation.Mail)) }, Modifier.weight(1f), enabled = viewer != null) { Text("写私信") }
+                FilledTonalButton({ reader.show(Section.Drafts) }, Modifier.weight(1f)) { Text("草稿箱") }
+            }
+        }
         val groups = listOf("消息与互动" to listOf(Section.Inbox, Section.Outbox, Section.Tracking, Section.Mentions, Section.Scores),
             "论坛" to listOf(Section.Favorites, Section.Shared, Section.Rank, Section.Help, Section.Local))
         for ((label, sections) in groups) {
@@ -46,6 +53,9 @@ internal fun AccountScreen(reader: Reader) {
                 MenuRow(target.title, enabled = viewer != null || target == Section.Local) { reader.show(target) }
             }
         }
+        item { SectionTitle("账号设置") }
+        item { MenuRow("站内资料与偏好", "签名、头像、每页数量与账户信息", viewer != null) { reader.composer.open(Target(Operation.Profile)) } }
+        item { MenuRow("屏蔽列表", enabled = viewer != null) { reader.composer.open(Target(Operation.Block)) } }
     }
 }
 
@@ -85,6 +95,7 @@ internal fun CommunityBar(reader: Reader, frame: CommunityFrame) {
 
 @Composable
 internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
+    if (frame.route.section == Section.Drafts) { DraftScreen(reader); return }
     val state by frame.state.collectAsStateWithLifecycle()
     val page = state.page
     val route = frame.route
@@ -96,7 +107,17 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
     if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     state.issue?.let { if (route.section == Section.Message) Hint(it.message) else Failure(it, frame::load) }
     LazyColumn(Modifier.fillMaxSize().imePadding(), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
-        if (route.section == Section.Local) item { SearchBox(frame, state) }
+        if (route.section == Section.Local) item {
+            SearchBox(frame, state)
+            if (reader.viewer != null) TextButton({ reader.composer.open(Target(Operation.Search)) },
+                Modifier.padding(horizontal = 12.dp)) { Text("论坛搜索 · 先查看风险") }
+        }
+        if (route.section == Section.Favorites) item {
+            TextButton({ reader.composer.open(Target(Operation.Folder)) }, Modifier.padding(horizontal = 12.dp)) { Text("新建站内分类") }
+        }
+        if (route.section == Section.Inbox) item {
+            TextButton({ reader.composer.open(Target(Operation.Mail)) }, Modifier.padding(horizontal = 12.dp)) { Text("写私信") }
+        }
         if (page == null && state.loading) item { LoadingSkeleton() }
         if (page == null && !state.loading && state.issue == null && route.section != Section.Local) {
             item { MenuRow("已取消，点此重新加载", click = frame::load) }
@@ -107,6 +128,14 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                     Column(Modifier.padding(20.dp)) {
                         if (page.title.isNotEmpty()) Text(page.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                         if (page.detail.isNotEmpty()) Text(page.detail, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+            if (page.recipient != null) item {
+                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton({ reader.composer.open(Target(Operation.Mail, member = page.recipient)) }) { Text("写私信") }
+                    if (route.section == Section.Member) TextButton({ reader.composer.open(Target(Operation.ByMember, member = route.member)) }) {
+                        Text("站内主题 · 搜索")
                     }
                 }
             }
@@ -130,9 +159,24 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
             items(page.rows) { entry ->
                 when {
                     entry.post != null -> MenuRow(entry.title, entry.subtitle) { reader.open(requireNotNull(entry.topic)) }
+                    entry.topic != null && route.section == Section.Favorites -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { TopicItem(entry.topic, reader) }
+                        ItemActions("管理站内收藏", listOf(Operation.Move, Operation.Unfavorite)) { op ->
+                            reader.composer.open(Target(op, topic = entry.topic.ref))
+                        }
+                    }
                     entry.topic != null -> TopicItem(entry.topic, reader)
-                    entry.target != null -> MenuRow(entry.title, entry.subtitle) {
-                        if (entry.confirmRead) confirm = entry.target else reader.show(entry.target)
+                    entry.target != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            MenuRow(entry.title, entry.subtitle) {
+                                if (entry.confirmRead) confirm = entry.target else reader.show(entry.target)
+                            }
+                        }
+                        if (route.section != Section.Tracking) ItemActions("消息操作", listOfNotNull(
+                            Operation.Mail.takeIf { entry.member != null }, Operation.DeleteMail)) { op ->
+                            reader.composer.open(if (op == Operation.Mail) Target(op, member = entry.member)
+                                else Target(op, message = entry.target.id, box = route.section, page = route.page))
+                        }
                     }
                     route.section == Section.Message || route.section == Section.Help -> SelectionContainer {
                         Text(entry.title, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
@@ -147,6 +191,38 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
         text = { Text("论坛可能将这封私信标记为已读。") },
         confirmButton = { Button({ confirm = null; reader.show(target) }) { Text("打开") } },
         dismissButton = { TextButton({ confirm = null }) { Text("取消") } }) }
+}
+
+@Composable
+private fun ItemActions(label: String, actions: List<Operation>, click: (Operation) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        IconButton({ menu = true }) { Glyph(Symbol.Menu, label) }
+        DropdownMenu(menu, { menu = false }) {
+            for (op in actions) DropdownMenuItem({ Text(op.label) }, { menu = false; click(op) })
+        }
+    }
+}
+
+@Composable
+private fun DraftScreen(reader: Reader) {
+    val data by reader.library.data.collectAsStateWithLifecycle()
+    var remove by remember { mutableStateOf<Draft?>(null) }
+    LazyColumn {
+        if (data.drafts.isEmpty()) item { Hint("没有保存的草稿或待核对操作") }
+        items(data.drafts, key = { it.target.key }) { draft ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    MenuRow((if (draft.pending) "待核对 · " else "") + draft.target.operation.label,
+                        draft.title.ifBlank { draft.body }.take(66)) { reader.composer.open(draft.target) }
+                }
+                if (!draft.pending) IconButton({ remove = draft }) { Glyph(Symbol.Close, "删除草稿") }
+            }
+        }
+    }
+    remove?.let { draft -> AlertDialog(onDismissRequest = { remove = null }, title = { Text("删除这份本机草稿？") },
+        confirmButton = { TextButton({ reader.composer.remove(draft); remove = null }) { Text("删除") } },
+        dismissButton = { TextButton({ remove = null }) { Text("取消") } }) }
 }
 
 @Composable

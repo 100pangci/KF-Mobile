@@ -13,7 +13,7 @@ private val scores = setOf("2", "3", "4", "5", "6", "8")
 private val shareType = Regex("cn|[1-9][0-9]{0,8}")
 
 internal fun CommunityRoute.address(): String {
-    require(page > 0 && (id == null || id > 0))
+    require(page > 0 && (id == null || id > 0 || section == Favorites && id == 0L))
     return ROOT + when (section) {
         Member -> {
             val ref = requireNotNull(member)
@@ -172,7 +172,7 @@ internal object CommunityPages {
             val arg = url.parameters
             val to = when {
                 route.section == Favorites && url.only("action", "type") && arg["action"] == "favor" ->
-                    route.copy(id = arg["type"]?.let { url.number("type") ?: return@mapNotNull null })
+                    route.copy(id = arg["type"]?.let { if (it == "0") 0L else url.number("type") ?: return@mapNotNull null })
                 route.section == Rank && url.only("no1") && arg["no1"] in ranks -> route.copy(selector = arg["no1"]!!)
                 route.section == Help && url.only("id") -> route.copy(id = url.number("id") ?: return@mapNotNull null)
                 route.section == Shared && url.only("ti", "new") && arg["ti"]?.matches(shareType) != false &&

@@ -15,6 +15,16 @@ class DiscoveryTest {
         <li><a href='thread.php?fid=1&type=8&action=clear'>操作</a></li>
         </ul>"""
 
+    @Test fun realTableLayoutHasSeparateControlAndTopicRowsInsideOneTable() {
+        val html = """<table class=k_thlist><tr><td>$menu<ul class=b_tit2><li><a href='post.php?fid=1'>发帖</a></li></ul></td></tr>
+            <tr><td><a class=k_tt href='read.php?tid=8&sf=demo'>样本</a><ul class=pages><li><a href='thread.php?fid=1&type=8'>错误</a></li></ul></td></tr>
+            <tr><td><ul class=pages><li><a href='thread.php?fid=1&type=4&page=2'>2</a></li></ul></td></tr></table>"""
+        val result = ForumParser.parse(normal.copy(filter = BoardFilter(4)), html) as ForumPage.Threads
+        assertEquals(3, result.options.size)
+        assertTrue(result.canPost)
+        assertEquals(BoardFilter(4), result.next?.filter)
+    }
+
     @Test fun categoryAndOrderUseReplacementLinksAndStrictAdjacentIdentity() {
         val next = mixed.copy(page = 2)
         val link = next.address()

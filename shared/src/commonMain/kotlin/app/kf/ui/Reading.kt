@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.data.ImagePolicy
 import app.kf.domain.*
+import app.kf.domain.Target
 import app.kf.presentation.Reader
 import app.kf.presentation.postRows
 import app.kf.site.bodyLink
@@ -93,7 +94,8 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
             view.geometry[row.key] = metrics
             onDispose { view.geometry.remove(row.key) }
         }
-        PostContent(row.item, body, metrics, original != null && original == row.item.authorId)
+        PostContent(row.item, body, metrics, original != null && original == row.item.authorId, topic, row.page,
+            load.pages.firstOrNull { it.number == row.page }?.data?.controls?.replyBoard)
         DividerInset()
     }
 }
@@ -114,7 +116,8 @@ private class PostActions(
 
 @Suppress("DEPRECATION") // Common Compose clipboard API for plain text on both targets.
 @Composable
-private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, byOriginal: Boolean) {
+private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, byOriginal: Boolean,
+                        topic: Topic, page: Int, board: Long?) {
     val colors = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
     Column(Modifier.onGloballyPositioned { metrics.row = it }.padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 16.dp)) {
@@ -134,6 +137,9 @@ private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, by
                 }
                 post.time?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
             }
+            if (body.reader.viewer != null && post.controls != FloorControls()) {
+                FloorMenu(body.reader, post, topic, page, board)
+            }
             if (post.content.isNotEmpty()) IconButton({
                 clipboard.setText(AnnotatedString(post.content.plainText(body.media::expanded)))
             }, Modifier.size(48.dp)) { Icon(CopyIcon, "复制本楼正文", tint = colors.onSurfaceVariant) }
@@ -141,6 +147,29 @@ private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, by
         Spacer(Modifier.height(4.dp))
         if (post.content.isEmpty()) Text("此楼层暂无可显示的内容", color = colors.onSurfaceVariant)
         Blocks(post.content, body, metrics)
+    }
+}
+
+@Composable
+private fun FloorMenu(reader: Reader, post: Post, topic: Topic, page: Int, board: Long?) {
+    var expanded by remember { mutableStateOf(false) }
+    fun begin(op: Operation) {
+        expanded = false
+        reader.composer.open(Target(op, board, topic.ref, post.member, post.id, post.number, page = page))
+    }
+    Box {
+        IconButton({ expanded = true }) { Glyph(Symbol.Chat, "楼层操作", 20) }
+        DropdownMenu(expanded, { expanded = false }) {
+            if (board != null) DropdownMenuItem({ Text("回复主题") }, {
+                expanded = false; reader.composer.open(Target(Operation.Reply, board, topic.ref))
+            })
+            if (post.controls.quote) DropdownMenuItem({ Text("引用回复") }, { begin(Operation.Quote) })
+            if (post.controls.edit && post.authorId == reader.viewer) DropdownMenuItem({ Text("编辑帖子") }, { begin(Operation.Edit) })
+            if (post.controls.author) DropdownMenuItem({ Text("只看该作者") }, {
+                expanded = false; reader.show(CommunityRoute(Section.Author, post.member, topic))
+            })
+            if (post.controls.recommend) DropdownMenuItem({ Text("提交优秀") }, { begin(Operation.Recommend) })
+        }
     }
 }
 

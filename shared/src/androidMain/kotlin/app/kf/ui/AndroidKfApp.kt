@@ -38,5 +38,7 @@ fun AndroidKfApp(
     val palette = if (Build.VERSION.SDK_INT >= 31 && appearance.dynamic) {
         if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else null
-    KfApp(model, palette, appearance, { appearance = it; store.write(it) }, Build.VERSION.SDK_INT >= 31, handleBack)
+    WithAttachmentPicker {
+        KfApp(model, palette, appearance, { appearance = it; store.write(it) }, Build.VERSION.SDK_INT >= 31, handleBack)
+    }
 }

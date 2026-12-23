@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.presentation.*
 import app.kf.domain.Section
+import app.kf.domain.Operation
+import app.kf.domain.Target
 
 @Composable
 internal fun KfApp(
@@ -59,6 +61,8 @@ private fun ReaderShell(
 ) {
     val favorites by reader.favorites.collectAsStateWithLifecycle()
     val notice by reader.notice.collectAsStateWithLifecycle()
+    val editor by reader.composer.state.collectAsStateWithLifecycle()
+    editor?.let { editing -> key(editing.draft.target.key) { EditorScreen(reader, editing) } }
     val holder = rememberSaveableStateHolder()
     var settings by rememberSaveable { mutableStateOf(false) }
     val more = remember { FocusRequester() }
@@ -184,6 +188,13 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             IconButton(refresh, Modifier.size(48.dp)) { Glyph(Symbol.Refresh, "刷新", 22) }
         }
         if (nav.atRoot) IconButton({ reader.show(Section.Local) }, Modifier.size(48.dp)) { Glyph(Symbol.Search, "本机搜索") }
+        if (nav.topic == null && nav.board != null && reader.viewer != null) {
+            val page = load.value as? app.kf.domain.ForumPage.Threads
+            if (page?.canPost == true) IconButton({ reader.composer.open(Target(Operation.New, board = nav.board.id)) }) {
+                Glyph(Symbol.Add, "发表主题")
+            }
+            IconButton({ reader.composer.open(Target(Operation.Search, board = nav.board.id)) }) { Glyph(Symbol.Search, "版内搜索") }
+        }
         if (nav.topic != null) {
             IconButton({ reader.toggle(nav.topic) }, Modifier.size(48.dp)) {
                 if (saved) Glyph(Symbol.Saved, "取消收藏", tint = colors.primary) else Glyph(Symbol.Save, "收藏到本机")

@@ -6,6 +6,8 @@ import app.kf.domain.PageKey
 import app.kf.domain.Problem
 import app.kf.domain.LocalQuery
 import app.kf.domain.Topic
+import app.kf.domain.Target
+import app.kf.domain.Operation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -61,6 +63,15 @@ internal class ForumRepository(
 
     suspend fun search(query: LocalQuery, data: AccountData): List<Topic> =
         searchLocal(query, data, disk) { id -> indexLock.withLock { id in denied } }
+
+    suspend fun invalidate(target: Target) = indexLock.withLock {
+        val all = target.operation == Operation.Profile
+        val tid = target.topic?.id
+        mutex.withLock {
+            memory.keys.removeAll { all || it == "home" || it.startsWith("r2:$tid:") || it.startsWith("b:${target.board}:") }
+        }
+        disk.markStale(tid, target.board, all)
+    }
 
     /** Cache keys are lookup indices, never network routes. Keep the original page's parameters. */
     suspend fun cachedReading(id: Long, page: Int): ForumPage.Reading? {

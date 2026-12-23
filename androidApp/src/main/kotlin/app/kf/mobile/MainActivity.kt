@@ -14,11 +14,11 @@ import androidx.activity.viewModels
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.kf.data.AndroidFiles
-import app.kf.presentation.ForumModel
+import app.kf.site.androidForum
 import app.kf.ui.AndroidKfApp
 
 internal class ReaderViewModel(app: Application) : AndroidViewModel(app) {
-    val model = ForumModel(viewModelScope, AndroidFiles(app))
+    val model = androidForum(viewModelScope, AndroidFiles(app))
 }
 
 class MainActivity : ComponentActivity() {

@@ -1,0 +1,287 @@
+package app.kf.site
+
+import app.kf.domain.*
+import app.kf.domain.Target
+import app.kf.domain.Operation.*
+import com.fleeksoft.ksoup.Ksoup
+import com.fleeksoft.ksoup.nodes.Document
+import com.fleeksoft.ksoup.nodes.Element
+import io.ktor.client.request.forms.FormDataContent
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
+import io.ktor.http.*
+import io.ktor.http.content.OutgoingContent
+
+/** A capability bound to one freshly validated same-origin document. Never serialized or logged. */
+internal class Prepared internal constructor(
+    val defaults: EditorDefaults, val source: String, private val destination: String,
+    private val fields: Map<String, String>, private val multipart: Boolean = false,
+    private val getAction: Boolean = false, private val keep: List<String> = emptyList(),
+) {
+    private var used = false
+    fun consume(draft: Draft, extra: Extras): Submission {
+        checkForm(!used && draft.target == defaults.draft.target)
+        used = true
+        val op = draft.target.operation
+        if (getAction) return Submission(destination, null)
+        val values = Parameters.build {
+            fields.forEach { (key, value) -> append(key, value) }
+            when (op) {
+                New, Reply, Edit, Quote -> {
+                    checkForm(draft.body.isNotBlank() && (op != New || draft.title.isNotBlank()))
+                    append("atc_title", draft.title)
+                    if (defaults.categories.isNotEmpty()) {
+                        checkForm(draft.category in defaults.categories)
+                        append("p_type", draft.category)
+                    }
+                    val words = draft.keywords.split(',').filter { it.isNotBlank() }
+                    checkForm(words.size <= 5 && words.all { it.encodeToByteArray().size <= 16 })
+                    append("diy_guanjianci", draft.keywords)
+                    keep.forEach { append("keep[]", it) }
+                    checkForm(draft.files == extra.uploads.size && draft.files <= 5 && (draft.files == 0 || defaults.attachments))
+                    var body = draft.body
+                    for (n in 1..draft.files) {
+                        append("atc_downrvrc$n", "0")
+                        append("atc_desc$n", "")
+                        if ("[upload=$n]" !in body) body += " [upload=$n] "
+                    }
+                    append("atc_content", body)
+                    if (extra.packet.isNotBlank() || extra.count.isNotBlank()) {
+                        checkForm(defaults.packet && op == New && extra.packet.matches(Regex("[0-9]+(?:\\.[0-9]+)?")) &&
+                            (extra.packet.toDoubleOrNull() ?: 0.0) > 0 && extra.count.toIntOrNull() in 1..500)
+                        append("packet_on", "1"); append("packet_mode", if (extra.random) "2" else "1")
+                        append("packet_total", extra.packet); append("packet_cnt", extra.count)
+                    }
+                }
+                Mail -> {
+                    checkForm(draft.recipient.isNotBlank() && draft.recipient.length <= 100 && draft.title.isNotBlank() &&
+                        draft.title.length <= 75 && draft.body.isNotBlank())
+                    append("pwuser", draft.recipient); append("msg_title", draft.title); append("atc_content", draft.body)
+                    if (draft.saveCopy) append("ifsave", defaults.draft.category)
+                }
+                Block -> append("banidinfo", draft.body)
+                Move -> { checkForm(draft.category in defaults.categories); append("type", draft.category) }
+                Folder -> { checkForm(draft.title.isNotBlank()); append("type", draft.title) }
+                Profile -> {
+                    checkForm(extra.topics in defaults.topics && extra.posts in defaults.posts &&
+                        extra.email.isNotBlank() && extra.email.length <= 75 && extra.uploads.size <= 1)
+                    checkForm(extra.newPassword == extra.confirmPassword && extra.newPassword.encodeToByteArray().size <= 16 &&
+                        (extra.newPassword.isEmpty() || extra.oldPassword.isNotEmpty()))
+                    checkForm((extra.width.isEmpty() || extra.width.toIntOrNull() in 1..140) &&
+                        (extra.height.isEmpty() || extra.height.toIntOrNull() in 1..200))
+                    append("prohonor", draft.body); append("proemail", extra.email)
+                    append("oldpwd", extra.oldPassword); append("propwd", extra.newPassword); append("check_pwd", extra.confirmPassword)
+                    append("uploadurl[1]", extra.width); append("uploadurl[2]", extra.height)
+                    append("t_num", extra.topics); append("p_num", extra.posts)
+                }
+                Search -> {
+                    checkForm(draft.title.isNotBlank() || draft.recipient.isNotBlank())
+                    append("keyword", draft.title); append("pwuser", draft.recipient)
+                }
+                else -> Unit
+            }
+        }
+        val content = if (!multipart) FormDataContent(values) else MultiPartFormDataContent(formData {
+            values.forEach { name, items -> items.forEach { append(name, it) } }
+            extra.uploads.forEachIndexed { i, file ->
+                val avatar = op == Profile
+                val mime = when (file.extension) {
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "gif" -> "image/gif"
+                    "png" -> "image/png"
+                    "torrent" -> { checkForm(!avatar); "application/x-bittorrent" }
+                    else -> changed()
+                }
+                checkForm(file.bytes.size in 1..(if (avatar) 262144 else 1048576))
+                val extension = if (file.extension == "jpeg") "jpg" else file.extension
+                append(if (avatar) "upload" else "attachment_${i + 1}", file.bytes, Headers.build {
+                    append(HttpHeaders.ContentType, mime)
+                    append(HttpHeaders.ContentDisposition, "filename=\"file${i + 1}.$extension\"")
+                })
+            }
+        })
+        return Submission(destination, content)
+    }
+}
+
+internal class Submission(val address: String, val body: OutgoingContent?)
+private fun changed(): Nothing = throw ForumFailure(Problem.FormChanged)
+private fun checkForm(valid: Boolean) { if (!valid) changed() }
+private fun Element.field(name: String) = select("input[name],select[name],textarea[name]").singleOrNull {
+    it.attr("name") == name && !it.hasAttr("disabled")
+} ?: changed()
+private fun Element.inputValue(name: String) = field(name).attr("value")
+private fun Element.choices(name: String) = field(name).select("option[value]").filter {
+    !it.hasAttr("disabled") && it.attr("value").all { c -> c in '0'..'9' } && it.attr("value").isNotEmpty()
+}.associate { it.attr("value") to it.text() }
+private fun Element.selected(name: String) = field(name).selectFirst("option[selected]")?.attr("value")
+    ?: field(name).selectFirst("option")?.attr("value").orEmpty()
+
+private fun Document.form(path: String, action: String? = null, select: (Element) -> Boolean = { true }): Element {
+    val form = select("form[action]").filter { f ->
+        val u = f.attr("action").route(path) ?: return@filter false
+        f.attr("method").equals("post", true) && u.only("action") && u.parameters["action"] == action &&
+            f.closest(".k_flr,.k_msg_read_body,.rightboxa") == null && select(f)
+    }.singleOrNull() ?: ForumParser.fail(this, Problem.FormChanged)
+    if (form.selectFirst("input[name*=captcha],input[name*=gdcode]") != null) throw ForumFailure(Problem.Verification)
+    return form
+}
+
+private fun Element.preserved(allowed: Set<String>): Map<String, String> = buildMap {
+    for (field in select("input[name]")) {
+        if (field.attr("type").lowercase() !in setOf("hidden", "submit") || field.hasAttr("disabled")) continue
+        val name = field.attr("name")
+        checkForm(name in allowed && name !in this)
+        put(name, field.attr("value"))
+    }
+}
+
+internal object WriteForms {
+    fun source(target: Target): String {
+        val op = target.operation
+        val tid = target.topic?.id
+        val fid = target.board
+        checkForm((tid == null || tid > 0 && target.topic.locator.matches(locatorPattern)) &&
+            (fid == null || fid > 0) && (target.member == null || target.member.uid > 0) && target.page > 0)
+        return when (op) {
+            New -> "${ROOT}post.php?fid=${fid ?: changed()}"
+            Reply -> "${ROOT}post.php?action=reply&fid=${fid ?: changed()}&tid=${tid ?: changed()}"
+            Edit, Quote -> {
+                val action = if (op == Quote) "quote" else "modify"
+                val pid = target.post?.parameter ?: changed()
+                checkForm(target.floor != null && target.floor >= 0)
+                "${ROOT}post.php?action=$action&fid=${fid ?: changed()}&tid=${tid ?: changed()}&pid=$pid&article=${target.floor}"
+            }
+            Favorite, Promote, Recommend -> PageKey.Read(target.topic ?: changed(), target.page).address()
+            Move, Folder, Unfavorite -> CommunityRoute(Section.Favorites).address()
+            Mail -> "${ROOT}message.php?action=write" + (target.member?.let { "&touid=${it.uid}" } ?: "")
+            Block -> CommunityRoute(Section.Banned).address()
+            DeleteMail -> CommunityRoute(target.box?.takeIf { it in mailboxes } ?: changed(), page = target.page).address()
+            Profile -> CommunityRoute(Section.Preferences).address()
+            Search -> if (fid == null) INDEX else PageKey.Listing(fid).address()
+            ByMember -> CommunityRoute(Section.Member, target.member ?: changed()).address()
+        }
+    }
+
+    fun prepare(target: Target, html: String, uid: Long): Prepared {
+        val doc = verifiedDocument(html, uid)
+        val source = source(target)
+        val op = target.operation
+        val blank = Draft(target)
+        val tid = target.topic?.id
+        if (op.post) {
+            val f = doc.form("post.php") { it.attr("name") == "FORM" }
+            val values = f.preserved(setOf("magicname", "magicid", "verify", "atc_autourl", "atc_usesign", "atc_convert",
+                "atc_iconid", "step", "pid", "action", "fid", "tid", "article", "special", "Submit"))
+            val action = if (op == Edit) "modify" else op.name.lowercase()
+            checkForm(f.attr("enctype") == "multipart/form-data" && values["action"] == action && values["step"] == "2" &&
+                !values["verify"].isNullOrBlank() && values["fid"] == target.board.toString() && values["tid"] == (tid ?: 0).toString() &&
+                values["pid"].orEmpty() == target.post?.parameter.orEmpty() && values["article"].orEmpty() == target.floor?.toString().orEmpty() &&
+                values["special"] in listOf("0", "") && values["magicid"].isNullOrEmpty())
+            if (op == Edit && target.member?.uid != uid) throw ForumFailure(Problem.Denied)
+            val types = if (f.selectFirst("select[name=p_type]") != null) f.choices("p_type") else emptyMap()
+            val input = blank.copy(title = f.inputValue("atc_title"), body = f.field("atc_content").wholeText(),
+                keywords = f.inputValue("diy_guanjianci"), category = if (types.isNotEmpty()) f.selected("p_type") else "")
+            val keep = f.select("input[name]").filter { it.attr("name") == "keep[]" }.map {
+                it.attr("value").takeIf { v -> v.toLongOrNull() != null } ?: changed()
+            }
+            val defaults = EditorDefaults(input, types, packet = op == New && f.selectFirst("input[name=packet_on]") != null,
+                attachments = doc.selectFirst(".katt_row input[name=attachment_]") != null && f.selectFirst(".katt_box") != null,
+                notice = doc.selectFirst(".ped_notice")?.text().orEmpty())
+            return Prepared(defaults, source, ROOT + "post.php", values, multipart = true, keep = keep)
+        }
+        if (op == Mail || op == Block) {
+            val f = doc.form("message.php")
+            val fields = f.preserved(setOf("action", "step", "Submit"))
+            checkForm(fields["step"] == "2" && fields["action"] == (if (op == Mail) "write" else "banned"))
+            val draft = if (op == Mail) blank.copy(recipient = f.inputValue("pwuser"), title = f.inputValue("msg_title"),
+                category = f.inputValue("ifsave").ifEmpty { "on" }, body = f.field("atc_content").wholeText())
+            else blank.copy(body = f.field("banidinfo").wholeText())
+            return Prepared(EditorDefaults(draft), source, ROOT + "message.php", fields)
+        }
+        if (op == Profile) {
+            val f = doc.form("profile.php", "modify") { it.attr("name") == "creator" }
+            val values = f.preserved(setOf("prooicq", "promsn", "prohomepage", "propublicemail", "facetype", "proreceivemail",
+                "tpskin", "editor", "timedf", "d_type", "time_f", "prosubmit", "step"))
+            checkForm(values["step"] == "2" && f.attr("enctype") == "multipart/form-data")
+            val extras = Extras(email = f.inputValue("proemail"), width = f.inputValue("uploadurl[1]"), height = f.inputValue("uploadurl[2]"),
+                topics = f.selected("t_num"), posts = f.selected("p_num"))
+            return Prepared(EditorDefaults(blank.copy(body = f.inputValue("prohonor")), attachments = true, extras = extras,
+                topics = f.choices("t_num"), posts = f.choices("p_num")), source, source, values, multipart = true)
+        }
+        if (op == Folder || op == Unfavorite || op == Move) {
+            val f = doc.form("profile.php", "favor") { it.selectFirst(if (op == Folder) "input[value=addtype]" else "input[type=radio][name=job]") != null }
+            if (op == Folder) return Prepared(EditorDefaults(blank), source, source, mapOf("job" to "addtype"))
+            val job = if (op == Move) "change" else "clear"
+            val row = f.select(".k_fav_r").singleOrNull { it.selectFirst(".k_fav_title a")?.attr("href")?.route("read.php")?.number("tid") == tid }
+                ?: changed()
+            checkForm(tid != null && row.field("delid[]").attr("value") == tid.toString() && f.selectFirst("input[name=job][value=$job]") != null)
+            return Prepared(EditorDefaults(blank, if (op == Move) f.choices("type") else emptyMap()), source, source,
+                mapOf("job" to job, "delid[]" to tid.toString()))
+        }
+        if (op == DeleteMail) {
+            val f = doc.form("message.php") { it.selectFirst("input[name=action][value=del]") != null }
+            val box = mailboxes[target.box] ?: changed()
+            checkForm(f.inputValue("towhere") == box && target.message != null && f.select(".k_msg_tbl tr").any { row ->
+                row.selectFirst(".tl a")?.attr("href")?.route("message.php")?.number("mid") == target.message &&
+                    row.field("delid[]").attr("value") == target.message.toString()
+            })
+            return Prepared(EditorDefaults(blank), source, ROOT + "message.php",
+                mapOf("towhere" to box, "action" to "del", "delid[]" to target.message.toString()))
+        }
+        if (op == Search) {
+            val f = doc.form("search.php") { if (target.board == null) it.closest(".k_thhead_search") == null else it.closest(".k_thhead_search") != null }
+            val fields = f.preserved(setOf("step", "method", "sch_area", "s_type", "f_fid", "orderway", "asc", "submit"))
+            checkForm(fields["step"] == "2" && fields["f_fid"] == (target.board?.toString() ?: "all"))
+            f.field("keyword"); f.field("pwuser")
+            return Prepared(EditorDefaults(blank), source, ROOT + "search.php", fields)
+        }
+        if (op == ByMember) {
+            val url = doc.select(".k_prf_ops a[href]").mapNotNull { it.attr("href").route("search.php") }.singleOrNull {
+                it.only("authorid") && it.number("authorid") == target.member?.uid
+            } ?: changed()
+            return Prepared(EditorDefaults(blank), source, url.toString(), emptyMap(), getAction = true)
+        }
+        val topic = target.topic ?: changed()
+        if (op == Favorite) return Prepared(EditorDefaults(blank), source, doc.favoriteLink(topic)?.toString() ?: changed(), emptyMap(), getAction = true)
+        if (op == Promote) {
+            val safe = doc.select("input#safeid[type=hidden]").singleOrNull() ?: changed()
+            checkForm(safe.closest(".k_flr_body") == null && safe.attr("value").isNotBlank() && doc.topicControls(topic).promote &&
+                doc.select("input#tui_tid").singleOrNull()?.attr("value") == topic.id.toString())
+            return Prepared(EditorDefaults(blank), source, ROOT + "diy_read_tui.php", mapOf("tid" to topic.id.toString(), "safeid" to safe.attr("value")))
+        }
+        checkForm(op == Recommend)
+        val floor = doc.select(".k_flr").singleOrNull { it.attr("id").postId() == target.post } ?: changed()
+        val link = floor.select(".k_floormenu a[onclick]").singleOrNull { it.text() == "提交优秀" && it.attr("onclick").startsWith("cztzyx(") } ?: changed()
+        val safe = doc.select("script").filter { it.closest(".k_flr") == null }.mapNotNull { script ->
+            val code = script.data().substringAfter("function cztzyx(", "").substringBefore("function ")
+            if (!code.contains("diy_read_cztz.php")) null else Regex("&safeid=([a-zA-Z0-9_-]+)").find(code)?.groupValues?.get(1)
+        }.singleOrNull() ?: changed()
+        return Prepared(EditorDefaults(blank, notice = link.attr("title")), source, ROOT + "diy_read_cztz.php",
+            mapOf("tid" to topic.id.toString(), "pid" to (target.post ?: changed()).parameter, "safeid" to safe))
+    }
+
+    /** An HTTP 200, a redirect or an echoed message is never enough evidence of a successful write. */
+    fun receipt(op: Operation, html: String, uid: Long): Receipt {
+        val doc = Ksoup.parse(html)
+        if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
+        if (doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
+        if (op.search && doc.selectFirst(".k_thlist") != null && ForumParser.owner(doc) == uid) {
+            val rows = doc.select(".k_thlist a.k_tt[href]").mapNotNull { a ->
+                val ref = a.attr("href").route("read.php")?.topicRef() ?: return@mapNotNull null
+                Entry(a.text(), topic = Topic(ref, a.text()))
+            }
+            if (rows.isNotEmpty()) return Receipt.Results(CommunityPage(rows = rows))
+        }
+        val text = doc.text().trim()
+        if (text.length > 400) return Receipt.Unknown
+        return when {
+            "验证码" in text || "安全验证" in text -> Receipt.Rejected(Problem.Verification)
+            "无权" in text || "权限不足" in text -> Receipt.Rejected(Problem.Denied)
+            "过于频繁" in text || "操作频繁" in text -> Receipt.Rejected(Problem.Busy)
+            "积分不足" in text || "贡献不足" in text -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
+            op.search && text in setOf("没有符合条件的主题", "未找到相关主题") -> Receipt.Results(CommunityPage())
+            else -> Receipt.Unknown
+        }
+    }
+}

@@ -7,6 +7,12 @@ import app.kf.domain.Problem
 import app.kf.domain.CommunityRoute
 import app.kf.domain.CommunityPage
 import app.kf.domain.Section
+import app.kf.domain.Draft
+import app.kf.domain.Extras
+import app.kf.domain.Operation
+import app.kf.domain.Target
+import app.kf.domain.Receipt
+import io.ktor.http.content.OutgoingContent
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.forms.FormDataContent
@@ -65,7 +71,7 @@ internal class ForumClient(
     suspend fun login(user: String, password: String): Login = withContext(Dispatchers.Default) {
         access.withLock {
             val form = request(LOGIN) { ForumParser.form(it, user, password) }
-            request(LOGIN, form, ForumParser::requireLoginResult)
+            request(LOGIN, FormDataContent(form), LOGIN, parse = ForumParser::requireLoginResult)
             authenticatedHome()
         }
     }
@@ -92,19 +98,64 @@ internal class ForumClient(
         }
     }
 
-    private suspend fun <T> request(address: String, fields: Parameters? = null, parse: (String) -> T): T {
+    suspend fun prepare(target: Target): Prepared = withContext(Dispatchers.Default) {
+        access.withLock {
+            val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
+            if (target.operation == Operation.Edit && target.member?.uid != uid) throw ForumFailure(Problem.Denied)
+            val ready = request(WriteForms.source(target)) { WriteForms.prepare(target, it, uid) }
+            persist(session.encode())
+            ready
+        }
+    }
+
+    suspend fun submit(prepared: Prepared, draft: Draft, extras: Extras): Receipt = withContext(Dispatchers.Default) {
+        access.withLock {
+            val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
+            val send = prepared.consume(draft, extras)
+            val op = draft.target.operation
+            val result = try {
+                request(send.address, send.body, prepared.source, mutation = true) { html -> WriteForms.receipt(op, html, uid) }
+            } catch (e: ForumFailure) {
+                return@withLock when (e.problem) {
+                    Problem.Expired -> throw e
+                    Problem.Denied, Problem.Busy -> Receipt.Rejected(e.problem)
+                    else -> Receipt.Unknown
+                }
+            }
+            if (result is Receipt.Results) persist(session.encode())
+            if (result != Receipt.Unknown) return@withLock result
+            // An independent read can confirm the desired state without replaying the action.
+            if (op == Operation.Favorite || op == Operation.Unfavorite) {
+                val route = CommunityRoute(Section.Favorites)
+                val favorites = request(route.address()) { CommunityPages.parse(route, it, uid) }
+                val present = favorites.rows.any { it.topic?.ref?.id == draft.target.topic?.id }
+                if (present && op == Operation.Favorite) return@withLock Receipt.Confirmed
+            }
+            if (op == Operation.Block || op == Operation.Profile && extras.uploads.isEmpty() && extras.newPassword.isEmpty()) {
+                val after = request(prepared.source) { WriteForms.prepare(draft.target, it, uid).defaults }
+                if (after.draft.body == draft.body && (op == Operation.Block || after.extras.let {
+                        it.email == extras.email && it.topics == extras.topics && it.posts == extras.posts &&
+                            it.width == extras.width && it.height == extras.height
+                    })) return@withLock Receipt.Confirmed
+            }
+            Receipt.Unknown
+        }
+    }
+
+    private suspend fun <T> request(address: String, body: OutgoingContent? = null, referer: String = ROOT,
+                                    mutation: Boolean = false, parse: (String) -> T): T {
         session.awaitRequestSlot()
         val response = try {
             http.request(address) {
                 header(HttpHeaders.Accept, "text/html")
                 // Keep the site representation consistent across native targets.
                 header(HttpHeaders.UserAgent, "KFReader/0.1 (Kotlin Multiplatform)")
-                header(HttpHeaders.Referrer, if (fields != null) LOGIN else ROOT)
+                header(HttpHeaders.Referrer, referer)
                 session.header().takeIf { it.isNotEmpty() }?.let { header(HttpHeaders.Cookie, it) }
-                if (fields != null) {
+                if (body != null) {
                     method = HttpMethod.Post
                     header(HttpHeaders.Origin, ROOT.dropLast(1))
-                    setBody(FormDataContent(fields))
+                    setBody(body)
                 }
             }
         } catch (e: IOException) {
@@ -115,7 +166,8 @@ internal class ForumClient(
             200 -> Unit
             401 -> throw ForumFailure(Problem.Expired)
             403 -> throw ForumFailure(Problem.Denied)
-            429, in 500..599 -> throw ForumFailure(Problem.Busy)
+            429 -> throw ForumFailure(Problem.Busy)
+            in 500..599 -> throw ForumFailure(if (mutation) Problem.Unexpected else Problem.Busy)
             in 300..399 -> throw ForumFailure(
                 if (response.headers[HttpHeaders.Location]?.route("login.php") != null) Problem.Expired else Problem.Changed
             )
@@ -124,7 +176,9 @@ internal class ForumClient(
         // A rejected page must not mutate even the in-memory credentials used by the next request.
         val result = parse(response.bodyAsText())
         currentCoroutineContext().ensureActive()
-        session.receive(response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
+        if (!mutation || result is Receipt.Results || result == Receipt.Confirmed) {
+            session.receive(response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
+        }
         return result
     }
 

@@ -37,11 +37,11 @@ internal data class Draft(
 internal class Upload(val extension: String, val bytes: ByteArray)
 
 /** Transient controls. Passwords, selected bytes and financial choices never enter saved drafts. */
-internal class Extras(
+internal data class Extras(
     val uploads: List<Upload> = emptyList(), val packet: String = "", val count: String = "", val random: Boolean = false,
     val email: String = "", val width: String = "", val height: String = "", val oldPassword: String = "",
     val newPassword: String = "", val confirmPassword: String = "", val topics: String = "", val posts: String = "",
-)
+) { override fun toString() = "Extras" }
 
 internal class EditorDefaults(
     val draft: Draft, val categories: Map<String, String> = emptyMap(), val packet: Boolean = false,

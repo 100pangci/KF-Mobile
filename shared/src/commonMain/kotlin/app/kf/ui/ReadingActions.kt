@@ -16,6 +16,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.domain.*
+import app.kf.domain.Target
 import app.kf.presentation.*
 
 @Composable
@@ -72,6 +73,18 @@ internal fun ReadingActions(reader: Reader, topic: Topic, save: (Appearance) -> 
                 { expanded = false; dialog = Action.Author })
             DropdownMenuItem({ Text("图片加载") }, { expanded = false; dialog = Action.Images })
             DropdownMenuItem({ Text("字号与行距") }, { expanded = false; dialog = Action.Typography })
+            val controls = load.value?.controls
+            if (reader.viewer != null && controls != null) {
+                controls.replyBoard?.let { fid -> DropdownMenuItem({ Text("回复帖子") }, {
+                    expanded = false; reader.composer.open(Target(Operation.Reply, fid, topic.ref))
+                }) }
+                if (controls.favorite) DropdownMenuItem({ Text("加入站内收藏") }, {
+                    expanded = false; reader.composer.open(Target(Operation.Favorite, topic = topic.ref))
+                })
+                if (controls.promote) DropdownMenuItem({ Text("推帖") }, {
+                    expanded = false; reader.composer.open(Target(Operation.Promote, topic = topic.ref))
+                })
+            }
             if (load.problem == Problem.Changed) DropdownMenuItem({ Text("更新入口") },
                 { expanded = false; reader.refreshEntry(topic) })
         }

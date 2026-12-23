@@ -190,7 +190,7 @@ class ForumModel internal constructor(
     }
 
     fun onBackground() {
-        (current.value as? AppState.Active)?.reader?.library?.flush()
+        (current.value as? AppState.Active)?.reader?.let { it.library.flush(); it.composer.flush() }
     }
 
     private fun detach(): Account? {

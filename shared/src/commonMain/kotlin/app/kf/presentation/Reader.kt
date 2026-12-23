@@ -13,6 +13,8 @@ import app.kf.domain.Problem
 import app.kf.domain.Topic
 import app.kf.domain.CommunityRoute
 import app.kf.domain.Section
+import app.kf.domain.Draft
+import app.kf.domain.Operation
 import app.kf.site.ForumClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +53,7 @@ internal class Reader(
     private val warning = MutableStateFlow<Problem?>(null)
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
+    val composer = Composer(scope, library, repository, client, expired, ::warn)
     val favorites = library.favorites
     val bookmarkProblem = library.problem
     val cached = repository.cached
@@ -84,6 +87,21 @@ internal class Reader(
     }
 
     fun show(section: Section) = show(CommunityRoute(section))
+
+    fun review(draft: Draft) {
+        composer.close()
+        val target = draft.target
+        when (target.operation) {
+            Operation.Favorite, Operation.Unfavorite, Operation.Folder, Operation.Move -> show(Section.Favorites)
+            Operation.Mail -> show(Section.Outbox)
+            Operation.DeleteMail -> show(target.box ?: Section.Inbox)
+            Operation.Profile -> viewer?.let { show(CommunityRoute(Section.Member, app.kf.domain.MemberRef(it))) }
+            Operation.New -> if (route.value.board?.id == target.board) listing.refresh() else select(Tab.Boards)
+            Operation.Search, Operation.ByMember, Operation.Block -> show(Section.Drafts)
+            else -> if (route.value.topic?.ref?.id == target.topic?.id) reading.refresh()
+                else target.topic?.let { open(Topic(it, draft.title.ifBlank { "查看原主题" })) }
+        }
+    }
 
     fun show(target: CommunityRoute) {
         val origin = route.value

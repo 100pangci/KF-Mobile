@@ -1,0 +1,29 @@
+package app.kf.site
+
+import app.kf.data.SecureFiles
+import app.kf.presentation.ForumModel
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
+import kotlinx.coroutines.CoroutineScope
+
+/** One network exchange per call, including GET endpoints that change forum state. */
+fun androidForum(scope: CoroutineScope, files: SecureFiles) = ForumModel(scope, files) { session, persist ->
+    ForumClient(session, persist, HttpClient(OkHttp) {
+        followRedirects = false
+        engine {
+            config {
+                retryOnConnectionFailure(false)
+                followRedirects(false)
+                followSslRedirects(false)
+                addNetworkInterceptor { chain ->
+                    val response = chain.proceed(chain.request())
+                    if (response.code == 503 && response.header("Retry-After") == "0") {
+                        response.newBuilder().removeHeader("Retry-After").build()
+                    } else response
+                }
+            }
+        }
+        install(HttpTimeout) { connectTimeoutMillis = 12_000; requestTimeoutMillis = 25_000 }
+    })
+}
