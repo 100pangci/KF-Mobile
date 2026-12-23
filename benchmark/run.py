@@ -40,19 +40,20 @@ def check_memory(samples):
     return values
 
 
-def build(folder, offline):
+def build(folder, offline, reader_upgrade=False):
     wrapper = [ROOT / "gradlew.bat"] if os.name == "nt" else ["sh", "gradlew"]
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools" / "37.0.0"
     aapt = tools / ("aapt2.exe" if os.name == "nt" else "aapt2")
     signer = tools / ("apksigner.bat" if os.name == "nt" else "apksigner")
     certificates = set()
-    for version in (1, 2):
+    versions = {2: "baseline2", 3: "v3"} if reader_upgrade else {1: "v1", 2: "v2"}
+    for version, source in versions.items():
         print(f"Building v{version}", flush=True)
         args = [*wrapper, "--no-daemon", "-Pkotlin.compiler.execution.strategy=in-process", "--console=plain", "--quiet",
-                f"-PkfBenchmark=v{version}", ":benchApp:assembleBenchmark"]
+                f"-PkfBenchmark={source}", ":benchApp:assembleBenchmark"]
         if offline:
             args.append("--offline")
-        if version == 2:
+        if version == max(versions):
             args.append(":benchmark:assembleBenchmark")
         subprocess.run(args, cwd=ROOT, check=True)
         apk = folder / f"v{version}.apk"
@@ -138,7 +139,8 @@ class Device:
             finally:
                 self.shell("rm", "-f", remote)
 
-    def run(self):
+    def run(self, reader_upgrade=False):
+        old, new = ("v2", "v3") if reader_upgrade else ("v1", "v2")
         installed = self.shell("pm", "list", "packages", "app.kf").splitlines()
         if any(f"package:{pkg}" in installed for pkg in (TARGET, TEST)):
             raise RuntimeError(f"Remove the previous isolated test packages {TARGET} and {TEST} before measuring")
@@ -152,15 +154,15 @@ class Device:
                 cleanup.callback(self.shell, "wm", "user-rotation", "lock", old_rotation)
             self.adb("install", "-t", self.folder / "test.apk")
             cleanup.callback(self.adb, "uninstall", TEST)
-            self.adb("install", "-t", self.folder / "v1.apk")
+            self.adb("install", "-t", self.folder / f"{old}.apk")
             cleanup.callback(self.adb, "uninstall", TARGET)
-            self.measure("v1")
+            self.measure(old)
             self.instrument("bookmark", "FixtureChecks#createLegacyBookmark")
-            self.adb("install", "-t", "-r", self.folder / "v2.apk")
-            self.instrument("migration", "FixtureChecks#verifyMigration")
+            self.adb("install", "-t", "-r", self.folder / f"{new}.apk")
+            self.instrument("migration", "FixtureChecks#verifyReaderUpgrade" if reader_upgrade else "FixtureChecks#verifyMigration")
             if self.shell("pm", "clear", TARGET) != "Success":
                 raise RuntimeError("Could not reset the isolated fixture")
-            self.measure("v2")
+            self.measure(new)
             print(self.instrument("navigation", "FixtureChecks#thirtyTopicsWithRefreshRotationAndSlowResponses"))
 
 
@@ -168,11 +170,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True, help="Dedicated, unlocked Android test device")
     parser.add_argument("--offline", action="store_true", help="Use only Gradle's local dependencies")
+    parser.add_argument("--reader-upgrade", action="store_true", help="Compare pinned v0.2 with the current v0.3 client")
     parser.add_argument("--heaps", action="store_true", help="Capture post-GC heaps on supported test systems")
     options = parser.parse_args()
     folder = ROOT / ".local" / "benchmarks" / datetime.now().strftime("%Y%m%d-%H%M%S")
     folder.mkdir(parents=True)
     print(folder, flush=True)
     device = Device(options.serial, folder, options.heaps)
-    build(folder, options.offline)
-    device.run()
+    build(folder, options.offline, options.reader_upgrade)
+    device.run(options.reader_upgrade)

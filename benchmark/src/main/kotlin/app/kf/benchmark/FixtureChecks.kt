@@ -46,6 +46,17 @@ class FixtureChecks {
         }
     }
 
+    @Test fun verifyReaderUpgrade() {
+        repeat(2) {
+            start()
+            device.tap(By.text("收藏"))
+            device.requireNode(By.text("我的收藏"))
+            device.requireNode(By.text(TITLE))
+            val (pages, calls, saved) = device.stats()
+            check(pages == 0 && saved == 1 && calls == 0)
+        }
+    }
+
     // Accessibility can become idle while the list is still flinging. A tap during that
     // interval stops the fling instead of selecting a topic. Sample the row before tapping.
     private fun selectRow(title: BySelector): Int {

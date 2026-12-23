@@ -56,7 +56,7 @@ internal fun UiDevice.returnHome() {
 // Pause recording through the public UI so opening the same cached topic is one tap in both versions.
 internal fun UiDevice.prepare() {
     requireNode(By.text(TITLE))
-    if (executeShellCommand("dumpsys package $TARGET").contains("versionName=0.2.0-bench")) {
+    if (!executeShellCommand("dumpsys package $TARGET").contains("versionName=0.1.0-bench")) {
         tap(By.text("收藏"))
         tap(By.text("阅读历史"))
         requireNode(By.textContains("记录"))
