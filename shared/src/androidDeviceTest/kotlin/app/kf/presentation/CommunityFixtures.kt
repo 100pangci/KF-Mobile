@@ -16,8 +16,25 @@ internal fun fixtureControls(board: Long) = viewerMenu + """<div class=b_tit2><a
 internal const val fixtureSearch = """<form action=search.php method=post><input type=hidden name=step value=2>
     <input type=hidden name=f_fid value=all><input name=keyword><input name=pwuser></form>"""
 
+internal fun fixtureResults(page: Int) = buildString {
+    require(page in 1..2)
+    append(viewerMenu)
+    append("<table class=k_thlist>")
+    val entries = listOf("北山观星手记与拍摄参数" to "小川", "入门星图怎么读？" to "山野来信",
+        "用旧相机记录冬季星空" to "南山", "海边观星的防潮经验" to "夏树")
+    for (i in if (page == 1) 0..2 else 2..3) {
+        val (title, author) = entries[i]
+        append("<tr><td><a class=k_tt href='read.php?tid=${i+5}&amp;sf=abc'>$title</a></td><td class=bl>$author</td></tr>")
+    }
+    append("</table>")
+    if (page == 1) append("<div class=pages><a href='search.php?searchid=sample&amp;page=2'>下一页</a></div>")
+}
+
 internal fun communityFixture(url: Url): String = when (url.encodedPath) {
     "/post.php" -> newExample.replace("fid value=1", "fid value=${url.parameters["fid"]}")
+        .replace("</form>", "<div class=ped_facebox><div id=smiliebox></div></div></form>") +
+        "<script src='data/bbscache/face.js'></script><script>var imgpath = '0000000000';</script>"
+    "/data/bbscache/face.js" -> (1..12).joinToString("\n") { "face[${it + 9}]=['em/em${it.toString().padStart(2, '0')}.gif',''];" }
     "/profile.php" -> viewerMenu + profileCard.replace("82", url.parameters["uid"] ?: "71")
     "/message.php" -> when (url.parameters["action"]) {
         "receivebox" -> fixtureInbox

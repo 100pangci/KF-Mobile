@@ -2,10 +2,13 @@ package app.kf.presentation
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.runtime.CompositionLocalProvider
 import app.kf.data.TestFiles
 import app.kf.domain.*
 import app.kf.domain.Target
 import app.kf.ui.KfApp
+import app.kf.ui.LocalMediaClient
+import app.kf.ui.LocalPicker
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import org.junit.After
@@ -15,16 +18,46 @@ import kotlin.test.*
 class CommunityDeviceTest {
     @get:Rule val ui = createComposeRule()
     private val forum = OfflineForum().apply { community = true }
+    private val images = OfflineImages()
     @After fun close() = forum.close()
 
-    private fun open(): Reader {
+    private fun open(picker: ((Boolean, (Upload?) -> Unit) -> Unit)? = null): Reader {
         val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
-        ui.setContent { KfApp(forum.model, handleBack = { _, _ -> }) }
+        ui.setContent { CompositionLocalProvider(LocalMediaClient provides images.client, LocalPicker provides picker) {
+            KfApp(forum.model, handleBack = { _, _ -> })
+        } }
         return reader
     }
     private fun editor(reader: Reader) = ui.waitUntil(12_000) { reader.composer.state.value?.defaults != null }
     private fun panel(reader: Reader, section: Section) = ui.waitUntil(12_000) {
         reader.navigation.value.panel?.let { it.route.section == section && it.state.value.page != null } == true
+    }
+
+    @Test fun searchAndNextPageHaveSeparateConsentAndReturningNeverRepeatsAQuery() {
+        val reader = open()
+        ui.onNodeWithContentDescription("本机搜索").performClick()
+        ui.onNodeWithText("论坛搜索 · 先查看风险").performClick(); editor(reader)
+        ui.onAllNodes(hasSetTextAction())[1].performTextInput("星")
+        fun consent() {
+            ui.onNodeWithText("查询").performClick()
+            ui.onNodeWithText("提交查询").assertIsNotEnabled()
+            ui.onNode(isToggleable() and hasAnyAncestor(isDialog())).performClick()
+            ui.onNodeWithText("提交查询").performClick()
+        }
+        assertEquals(0, forum.submissions.get())
+        consent(); panel(reader, Section.Results)
+        assertEquals(1, forum.submissions.get())
+        ui.onNodeWithText("论坛结果 · 第 2 页").performClick(); editor(reader)
+        assertEquals(0, forum.resultPages.get())
+        consent()
+        ui.waitUntil(12_000) { reader.navigation.value.panel?.state?.value?.page?.rows?.size == 4 }
+        ui.onAllNodesWithText("用旧相机记录冬季星空").assertCountEquals(1)
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.onNodeWithText("上次论坛结果").performClick()
+        ui.onNodeWithText("海边观星的防潮经验").assertExists()
+        assertEquals(1, forum.submissions.get())
+        assertEquals(1, forum.resultPages.get())
+        assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 
     @Test fun unopenedPrivateMessageRequiresConfirmationAndReturnsToSameMailbox() {
@@ -62,6 +95,48 @@ class CommunityDeviceTest {
         assertEquals("观星手记", draft.title)
         ui.onNodeWithContentDescription("发表主题").performClick(); editor(reader)
         assertEquals(draft, reader.composer.state.value?.draft)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun smileySelectionInsertsTheServerKeyAndNeverSendsTheDraft() {
+        val reader = open()
+        ui.runOnIdle { reader.composer.open(Target(Operation.New, board = 1)) }; editor(reader)
+        ui.onNodeWithText("表情").performClick()
+        ui.waitUntil(12_000) { ui.onAllNodesWithContentDescription("插入表情 10").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("插入表情 10").performClick()
+        ui.waitForIdle()
+        assertEquals(" [s:10] ", reader.composer.state.value?.draft?.body)
+        assertFalse(images.receivedCredentials)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun restoringTwoAttachmentsRequiresBothSelectionsOrExplicitRemoval() {
+        val reader = open { avatar, receive ->
+            assertFalse(avatar)
+            receive(Upload("png", byteArrayOf(1, 2, 3)))
+        }
+        val target = Target(Operation.New, board = 1)
+        runBlocking { reader.library.saveDraft(Draft(target, "星空", "周末一起去拍流星雨", category = "2", files = 2)) }
+        ui.runOnIdle { reader.composer.open(target) }; editor(reader)
+        ui.onNodeWithText("提交").assertIsNotEnabled()
+        ui.onNodeWithText("添加附件").performScrollTo().performClick()
+        ui.onNodeWithText("提交").assertIsNotEnabled()
+        assertEquals(2, reader.composer.state.value!!.draft.files)
+        ui.onNodeWithText("移除附件记录（还差 1 个）").performScrollTo().performClick()
+        ui.onNodeWithText("提交").assertIsEnabled()
+        assertEquals(1, reader.composer.state.value!!.draft.files)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun inventoryShowsOneBoxAndRequiresConsentEvenForASingleAction() {
+        val reader = open()
+        ui.runOnIdle { reader.show(Section.Game) }; panel(reader, Section.Game)
+        ui.onNodeWithText("我的物品").performClick(); panel(reader, Section.Inventory)
+        ui.onAllNodesWithText("普通 盒子", substring = true).assertCountEquals(1)
+        ui.onNodeWithText("打开盒子").performClick(); editor(reader)
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("确认提交").assertIsNotEnabled()
+        ui.onNodeWithText("取消").performClick()
         assertEquals(0, forum.submissions.get())
     }
 

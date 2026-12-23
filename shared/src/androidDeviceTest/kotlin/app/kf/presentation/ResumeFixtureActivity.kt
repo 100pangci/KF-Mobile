@@ -14,6 +14,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.kf.data.AndroidFiles
+import app.kf.domain.Draft
+import app.kf.domain.Operation
+import app.kf.domain.Section
+import app.kf.domain.Target
 import app.kf.site.ForumClient
 import app.kf.site.Samples
 import app.kf.ui.AndroidKfApp
@@ -37,6 +41,7 @@ class ResumeFixtureActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null && intent.getBooleanExtra("communityExamples", false)) holder.showExamples()
         setContent { CompositionLocalProvider(LocalMediaClient provides holder.images.client) {
             AndroidKfApp(holder.model, onDarkChanged = { dark ->
                 val bars = SystemBarStyle.auto(0, 0) { dark }
@@ -63,6 +68,7 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
     val model = ForumModel(viewModelScope, files) { session, persist ->
         val engine = MockEngine { request ->
             if (network.activeNetwork == null) throw IOException("Offline fixture")
+            if (request.url.encodedPath == "/search.php") return@MockEngine respond(fixtureResults(if (request.method == HttpMethod.Post) 1 else 2))
             if (request.method == HttpMethod.Post && request.url.encodedPath != "/login.php") return@MockEngine respond("结果待核对")
             when (request.url.encodedPath) {
                 "/login.php" -> if (request.method == HttpMethod.Get) respond(Samples.Login) else respond(
@@ -81,6 +87,21 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             if (model.state.first { it !is AppState.Starting } is AppState.SignIn) model.login("示例", "虚构输入")
         }
+    }
+
+    /** Opt-in screenshot content in the offline test APK only. Do not replace existing edits. */
+    fun showExamples() = viewModelScope.launch {
+        val reader = (model.state.first { it is AppState.Active } as AppState.Active).reader
+        reader.library.awaitWrites()
+        val examples = listOf(
+            Draft(Target(Operation.Mail), "周六一起去看星星吗？", "我带了三脚架和星图，下午五点在北站见。", recipient = "小川"),
+            Draft(Target(Operation.New, board = 2), "山顶的第一场流星雨",
+                "[b]凌晨两点，云散了。[/b]\n\n等到第一颗流星划过山脊，我才想起按快门。\n\n[quote]如果再去一次，你会带什么？[/quote]\n\n[list]\n[li]三脚架和快门线[/li]\n[li]保温杯和一副手套[/li]\n[/list]",
+                keywords = "摄影,观星", category = "2"),
+        )
+        for (sample in examples) if (reader.library.data.value.drafts.none { it.target.key == sample.target.key }) reader.library.saveDraft(sample)
+        reader.select(Tab.Account)
+        reader.show(Section.Drafts)
     }
 }
 

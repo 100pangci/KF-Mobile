@@ -31,19 +31,25 @@ internal class OfflineImages {
 }
 
 private fun png(path: String): ByteArray {
-    val icon = path.startsWith("/000/post/")
+    val icon = path.startsWith("/000/post/") || path.startsWith("/0000000000/post/smile/")
     val dusk = path.endsWith("dusk.png")
     val bitmap = Bitmap.createBitmap(if (icon) 80 else 1200, if (icon) 80 else 800, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     if (icon) {
-        paint.color = if (path.endsWith("one.png")) 0xffffcc72.toInt() else 0xffff9e92.toInt()
+        val variation = path.substringAfterLast("em").substringBefore('.').toIntOrNull()
+        paint.color = if (variation != null) Color.HSVToColor(floatArrayOf(variation * 30f, .46f, 1f))
+            else if (path.endsWith("one.png")) 0xffffcc72.toInt() else 0xffff9e92.toInt()
         canvas.drawCircle(40f, 40f, 37f, paint)
         paint.color = 0xff52293d.toInt()
         for (x in listOf(26f, 54f)) canvas.drawCircle(x, 32f, 4f, paint)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 4f
-        canvas.drawArc(26f, 34f, 54f, 58f, 15f, 150f, false, paint)
+        when (variation?.rem(3)) {
+            1 -> canvas.drawCircle(40f, 52f, 6f, paint)
+            2 -> canvas.drawLine(30f, 51f, 50f, 51f, paint)
+            else -> canvas.drawArc(26f, 34f, 54f, 58f, 15f, 150f, false, paint)
+        }
     } else {
         val palette = if (dusk) listOf("#242449", "#9b6483", "#feac84", "#9d617b", "#603857", "#32253e", "#18182e")
             else listOf("#183d58", "#60a5b3", "#ffd7a5", "#66868e", "#345c72", "#12364f", "#082034")

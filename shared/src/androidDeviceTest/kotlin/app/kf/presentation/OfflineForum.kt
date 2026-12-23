@@ -40,6 +40,7 @@ internal class OfflineForum : AutoCloseable {
     @Volatile var homeBody = Samples.Home
     @Volatile var community = false
     val submissions = java.util.concurrent.atomic.AtomicInteger()
+    val resultPages = java.util.concurrent.atomic.AtomicInteger()
     val detailReads = java.util.concurrent.atomic.AtomicInteger()
     var model = newModel()
         private set
@@ -49,9 +50,15 @@ internal class OfflineForum : AutoCloseable {
             if (request.url.encodedPath == "/login.php") loginRequests.incrementAndGet()
             if (community && request.url.encodedPath != "/login.php" && request.method == HttpMethod.Post) {
                 submissions.incrementAndGet()
+                if (request.url.encodedPath == "/search.php") return@MockEngine respond(fixtureResults(1))
                 return@MockEngine respond("结果待核对")
             }
             when (request.url.encodedPath) {
+                "/search.php" -> {
+                    check(community && request.url.parameters["page"] == "2")
+                    resultPages.incrementAndGet()
+                    respond(fixtureResults(2))
+                }
                 "/login.php" -> if (request.method == HttpMethod.Get) respond(Samples.Login) else respond(
                     "<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>跳转</a>",
                     headers = headersOf(HttpHeaders.SetCookie, "sample=example; Secure; Max-Age=3600; Path=/"),

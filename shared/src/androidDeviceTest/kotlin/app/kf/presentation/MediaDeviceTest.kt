@@ -20,6 +20,8 @@ import app.kf.data.AccountRecords
 import app.kf.data.ImagePolicy
 import app.kf.domain.Problem
 import app.kf.ui.KfApp
+import app.kf.ui.ExportFile
+import app.kf.ui.LocalExport
 import app.kf.ui.LocalMediaClient
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -36,12 +38,12 @@ class MediaDeviceTest {
 
     @After fun close() = forum.close()
 
-    private fun start(narrow: Boolean = false): Reader {
+    private fun start(narrow: Boolean = false, export: ExportFile? = null): Reader {
         val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
         ui.setContent {
             host = LocalView.current
             val density = LocalDensity.current
-            CompositionLocalProvider(LocalMediaClient provides images.client,
+            CompositionLocalProvider(LocalMediaClient provides images.client, LocalExport provides export,
                 LocalDensity provides if (narrow) Density(density.density, 2f) else density) {
                 Box(if (narrow) Modifier.width(320.dp) else Modifier) { KfApp(forum.model, handleBack = { _, _ -> }) }
             }
@@ -63,6 +65,31 @@ class MediaDeviceTest {
     }
 
     private fun external() = images.paths.filterNot { it.startsWith("/000/post/") }
+
+    @Test fun savingAnOriginalRequiresFreshConsentAndReportsTheDestinationResult() {
+        var writes = 0
+        start(export = { file, bytes, report ->
+            assertEquals("image/png", file.mime)
+            assertTrue(bytes.size > 8)
+            writes++
+            report(null)
+        })
+        ui.onAllNodesWithText("加载图片")[0].performClick()
+        waitFor(hasContentDescription("预览图片"))
+        ui.onNodeWithContentDescription("预览图片").performClick()
+        ui.onNodeWithText("保存原图").performClick()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, writes)
+        assertEquals(listOf("/dusk.png"), external())
+        ui.onNodeWithText("保存原图").performClick()
+        ui.onNodeWithText("读取文件").performClick()
+        waitFor(hasText("已取消保存"))
+        assertEquals(1, writes)
+        assertEquals(listOf("/dusk.png", "/dusk.png"), external())
+        assertFalse(images.receivedCredentials)
+        ui.onNodeWithText("完成").performClick()
+        ui.onNodeWithContentDescription("大图").assertIsDisplayed()
+    }
 
     @Test fun previewRequiresAnExplicitLoadPerImageAndPreservesTheScrolledParagraph() {
         val reader = start()
