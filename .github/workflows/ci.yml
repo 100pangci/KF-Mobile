@@ -74,7 +74,7 @@ jobs:
         id: tools
       - name: Boot accelerated Android 16
         run: |
-          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          sudo chown "$(id -un)" /dev/kvm
           image='system-images;android-36;google_apis;x86_64'
           sdkmanager 'emulator' "$image"
           echo no | avdmanager create avd -n kf -k "$image" -d pixel_6

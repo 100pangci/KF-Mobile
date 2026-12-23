@@ -27,6 +27,9 @@ runs:
     - if: runner.os == 'Linux'
       shell: bash
       run: |
-        sdkmanager 'platform-tools' 'platforms;android-37.1' 'build-tools;37.0.0'
+        tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+        test -x "$tools/sdkmanager"
+        echo "$tools" >> "$GITHUB_PATH"
+        "$tools/sdkmanager" 'platform-tools' 'platforms;android-37.1' 'build-tools;37.0.0'
         test -s "$ANDROID_HOME/platforms/android-37.1/android.jar"
         test -x "$ANDROID_HOME/build-tools/37.0.0/apksigner"
