@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -31,12 +32,14 @@ class MediaDeviceTest {
     @get:Rule val ui = createComposeRule()
     private val forum = OfflineForum().apply { customPage = { _, _ -> MEDIA_PAGE } }
     private val images = OfflineImages()
+    private lateinit var host: android.view.View
 
     @After fun close() = forum.close()
 
     private fun start(narrow: Boolean = false): Reader {
         val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
         ui.setContent {
+            host = LocalView.current
             val density = LocalDensity.current
             CompositionLocalProvider(LocalMediaClient provides images.client,
                 LocalDensity provides if (narrow) Density(density.density, 2f) else density) {
@@ -195,9 +198,21 @@ class MediaDeviceTest {
     @Test fun inlineLinksCopyAndRefreshRespectVisibilityAndKeepTheLastGoodSnapshot() {
         val reader = start()
         fun copy(): String {
-            ui.onAllNodesWithContentDescription("复制本楼正文")[0].performClick()
-            val context = InstrumentationRegistry.getInstrumentation().targetContext
-            return ui.runOnIdle { context.getSystemService(ClipboardManager::class.java)!!.primaryClip!!.getItemAt(0).text.toString() }
+            // Android can return a null primary clip while the foreground window is gaining focus.
+            // Click only once and require a new, non-empty system clip before examining its contents.
+            ui.waitUntil(10_000) { ui.runOnUiThread { host.hasWindowFocus() } }
+            val clipboard = ui.runOnIdle { requireNotNull(host.context.getSystemService(ClipboardManager::class.java)) }
+            val previous = ui.runOnIdle { clipboard.primaryClipDescription?.timestamp }
+            ui.onAllNodesWithContentDescription("复制本楼正文")[0].assertIsDisplayed().performClick()
+            var copied: String? = null
+            ui.waitUntil(10_000) {
+                copied = ui.runOnUiThread {
+                    clipboard.primaryClip?.takeIf { it.itemCount > 0 && it.description.timestamp != previous }
+                        ?.getItemAt(0)?.text?.toString()
+                }
+                !copied.isNullOrEmpty()
+            }
+            return assertNotNull(copied)
         }
         val first = copy()
         assertTrue(first.startsWith("沿着山脊走到日落，差点错过刚好赶上！[表情][表情]\n也欢迎去示例版看看。"))
