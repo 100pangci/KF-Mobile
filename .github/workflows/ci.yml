@@ -72,6 +72,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/build-tools
         id: tools
+      # Release the compiler process before starting the accelerated VM on a two-core runner.
+      - name: Build device test package
+        run: ./gradlew --no-daemon --max-workers=2 :shared:assembleAndroidDeviceTest
       - name: Boot accelerated Android 16
         run: |
           sudo chown "$(id -un)" /dev/kvm
@@ -99,7 +102,7 @@ jobs:
           adb shell wm size 1080x2400
           adb shell wm density 420
           adb shell getprop ro.build.version.sdk | grep -w 36
-      - run: ./gradlew :shared:connectedAndroidDeviceTest
+      - run: ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx2g :shared:connectedAndroidDeviceTest
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
