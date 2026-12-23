@@ -25,11 +25,43 @@ data class Topic(
 @Serializable
 sealed interface Block {
     /** Emoticons occupy an object replacement character at their position in the text. */
-    @Serializable data class Text(val value: String, val emoticons: List<String> = emptyList()) : Block
-    @Serializable data class Quote(val value: String, val target: PostLink? = null) : Block
+    @Serializable data class Text(
+        val value: String, val emoticons: List<String> = emptyList(), val spans: List<InlineSpan> = emptyList(),
+    ) : Block
+    /** `value` and the two standalone link types remain readable in older page snapshots. */
+    @Serializable data class Quote(
+        val value: String = "", val target: PostLink? = null, val content: List<Block> = emptyList(),
+    ) : Block {
+        val blocks get() = if (content.isEmpty()) listOf(Text(value)) else content
+    }
+    @Serializable data class Fold(val title: String, val content: List<Block>, val open: Boolean = false) : Block
+    @Serializable data class Notice(val message: String) : Block
     @Serializable data class TopicLink(val label: String, val target: PostLink) : Block
     @Serializable data class Picture(val source: String) : Block
     @Serializable data class Link(val label: String, val destination: String) : Block
+}
+
+/** Sorted non-overlapping ranges in Text.value, before expanding the object placeholders. */
+@Serializable
+data class InlineSpan(val start: Int, val end: Int, val strike: Boolean = false, val link: BodyLink? = null)
+
+@Serializable
+sealed interface BodyLink {
+    @Serializable data class Discussion(val target: PostLink) : BodyLink
+    @Serializable data class Forum(val target: PageKey.Listing) : BodyLink
+    @Serializable data class External(val address: String) : BodyLink
+}
+
+internal fun List<Block>.plainText(expanded: (Block.Fold) -> Boolean = { it.open }): String = joinToString("\n") {
+    when (it) {
+        is Block.Text -> it.value.replace("\uFFFC", "[表情]")
+        is Block.Quote -> it.blocks.plainText(expanded)
+        is Block.Fold -> if (expanded(it)) it.title + "\n" + it.content.plainText(expanded) else it.title
+        is Block.Notice -> it.message
+        is Block.Picture -> "[图片]"
+        is Block.Link -> it.label
+        is Block.TopicLink -> it.label
+    }
 }
 
 @Serializable

@@ -45,7 +45,7 @@ internal fun ReadingNotice(reader: Reader, topic: Topic, session: ReadingSession
     }
 }
 
-private enum class Action { Page, Floor, Author }
+private enum class Action { Page, Floor, Author, Images }
 
 @Composable
 internal fun ReadingActions(reader: Reader, topic: Topic) {
@@ -68,12 +68,15 @@ internal fun ReadingActions(reader: Reader, topic: Topic) {
                 { expanded = false; journey.end() }, enabled = available)
             if (author != null && available) DropdownMenuItem({ Text("只看楼主 · 已加载") },
                 { expanded = false; dialog = Action.Author })
+            DropdownMenuItem({ Text("图片加载") }, { expanded = false; dialog = Action.Images })
             if (load.problem == Problem.Changed) DropdownMenuItem({ Text("更新入口") },
                 { expanded = false; reader.refreshEntry(topic) })
         }
     }
     val action = dialog ?: return
-    if (action == Action.Author) {
+    if (action == Action.Images) {
+        ImageSettings(reader) { dialog = null }
+    } else if (action == Action.Author) {
         if (author == null || !available) return
         val posts = load.pages.postRows().rows.filter { it.item.authorId == author }
         AlertDialog(onDismissRequest = { dialog = null }, title = { Text("只看楼主 · 已加载") },
@@ -89,7 +92,7 @@ internal fun ReadingActions(reader: Reader, topic: Topic) {
                             else post.number?.let(journey::floor)
                         }.padding(vertical = 12.dp)) {
                             Text(post.number?.let { "第 $it 楼" } ?: "第 ${row.page} 页", color = MaterialTheme.colorScheme.primary)
-                            Text(post.content.filterIsInstance<Block.Text>().firstOrNull()?.value ?: "查看原回复",
+                            Text(post.content.plainText().ifBlank { "查看原回复" },
                                 maxLines = 4, overflow = TextOverflow.Ellipsis)
                         }
                     }

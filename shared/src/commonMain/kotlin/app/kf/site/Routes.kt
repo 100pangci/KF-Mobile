@@ -1,5 +1,6 @@
 package app.kf.site
 
+import app.kf.domain.BodyLink
 import app.kf.domain.PageKey
 import app.kf.domain.PostId
 import app.kf.domain.PostLink
@@ -25,13 +26,16 @@ internal fun PageKey.address(): String = when (this) {
 
 internal fun https(raw: String): Url? {
     val value = raw.trim()
-    if (value.isEmpty() || value.any { it < ' ' || it == '\\' } || value.startsWith('#')) return null
+    if (value.isEmpty() || value.any { it <= ' ' || it == '\\' || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' } ||
+        value.startsWith('#') || badEscape.containsMatchIn(value)) return null
     val absolute = when {
         value.startsWith("//") -> "https:$value"
         value.startsWith("https://", ignoreCase = true) -> value
         ':' in value.substringBefore('/') -> return null
         else -> ROOT + value.removePrefix("/")
     }
+    val authority = absolute.substring(8).substringBefore('/').substringBefore('?').substringBefore('#')
+    if (authority.length > 257 || !authorityPattern.matches(authority)) return null
     val url = try {
         Url(absolute)
     } catch (_: URLParserException) {
@@ -40,15 +44,21 @@ internal fun https(raw: String): Url? {
         return null
     }
     return url.takeIf {
-        it.protocol == URLProtocol.HTTPS && it.user == null && it.password == null && it.port == 443 && it.host.isNotEmpty()
+        it.protocol == URLProtocol.HTTPS && it.user == null && it.password == null && it.port == 443 &&
+            it.host.isNotEmpty() && (it.local() || !it.host.contains("bbs.99gal.com", ignoreCase = true))
     }
 }
+
+private val badEscape = Regex("%(?![0-9a-fA-F]{2})")
+private const val HOST_LABEL = "[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+private val authorityPattern = Regex("$HOST_LABEL(?:\\.$HOST_LABEL)*(?::443)?")
 
 internal fun Url.local() = host.equals("bbs.99gal.com", ignoreCase = true)
 
 internal fun String.route(path: String) = https(this)?.takeIf { it.local() && it.encodedPath == "/$path" }
 
-internal fun Url.number(name: String) = parameters[name]?.toLongOrNull()?.takeIf { it > 0 }
+internal fun Url.number(name: String) = parameters[name]?.takeIf { it.all { c -> c in '0'..'9' } }
+    ?.toLongOrNull()?.takeIf { it > 0 }
 
 internal fun Url.topicRef(): TopicRef? {
     val id = number("tid") ?: return null
@@ -98,6 +108,25 @@ internal fun String.postLink(): PostLink? {
     val post = if (url.fragment.isEmpty()) null else url.fragment.postId() ?: return null
     return PostLink(url.readKey() ?: return null, post)
 }
+
+internal fun String.bodyLink(): BodyLink? {
+    postLink()?.let { return BodyLink.Discussion(it) }
+    val url = https(this) ?: return null
+    if (!url.local()) return BodyLink.External(url.toString())
+    if (url.encodedPath != "/thread.php" || url.fragment.isNotEmpty()) return null
+    val fields = url.parameters.names()
+    if (fields.any { it !in setOf("fid", "page") || url.parameters.getAll(it)?.size != 1 }) return null
+    val board = url.number("fid") ?: return null
+    val page = url.parameters["page"]?.let { it.decimal()?.takeIf { n -> n > 0 } ?: return null } ?: 1
+    return BodyLink.Forum(PageKey.Listing(board, page, explicitFirst = page == 1 && "page" in fields))
+}
+
+private val staticImage = Regex("/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\\.(?:gif|png|jpe?g|webp)", RegexOption.IGNORE_CASE)
+internal fun String.imageSource(): Url? = https(this)?.takeIf {
+    !it.local() || (it.parameters.isEmpty() && it.fragment.isEmpty() && staticImage.matches(it.encodedPath))
+}
+
+internal fun Url.emoticon() = local() && encodedPath.startsWith("/000/post/")
 
 internal fun String.authorId(): Long? {
     val url = route("profile.php") ?: return null

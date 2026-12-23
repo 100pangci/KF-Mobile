@@ -1,7 +1,6 @@
 package app.kf.presentation
 
-import android.graphics.Bitmap
-import android.net.Uri
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -12,6 +11,7 @@ import app.kf.data.Snapshot
 import app.kf.data.TestFiles
 import app.kf.domain.*
 import app.kf.ui.Theme
+import app.kf.ui.LocalMediaClient
 import app.kf.ui.TopicScreen
 import coil3.SingletonImageLoader
 import kotlinx.coroutines.MainScope
@@ -21,7 +21,6 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Rule
-import java.io.File
 import kotlin.test.*
 
 class WindowDeviceTest {
@@ -97,15 +96,8 @@ class WindowDeviceTest {
             val scope = MainScope()
             val db = ForumDatabase(files, "roundtrip")
             val cache = checkNotNull(SingletonImageLoader.get(context).memoryCache)
-            val dir = File(files.databasePath("roundtrip")).parentFile!!
-            val icons = List(4) { index ->
-                val file = File(dir, "icon-$index.png")
-                val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
-                bitmap.eraseColor(0xff884455.toInt() + index * 0x1100)
-                file.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-                bitmap.recycle()
-                Uri.fromFile(file).toString()
-            }
+            val images = OfflineImages()
+            val icons = List(4) { index -> "https://bbs.99gal.com/000/post/icon-$index.png" }
             val initial = cache.size
             runBlocking { seed(files, icons) }
             val repo = ForumRepository(scope, db, { fail("Unexpected network for ${it.cacheKey} during Compose replay") }, { 100 })
@@ -115,7 +107,9 @@ class WindowDeviceTest {
             val imageKeys = icons.map(reader::imageKey).toSet()
             try {
                 ui.runOnUiThread { reader.open(topic) }
-                ui.setContent { Theme(null) { TopicScreen(reader, topic) } }
+                ui.setContent { CompositionLocalProvider(LocalMediaClient provides images.client) {
+                    Theme(null) { TopicScreen(reader, topic) }
+                } }
                 val state = reader.reading.state
                 ui.waitUntil(10_000) { state.value.value != null }
                 ui.waitUntil(10_000) { cache.keys.map { it.key }.containsAll(imageKeys) }

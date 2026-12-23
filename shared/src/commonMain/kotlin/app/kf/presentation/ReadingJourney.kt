@@ -28,6 +28,7 @@ internal class ReadingSession(val destination: Destination, var recording: Recor
 }
 
 internal data class Landing(val row: PageRow<Post>, val exact: Boolean)
+internal data class BoardOrigin(val parent: Board?, val page: PageKey.Listing?)
 
 internal fun List<PageRow<Post>>.locate(position: ReadingPosition): Landing? {
     if (position.post != null) firstOrNull { it.item.id == position.post }?.let { return Landing(it, true) }
@@ -51,7 +52,7 @@ internal class ReadingJourney(
     private val warn: (Problem) -> Unit,
     private val navigate: (Topic) -> Unit,
 ) {
-    private data class ReturnPoint(val destination: Destination, val recording: Recording)
+    private data class ReturnPoint(val destination: Destination, val recording: Recording, val board: BoardOrigin?)
     private val stack = ArrayDeque<ReturnPoint>()
     private var lookup: Job? = null
     private val finding = MutableStateFlow(false)
@@ -60,7 +61,7 @@ internal class ReadingJourney(
         private set
 
     fun start(topic: Topic, resume: Boolean) {
-        stack.clear()
+        while (stack.isNotEmpty() && stack.last().board == null) stack.removeLast()
         val anchor = if (resume) library.data.value.positions[topic.ref.id] else null
         val route = anchor?.entry?.takeIf { it.topic.id == topic.ref.id && it.page == anchor.page && it.page > 0 }
         if (anchor != null && anchor.page != 1 && route == null) {
@@ -88,13 +89,24 @@ internal class ReadingJourney(
         navigate(destination.topic)
     }
 
-    fun back(): Boolean {
+    private fun leave() {
         lookup?.cancel()
         finding.value = false
         library.flush()
-        if (stack.isEmpty()) {
-            session = null
-            loader.reset()
+        session = null
+        loader.reset()
+    }
+
+    fun visitBoard(origin: BoardOrigin) {
+        rememberSource(origin)
+        leave()
+    }
+
+    fun boardOrigin(): BoardOrigin? = stack.lastOrNull()?.board
+
+    fun back(fromBoard: Boolean = false): Boolean {
+        if (stack.isEmpty() || (boardOrigin() != null && !fromBoard)) {
+            leave()
             return false
         }
         val point = stack.removeLast()
@@ -116,7 +128,7 @@ internal class ReadingJourney(
         library.observed(owner.destination.topic, position, owner.recording)
     }
 
-    private fun jump(destination: Destination, recording: Recording = Recording.Preview) {
+    private fun rememberSource(board: BoardOrigin? = null) {
         val current = session ?: return
         val position = current.last ?: current.destination.position
         val source = current.destination.copy(key = position?.entry ?: current.destination.key, position = position,
@@ -126,7 +138,12 @@ internal class ReadingJourney(
             Recording.Normal, Recording.Returning -> Recording.Returning
             else -> current.recording
         }
-        stack.addLast(ReturnPoint(source, onReturn))
+        stack.addLast(ReturnPoint(source, onReturn, board))
+    }
+
+    private fun jump(destination: Destination, recording: Recording = Recording.Preview) {
+        if (session == null) return
+        rememberSource()
         open(destination, recording)
     }
 

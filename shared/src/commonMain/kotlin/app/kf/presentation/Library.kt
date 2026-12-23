@@ -1,6 +1,7 @@
 package app.kf.presentation
 
 import app.kf.data.AccountData
+import app.kf.data.ImagePolicy
 import app.kf.data.LibraryStore
 import app.kf.data.ReadingPosition
 import app.kf.domain.Problem
@@ -25,6 +26,8 @@ internal class Library(
     private val lock = Mutex()
     private val profile = MutableStateFlow(AccountData(1))
     val data = profile.asStateFlow()
+    private val images = MutableStateFlow(ImagePolicy.TextOnly)
+    val imagePolicy = images.asStateFlow()
     private val saved = MutableStateFlow<List<Topic>>(emptyList())
     val favorites = saved.asStateFlow()
     private val failure = MutableStateFlow<Problem?>(null)
@@ -44,6 +47,10 @@ internal class Library(
     fun setRecording(enabled: Boolean) {
         if (!enabled) discard()
         write { store.update { it.copy(preferences = it.preferences.copy(recordHistory = enabled)) } }
+    }
+
+    fun setImages(policy: ImagePolicy) = write {
+        store.update { it.copy(preferences = it.preferences.copy(images = policy)) }
     }
 
     fun forget(id: Long?) {
@@ -96,6 +103,7 @@ internal class Library(
                 try {
                     val updated = operation()
                     profile.value = updated
+                    images.value = updated.preferences.images
                     saved.value = updated.bookmarks
                     failure.value = null
                 } catch (e: Exception) {

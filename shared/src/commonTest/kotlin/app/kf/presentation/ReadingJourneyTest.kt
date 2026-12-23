@@ -25,6 +25,7 @@ class ReadingJourneyTest {
         var expired = false
         val disk = mutableMapOf<String, Snapshot>()
         val calls = mutableListOf<Read>()
+        val listings = mutableListOf<PageKey.Listing>()
         var fetch: suspend (Read) -> Reading = { throw ForumFailure(Problem.Offline) }
         override suspend fun read() = data
         override suspend fun update(transform: (AccountData) -> AccountData) = transform(data).also { data = it; writes++ }
@@ -36,7 +37,7 @@ class ReadingJourneyTest {
             when (key) {
                 PageKey.Home -> home
                 is Read -> { calls += key; fetch(key) }
-                else -> fail("Unexpected board")
+                is PageKey.Listing -> { listings += key; ForumPage.Threads(listOf(other), null) }
             }
         }, { 100 })
         val reader = Reader(scope, repo, this) { expired = true }
@@ -57,6 +58,59 @@ class ReadingJourneyTest {
         assertEquals(data, Json.decodeFromString<AccountData>(Json.encodeToString(data)))
         assertTrue(anchor.copy(floor = 300, paragraph = 6).furtherThan(ahead))
         assertFalse(anchor.furtherThan(ahead))
+    }
+
+    @Test fun boardDetourCanVisitAnotherTopicAndRestoreTheOriginalTrail() = runTest {
+        val f = Fixture(backgroundScope)
+        val board = Board(21, "上级版块", "")
+        val listing = PageKey.Listing(15, 3)
+        f.fetch = { page(it) }
+        f.reader.open(board)
+        runCurrent()
+        f.reader.open(topic)
+        runCurrent()
+        f.journey.follow(PostLink(target), "跳页")
+        runCurrent()
+        f.journey.observe(f.journey.session!!, anchor, true)
+        f.reader.followBoard(listing, "示例版块")
+        runCurrent()
+        assertEquals(listing, f.listings.last())
+        assertEquals(3, f.reader.listing.state.value.focus)
+        assertNull(f.reader.navigation.value.topic)
+        assertEquals(15L, f.reader.navigation.value.board?.id)
+        assertTrue(f.state.pages.isEmpty())
+        f.reader.open(other)
+        runCurrent()
+        f.reader.back()
+        assertEquals(15L, f.reader.navigation.value.board?.id)
+        assertNull(f.reader.navigation.value.topic)
+        f.reader.back()
+        runCurrent()
+        assertEquals(anchor, f.journey.session!!.destination.position)
+        assertEquals(board, f.reader.navigation.value.board)
+        f.reader.back()
+        runCurrent()
+        assertEquals(Read(topic.ref), f.journey.session!!.destination.key)
+        f.reader.back()
+        runCurrent()
+        assertEquals(board, f.reader.navigation.value.board)
+        assertEquals(PageKey.Listing(board.id), f.reader.listing.state.value.pages.single().key)
+        f.reader.back()
+        assertEquals(Navigation(), f.reader.navigation.value)
+    }
+
+    @Test fun imagePreferencesAreIndependentOfVisitsAndBookmarks() = runTest {
+        val f = Fixture(backgroundScope)
+        f.library.setRecording(false)
+        f.library.toggle(topic)
+        f.library.setImages(ImagePolicy.TextOnly)
+        runCurrent()
+        assertEquals(AccountPreferences(false, ImagePolicy.TextOnly), f.data.preferences)
+        f.library.forget(null)
+        f.library.reload()
+        runCurrent()
+        assertEquals(ImagePolicy.TextOnly, f.library.imagePolicy.value)
+        assertEquals(listOf(topic), f.library.favorites.value)
     }
 
     @Test fun stopsAreCoalescedAndPauseForgetAndUnbookmarkAreIndependent() = runTest {

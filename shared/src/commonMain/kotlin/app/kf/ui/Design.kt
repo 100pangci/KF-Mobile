@@ -43,7 +43,7 @@ internal fun Theme(system: ColorScheme?, content: @Composable () -> Unit) {
     MaterialExpressiveTheme(colorScheme = palette, content = content)
 }
 
-internal enum class Symbol { Moon, Feed, Grid, Save, Saved, Back, Refresh, Menu, Next, Search, Close, Chat }
+internal enum class Symbol { Moon, Feed, Grid, Save, Saved, Back, Refresh, Menu, Next, Search, Close, Chat, Copy, Picture }
 
 @Composable
 internal fun Glyph(
@@ -94,6 +94,15 @@ internal fun Glyph(
                     drawPath(shape(6 to 18, 18 to 6), tint, style = line)
                 }
                 Symbol.Chat -> drawPath(shape(3 to 4, 21 to 4, 21 to 17, 11 to 17, 6 to 21, 6 to 17, 3 to 17, 3 to 4), tint, style = line)
+                Symbol.Copy -> {
+                    drawRoundRect(tint, Offset(8f, 8f), Size(12f, 13f), CornerRadius(2f), style = line)
+                    drawPath(shape(15 to 4, 15 to 3, 4 to 3, 4 to 16), tint, style = line)
+                }
+                Symbol.Picture -> {
+                    drawRoundRect(tint, Offset(3f, 4f), Size(18f, 16f), CornerRadius(3f), style = line)
+                    drawCircle(tint, 1.7f, Offset(8f, 9f))
+                    drawPath(shape(4 to 18, 10 to 13, 13 to 16, 17 to 11, 21 to 16), tint, style = line)
+                }
             }
         }
     }

@@ -27,7 +27,10 @@ internal data class ReadingPosition(
 internal data class Visit(val topic: Topic, val visitedAt: Long)
 
 @Serializable
-internal data class AccountPreferences(val recordHistory: Boolean = true)
+internal enum class ImagePolicy { OnDemand, Automatic, TextOnly }
+
+@Serializable
+internal data class AccountPreferences(val recordHistory: Boolean = true, val images: ImagePolicy = ImagePolicy.OnDemand)
 
 /** Separate from all evictable page data. A newer schema must never be rewritten as an empty profile. */
 @Serializable

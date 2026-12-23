@@ -3,36 +3,32 @@ package app.kf.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.Placeholder
-import androidx.compose.ui.text.PlaceholderVerticalAlign
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.kf.domain.Block
-import app.kf.domain.Post
-import app.kf.domain.PostId
-import app.kf.domain.PostLink
-import app.kf.domain.Topic
+import app.kf.data.ImagePolicy
+import app.kf.domain.*
 import app.kf.presentation.Reader
 import app.kf.presentation.postRows
-import coil3.compose.AsyncImage
-import coil3.compose.LocalPlatformContext
-import coil3.request.CachePolicy
-import coil3.request.ImageRequest
+import app.kf.site.bodyLink
 
 @Composable
 internal fun TopicScreen(reader: Reader, topic: Topic) {
@@ -47,9 +43,14 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
             it.page == 1 && it.item.id == PostId.Original
         }?.item?.authorId
     }
-    val ids = remember(rows) { rows.rows.mapNotNull { it.item.id }.toSet() }
     ReadingNotice(reader, topic, session, load)
     if (load.pages.isEmpty()) return
+    val ids = remember(rows) { rows.rows.mapNotNull { it.item.id }.toSet() }
+    val media = rememberMedia(reader, rows.rows)
+    var external by remember(session) { mutableStateOf<BodyLink.External?>(null) }
+    val body = remember(reader, ids, media) { PostActions(reader, ids, media) { external = it } }
+    external?.let { ExternalLink(it) { external = null } }
+    media.preview?.let { Gallery(it, media) { media.preview = null } }
     val heading: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
             (page?.board ?: topic.category)?.let {
@@ -67,49 +68,85 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
             view.geometry[row.key] = metrics
             onDispose { view.geometry.remove(row.key) }
         }
-        PostContent(row.item, reader, metrics, original != null && original == row.item.authorId) {
-            it.page != null || it.post in ids
-        }
+        PostContent(row.item, body, metrics, original != null && original == row.item.authorId)
         DividerInset()
     }
 }
 
+private class PostActions(
+    val reader: Reader, private val ids: Set<PostId>, val media: ReadingMedia, val confirm: (BodyLink.External) -> Unit,
+) {
+    fun canOpen(target: PostLink) = target.page != null || target.post in ids
+
+    fun follow(link: BodyLink, label: String) {
+        when (link) {
+            is BodyLink.Forum -> reader.followBoard(link.target, label)
+            is BodyLink.Discussion -> if (canOpen(link.target)) reader.journey.follow(link.target, label)
+            is BodyLink.External -> if (link.address.bodyLink() == link) confirm(link)
+        }
+    }
+}
+
+@Suppress("DEPRECATION") // Common Compose clipboard API for plain text on both targets.
 @Composable
-private fun PostContent(post: Post, reader: Reader, metrics: PostGeometry, byOriginal: Boolean, canOpen: (PostLink) -> Boolean) {
+private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, byOriginal: Boolean) {
     val colors = MaterialTheme.colorScheme
+    val clipboard = LocalClipboardManager.current
     Column(Modifier.onGloballyPositioned { metrics.row = it }.padding(horizontal = 18.dp, vertical = 16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(when (post.number) { 0 -> "楼主"; null -> "楼层"; else -> "${post.number} 楼" },
                 fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = colors.primary)
             if (byOriginal && post.id != PostId.Original) Text("楼主", color = colors.primary, fontSize = 12.sp)
             Text(post.author ?: "佚名", Modifier.weight(1f), fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-            post.time?.let { Text(it, fontSize = 12.sp, color = colors.onSurfaceVariant) }
+            post.time?.let { time ->
+                Box(Modifier.weight(1.3f), contentAlignment = Alignment.CenterEnd) {
+                    Text(time, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = colors.onSurfaceVariant)
+                }
+            }
+            if (post.content.isNotEmpty()) IconButton({
+                clipboard.setText(AnnotatedString(post.content.plainText(body.media::expanded)))
+            }, Modifier.size(24.dp)) { Glyph(Symbol.Copy, "复制本楼正文", 17, colors.onSurfaceVariant) }
         }
         Spacer(Modifier.height(9.dp))
         if (post.content.isEmpty()) Text("此楼层暂无可显示的内容", color = colors.onSurfaceVariant)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            post.content.forEachIndexed { index, block ->
-                Box(Modifier.onGloballyPositioned { metrics.blocks[index] = it }) {
-                    when (block) {
-                        is Block.Text -> Paragraph(block, reader) { metrics.texts[index] = it }
-                        is Block.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(colors.surfaceContainerLow)) {
-                            Spacer(Modifier.width(3.dp).fillMaxHeight().background(colors.primary))
-                            Column(Modifier.padding(12.dp)) {
-                                Text(block.value, color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 22.sp)
-                                block.target?.takeIf(canOpen)?.let { target ->
-                                    TextButton({ reader.journey.follow(target, "引用主题") }) { Text("查看原回复") }
-                                }
-                            }
+        Blocks(post.content, body, metrics)
+    }
+}
+
+@Composable
+private fun Blocks(blocks: List<Block>, body: PostActions, metrics: PostGeometry? = null, quoted: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        blocks.forEachIndexed { index, block ->
+            val box = if (metrics == null) Modifier else Modifier.onGloballyPositioned { metrics.blocks[index] = it }
+            Box(box) {
+                when (block) {
+                    is Block.Text -> Paragraph(block, body, quoted) { metrics?.texts?.set(index, it) }
+                    is Block.Quote -> Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow)
+                        .drawBehind { drawRect(colors.primary, size = Size(3.dp.toPx(), size.height)) }
+                        .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 8.dp)) {
+                        Blocks(block.blocks, body, quoted = true)
+                        block.target?.takeIf(body::canOpen)?.let { target ->
+                            TextButton({ body.reader.journey.follow(target, "引用主题") }) { Text("查看原回复") }
                         }
-                        is Block.TopicLink -> if (canOpen(block.target)) {
-                            Text(block.label, Modifier.clickable { reader.journey.follow(block.target, block.label) }
-                                .padding(vertical = 6.dp), color = colors.primary)
-                        } else Text(block.label)
-                        is Block.Picture -> Picture(block)
-                        is Block.Link -> ExternalLink(block)
                     }
+                    is Block.Fold -> Column(Modifier.fillMaxWidth()) {
+                        val expanded = body.media.expanded(block)
+                        Row(Modifier.fillMaxWidth().clickable { body.media.toggle(block) }.heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(block.title, Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                            Text(if (expanded) "收起" else "展开", color = colors.primary)
+                        }
+                        if (expanded) Blocks(block.content, body, quoted = quoted)
+                    }
+                    is Block.Notice -> Text(block.message, Modifier.fillMaxWidth()
+                        .background(colors.surfaceContainerHigh, MaterialTheme.shapes.small).padding(12.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    is Block.Picture -> Picture(block, body.media)
+                    is Block.TopicLink -> LegacyLink(block.label, BodyLink.Discussion(block.target), body)
+                    is Block.Link -> LegacyLink(block.label, block.destination.bodyLink() as? BodyLink.External, body)
                 }
             }
         }
@@ -117,61 +154,71 @@ private fun PostContent(post: Post, reader: Reader, metrics: PostGeometry, byOri
 }
 
 @Composable
-private fun Paragraph(block: Block.Text, reader: Reader, measured: (TextLayoutResult) -> Unit) {
-    val annotated = remember(block) {
+private fun LegacyLink(label: String, link: BodyLink?, body: PostActions) {
+    if (link == null || link is BodyLink.Discussion && !body.canOpen(link.target)) Text(label)
+    else Text(label, Modifier.clickable { body.follow(link, label) }.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.primary)
+}
+
+@Composable
+private fun Paragraph(block: Block.Text, body: PostActions, quoted: Boolean, measured: (TextLayoutResult) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val icons = body.media.policy != ImagePolicy.TextOnly
+    val annotated = remember(block, body, colors.primary, icons) {
         buildAnnotatedString {
-            val chunks = block.value.split('\uFFFC')
-            chunks.forEachIndexed { index, chunk ->
-                if (index > 0) appendInlineContent("e${index - 1}", "[表情]")
-                append(chunk)
+            var icon = 0
+            fun segment(start: Int, end: Int) {
+                var offset = start
+                for (i in start until end) if (block.value[i] == '\uFFFC') {
+                    append(block.value, offset, i)
+                    if (icons) appendInlineContent("e${icon++}", "[表情]") else append("[表情]")
+                    offset = i + 1
+                }
+                append(block.value, offset, end)
             }
+            var position = 0
+            for (span in block.spans) {
+                if (span.start < position || span.end <= span.start || span.end > block.value.length) continue
+                segment(position, span.start)
+                val link = span.link?.takeUnless { it is BodyLink.Discussion && !body.canOpen(it.target) }
+                if (span.strike) pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                if (link != null) {
+                    val label = block.value.substring(span.start, span.end)
+                    val decoration = if (span.strike) TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                        else TextDecoration.Underline
+                    pushLink(LinkAnnotation.Clickable("link-${span.start}", TextLinkStyles(SpanStyle(color = colors.primary,
+                        textDecoration = decoration))) { body.follow(link, label) })
+                }
+                segment(span.start, span.end)
+                if (link != null) pop()
+                if (span.strike) pop()
+                position = span.end
+            }
+            segment(position, block.value.length)
         }
     }
-    val context = LocalPlatformContext.current
-    val content = remember(block, reader, context) {
-        block.emoticons.mapIndexed { index, address ->
-            val key = reader.imageKey(address)
-            val image = ImageRequest.Builder(context).data(address).memoryCacheKey(key).diskCacheKey(key).build()
+    val content = remember(block, body, icons) {
+        if (!icons) emptyMap() else block.emoticons.mapIndexed { index, address ->
             "e$index" to InlineTextContent(Placeholder(25.sp, 23.sp, PlaceholderVerticalAlign.TextCenter)) {
-                AsyncImage(image, "表情", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                Emoticon(address, body.media)
             }
         }.toMap()
     }
     SelectionContainer {
-        Text(annotated, inlineContent = content, fontSize = 16.sp, lineHeight = 26.sp, letterSpacing = 0.sp,
-            onTextLayout = measured)
+        Text(annotated, inlineContent = content, fontSize = if (quoted) 14.sp else 16.sp,
+            lineHeight = if (quoted) 22.sp else 26.sp, color = if (quoted) colors.onSurfaceVariant else colors.onSurface,
+            letterSpacing = 0.sp, onTextLayout = measured)
     }
 }
 
 @Composable
-private fun Picture(block: Block.Picture) {
-    var requested by remember(block) { mutableStateOf(false) }
-    var failed by remember(block) { mutableStateOf(false) }
-    if (!requested || failed) {
-        TextButton({ requested = true; failed = false }) { Text(if (failed) "图片加载失败，重试" else "加载原帖图片") }
-        return
-    }
-    val context = LocalPlatformContext.current
-    val model = remember(block, context) {
-        ImageRequest.Builder(context).data(block.source).diskCachePolicy(CachePolicy.DISABLED)
-            .memoryCachePolicy(CachePolicy.DISABLED).build()
-    }
-    AsyncImage(model, "帖子图片", modifier = Modifier.fillMaxWidth().height(240.dp),
-        contentScale = ContentScale.Fit, onError = { failed = true })
-}
-
-@Composable
-private fun ExternalLink(link: Block.Link) {
+private fun ExternalLink(link: BodyLink.External, dismiss: () -> Unit) {
     val handler = LocalUriHandler.current
-    var confirm by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf(false) }
-    Text(link.label, Modifier.clickable { confirm = true }.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.primary)
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false }, title = { Text("打开外部链接？") },
-        text = { Text(if (error) "设备上没有可打开此链接的应用" else link.destination, maxLines = 6, overflow = TextOverflow.Ellipsis) },
-        dismissButton = { TextButton({ confirm = false }) { Text("取消") } },
+    var error by remember(link) { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = dismiss, title = { Text("打开外部链接？") },
+        text = { Text(if (error) "设备上没有可打开此链接的应用" else link.address, Modifier.verticalScroll(rememberScrollState())) },
+        dismissButton = { TextButton(dismiss) { Text("取消") } },
         confirmButton = { TextButton({
-            try { handler.openUri(link.destination); confirm = false } catch (_: IllegalArgumentException) { error = true }
+            try { handler.openUri(link.address); dismiss() } catch (_: IllegalArgumentException) { error = true }
         }) { Text("打开") } },
     )
 }

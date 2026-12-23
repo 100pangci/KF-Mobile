@@ -61,13 +61,13 @@ internal class PageLoader<T : ForumPage>(
     // Older cached pages have no backward link. Remember only routes that we actually opened.
     private val visited = linkedMapOf<Int, PageKey>()
 
-    fun open(key: PageKey, validate: Boolean = false) {
+    fun open(key: PageKey, validate: Boolean = false, paused: Boolean = false) {
         reset()
         entry = key
         focus = key.page
         visible = key.page..key.page
-        active = true
-        request(key, force = validate)
+        active = !paused
+        if (paused) publish() else request(key, force = validate)
     }
 
     fun reset() {

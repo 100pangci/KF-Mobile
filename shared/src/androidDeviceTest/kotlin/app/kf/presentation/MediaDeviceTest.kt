@@ -1,0 +1,183 @@
+package app.kf.presentation
+
+import android.content.ClipboardManager
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import app.kf.data.AccountRecords
+import app.kf.data.ImagePolicy
+import app.kf.domain.Problem
+import app.kf.ui.KfApp
+import app.kf.ui.LocalMediaClient
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Rule
+import kotlin.test.*
+
+class MediaDeviceTest {
+    @get:Rule val ui = createComposeRule()
+    private val forum = OfflineForum().apply { customPage = { _, _ -> MEDIA_PAGE } }
+    private val images = OfflineImages()
+
+    @After fun close() = forum.close()
+
+    private fun start(narrow: Boolean = false): Reader {
+        val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
+        ui.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalMediaClient provides images.client,
+                LocalDensity provides if (narrow) Density(density.density, 2f) else density) {
+                Box(if (narrow) Modifier.width(320.dp) else Modifier) { KfApp(forum.model, handleBack = { _, _ -> }) }
+            }
+        }
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(10_000) { reader.reading.state.value.value != null }
+        ui.waitForIdle()
+        return reader
+    }
+
+    private fun waitFor(matcher: SemanticsMatcher) {
+        ui.waitUntil(10_000) { ui.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun policy(label: String) {
+        ui.onNodeWithContentDescription("阅读操作").performClick()
+        ui.onNodeWithText("图片加载").performClick()
+        ui.onNodeWithText(label).performClick()
+    }
+
+    private fun external() = images.paths.filterNot { it.startsWith("/000/post/") }
+
+    @Test fun previewRequiresAnExplicitLoadPerImageAndPreservesTheScrolledParagraph() {
+        val reader = start()
+        ui.waitUntil(10_000) { images.paths.distinct().size >= 2 }
+        assertEquals(setOf("/000/post/one.png", "/000/post/two.png"), images.paths.toSet())
+        ui.onAllNodesWithText("加载图片")[0].performClick()
+        waitFor(hasContentDescription("预览图片"))
+        ui.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 380f) }
+        ui.waitForIdle()
+        fun stop() = ui.onNodeWithText("第一张 · 暮色").assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+        val y = stop()
+        val before = ui.runOnIdle { reader.journey.session!!.last }
+        ui.onNodeWithContentDescription("预览图片").performClick()
+        val photo = ui.onNodeWithContentDescription("大图")
+        photo.assertIsDisplayed().performTouchInput { doubleClick() }
+        ui.onNodeWithText("200%").performClick()
+        ui.onNodeWithText("100%").assertIsDisplayed()
+        photo.performTouchInput {
+            pinch(start0 = center - Offset(90f, 0f), end0 = center - Offset(260f, 0f),
+                start1 = center + Offset(90f, 0f), end1 = center + Offset(260f, 0f))
+        }
+        ui.onNodeWithText("100%").assertDoesNotExist()
+        photo.performTouchInput { swipeLeft() }
+        ui.onNodeWithText("1 / 3").assertIsDisplayed()
+        ui.onNodeWithText("%", substring = true).performClick()
+        photo.performTouchInput { swipeLeft() }
+        ui.onNodeWithText("2 / 3").assertIsDisplayed()
+        assertEquals(listOf("/dusk.png"), external())
+        ui.onNode(isDialog().not() and hasAnyAncestor(isDialog()) and hasText("加载图片")).performClick()
+        waitFor(hasText("图片加载失败，重试"))
+        ui.onNodeWithText("图片加载失败，重试").performClick()
+        waitFor(hasContentDescription("大图"))
+        ui.onNodeWithContentDescription("下一张").performClick()
+        ui.onNodeWithText("3 / 3").assertIsDisplayed()
+        assertEquals(listOf("/dusk.png", "/retry.png", "/retry.png"), external())
+        ui.onNodeWithContentDescription("上一张").performClick()
+        ui.onNodeWithContentDescription("上一张").performClick()
+        ui.onNodeWithContentDescription("大图").assertIsDisplayed()
+        ui.onNodeWithContentDescription("关闭预览").performClick()
+        assertEquals(y, stop(), 1f)
+        assertEquals(before, ui.runOnIdle { reader.journey.session!!.last })
+        assertEquals(3, external().size)
+        assertFalse(images.receivedCredentials)
+        println("Media return paragraph $y to ${stop()}, external requests ${external()}")
+    }
+
+    @Test fun automaticAndTextOnlyModesRespectFoldsRedirectsAndEncryptedPreferences() {
+        val reader = start()
+        policy("自动加载")
+        ui.waitUntil(10_000) { external().containsAll(listOf("/dusk.png", "/retry.png")) }
+        // The inline pictures make the first post taller. The LazyColumn may dispose the
+        // second post before it loads, so explicitly bring its redirect into the viewport.
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("喜欢第一张。"))
+        ui.onNodeWithText("喜欢第一张。").assertIsDisplayed()
+        ui.waitUntil(10_000) { "/redirect.png" in external() }
+        ui.waitForIdle()
+        assertEquals(setOf("/dusk.png", "/retry.png", "/redirect.png"), external().toSet())
+        ui.onNodeWithText("拍摄笔记").performScrollTo().performClick()
+        ui.waitUntil(10_000) { "/inside.png" in external() }
+        assertFalse("/locked.png" in external())
+        assertFalse("/unrequested.png" in external())
+        assertFalse(images.receivedCredentials)
+        policy("纯文字")
+        ui.waitUntil(10_000) { reader.library.imagePolicy.value == ImagePolicy.TextOnly }
+        ui.onAllNodesWithText("[图片]")[0].assertExists()
+        val profile = runBlocking { AccountRecords(forum.files, forum.files.accountSlot(71)).read() }
+        assertEquals(ImagePolicy.TextOnly, profile.preferences.images)
+        images.paths.clear()
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(10_000) { reader.reading.state.value.value != null }
+        ui.onNodeWithText("[表情][表情]", substring = true).assertIsDisplayed()
+        assertTrue(images.paths.isEmpty())
+        policy("按需加载")
+        ui.waitUntil(10_000) { reader.library.imagePolicy.value == ImagePolicy.OnDemand }
+        ui.onAllNodesWithText("加载图片")[0].assertIsDisplayed()
+        assertTrue(external().isEmpty())
+    }
+
+    @Test fun inlineLinksCopyAndRefreshRespectVisibilityAndKeepTheLastGoodSnapshot() {
+        val reader = start()
+        fun copy(): String {
+            ui.onAllNodesWithContentDescription("复制本楼正文")[0].performClick()
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            return ui.runOnIdle { context.getSystemService(ClipboardManager::class.java)!!.primaryClip!!.getItemAt(0).text.toString() }
+        }
+        val first = copy()
+        assertTrue(first.startsWith("沿着山脊走到日落，差点错过刚好赶上！[表情][表情]\n也欢迎去示例版看看。"))
+        assertTrue("光线变化得真快。\n日落后再等一会儿。\n山谷里还留着一点暖色。" in first)
+        assertTrue("慢快门" !in first && "不可见" !in first && "https" !in first)
+        ui.onNodeWithText("拍摄笔记").performClick()
+        assertTrue("拍摄笔记\n慢快门，使用三脚架。\n[图片]\n权限不足" in copy())
+        ui.onNodeWithText("外部参考", substring = true).performScrollTo().performFirstLinkClick()
+        ui.onNodeWithText("https://example.org/notes").assertIsDisplayed()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText("也欢迎去", substring = true).performScrollTo().performFirstLinkClick()
+        ui.waitUntil(10_000) { reader.listing.state.value.value != null }
+        assertEquals(1L, reader.navigation.value.board?.id)
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.waitUntil(10_000) { reader.reading.state.value.value != null }
+        ui.onNodeWithText("第一张 · 暮色").assertIsDisplayed()
+        val cached = reader.reading.state.value.value
+        forum.customPage = { _, _ -> MEDIA_PAGE.replace("k_flr_body", "changed_body") }
+        ui.onNodeWithContentDescription("刷新").performClick()
+        ui.waitUntil(10_000) { reader.reading.state.value.problem == Problem.Changed }
+        assertEquals(cached, reader.reading.state.value.value)
+        assertTrue(external().isEmpty())
+    }
+
+    @Test fun longLinkAndNestedQuotesWrapAt320DpWithDoubleFontSize() {
+        val long = "word".repeat(45)
+        forum.customPage = { _, _ -> MEDIA_PAGE.replace("第一张 · 暮色", "<a href='https://example.org/'>$long</a>") }
+        start(narrow = true)
+        for (part in listOf("沿着山脊", "日落后", long)) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            ui.onNodeWithText(part, substring = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertFalse(layout.didOverflowWidth)
+            assertTrue(layout.size.width <= (320 * ui.density.density).toInt())
+            if (part == long) assertTrue(layout.lineCount >= 5)
+        }
+        assertTrue(external().isEmpty())
+    }
+}

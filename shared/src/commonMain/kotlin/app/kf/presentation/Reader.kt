@@ -63,6 +63,18 @@ internal class Reader(
         listing.open(PageKey.Listing(board.id))
     }
 
+    fun followBoard(key: PageKey.Listing, label: String) {
+        val current = route.value
+        if (current.topic == null) return
+        val board = home.state.value.value?.boards?.firstOrNull { it.id == key.boardId }
+            ?: Board(key.boardId, label.take(100), "")
+        val pages = listing.state.value
+        val parent = pages.pages.firstOrNull { it.number == pages.focus }?.key as? PageKey.Listing
+        journey.visitBoard(BoardOrigin(current.board, parent))
+        route.value = current.copy(topic = null, board = board, step = 0)
+        listing.open(key)
+    }
+
     fun open(topic: Topic) = enter(topic, resume = false)
     fun resume(topic: Topic) = enter(topic, resume = true)
 
@@ -80,9 +92,15 @@ internal class Reader(
                 if (current.board != null) listing.resume() else if (current.tab != Tab.Saved) home.resume()
             }
             current.board != null -> {
-                route.value = current.copy(board = null)
+                val origin = journey.boardOrigin()
                 listing.reset()
-                home.resume()
+                route.value = current.copy(board = origin?.parent)
+                if (origin != null) {
+                    origin.parent?.let {
+                        listing.open(origin.page ?: PageKey.Listing(it.id), paused = true)
+                    }
+                    journey.back(fromBoard = true)
+                } else if (current.tab != Tab.Saved) home.resume()
             }
             else -> select(Tab.Feed)
         }

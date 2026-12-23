@@ -1,6 +1,8 @@
 package app.kf.site
 
 import app.kf.domain.Block
+import app.kf.domain.BodyLink
+import app.kf.domain.InlineSpan
 import app.kf.domain.ForumFailure
 import app.kf.domain.ForumPage
 import app.kf.domain.PageKey
@@ -49,9 +51,10 @@ class ForumParserTest {
         val page = ForumParser.parse(read, Samples.Reading) as ForumPage.Reading
         assertEquals(0, page.posts.single().number)
         val content = page.posts.single().content
-        assertEquals(Block.Quote("引用示例"), content[0])
-        assertEquals(Block.Text("第一行\n第二行\uFFFC", listOf("${ROOT}000/post/sample.gif")), content[1])
-        assertEquals("参考", assertIs<Block.Link>(content[2]).label)
+        assertEquals(Block.Quote(content = listOf(Block.Text("引用示例"))), content[0])
+        assertEquals(Block.Text("第一行\n第二行\uFFFC 参考", listOf("${ROOT}000/post/sample.gif"),
+            listOf(InlineSpan(9, 11, link = BodyLink.External("https://example.org/")))), content[1])
+        assertEquals(2, content.size)
         assertEquals("${ROOT}read.php?tid=2&sf=abc&fpage=0&page=2", page.next?.address())
         assertNull((ForumParser.parse(read.copy(page = 2), Samples.Reading) as ForumPage.Reading).next)
     }
@@ -60,7 +63,7 @@ class ForumParserTest {
         val html = "<div class=k_flr></div>" + Samples.Reading.replace("第一行",
             "<script>alert()</script><section>保留</section><a href='javascript:run()'>安全</a>")
         val result = ForumParser.parse(read, html) as ForumPage.Reading
-        assertEquals("保留安全\n第二行\uFFFC", result.posts.single().content.filterIsInstance<Block.Text>().single().value)
+        assertEquals("保留安全\n第二行\uFFFC 参考", result.posts.single().content.filterIsInstance<Block.Text>().single().value)
     }
 
     @Test fun identifiesLossOfSessionOrSchema() {

@@ -44,7 +44,7 @@ internal object ForumParser {
 
     fun parse(key: PageKey, html: String, checkOwner: (Long?) -> Unit = {}): ForumPage {
         val doc = Ksoup.parse(html)
-        if (doc.selectFirst(loginForm) != null) fail(doc, Problem.Expired)
+        if (doc.select(loginForm).any { it.closest(".k_flr_body") == null }) fail(doc, Problem.Expired)
         val page = when (key) {
             PageKey.Home -> home(doc)
             is PageKey.Listing -> listing(doc, key)
@@ -112,13 +112,18 @@ internal object ForumParser {
 
     private fun reading(doc: Document, key: PageKey.Read): ForumPage.Reading {
         val posts = doc.select(".k_flr").mapNotNull { floor ->
-            val body = floor.selectFirst(".k_flr_body") ?: return@mapNotNull null
+            if (floor.closest(".k_flr_body") != null) return@mapNotNull null
+            val body = floor.selectFirst(".k_flr_body")?.takeIf { it.closest(".k_flr") === floor } ?: return@mapNotNull null
             val number = floor.selectFirst(".k_flr_no")?.attr("data-no")?.toIntOrNull()?.takeIf { it >= 0 }
             val author = floor.select("a.k_flr_name[href]").singleOrNull { it.closest(".k_flr_body") == null }
             Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body),
                 floor.attr("id").postId(), author?.attr("href")?.authorId())
         }
-        if (posts.isEmpty()) fail(doc)
+        if (posts.isEmpty()) {
+            // A permission notice inside a damaged post is not a denial for the whole topic.
+            if (doc.selectFirst(".k_flr, .k_flr_body") != null) throw ForumFailure(Problem.Changed)
+            fail(doc)
+        }
         val candidates = doc.select(".pages a[href]").mapNotNull { link ->
             if (link.closest(".k_flr, .k_thlist") != null) return@mapNotNull null
             val url = link.attr("href").route("read.php") ?: return@mapNotNull null

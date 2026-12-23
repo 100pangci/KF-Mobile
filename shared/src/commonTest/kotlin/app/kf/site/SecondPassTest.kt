@@ -123,7 +123,7 @@ class SecondPassTest {
             .replace("</fieldset>示例正文", "</fieldset></blockquote>示例正文")
         assertNull(assertIs<Block.Quote>(parse(nested).content.first()).target)
         val link = parse(reply.replace("示例正文", "<a href='$url'>另一主题</a>")).content.last()
-        assertEquals(quote(url), assertIs<Block.TopicLink>(link).target)
+        assertEquals(BodyLink.Discussion(quote(url)!!), assertIs<Block.Text>(link).spans.single().link)
     }
 
     @Test fun menuSearchAndFiltersCannotBecomeTopicsOrTheNextUnfilteredPage() {
@@ -145,25 +145,29 @@ class SecondPassTest {
             val result = ForumParser.parse(read, (reply + noNumber).replace("k_selftip", tip)) as ForumPage.Reading
             assertEquals(listOf(30, null), result.posts.map { it.number })
             for (post in result.posts) {
-                assertEquals(listOf<Block>(Block.Quote("示例引用 第二行"), Block.Text("示例正文")), post.content)
+                assertEquals(listOf<Block>(Block.Quote(content = listOf(Block.Text("示例引用\n第二行"))), Block.Text("示例正文")), post.content)
             }
         }
     }
 
-    @Test fun nonQuoteFieldsetCurrentlyKeepsTextButLosesTheDestination() {
+    @Test fun nonQuoteFieldsetKeepsTextAndDestination() {
         val html = reply.replace("Quote:", "普通说明").replace("示例引用<br>第二行", "<a href='https://example.org/'>链接</a>")
         val content = (ForumParser.parse(read, html) as ForumPage.Reading).posts.single().content
-        assertTrue("链接" in assertIs<Block.Text>(content.first()).value)
-        assertTrue(content.none { it is Block.Link })
+        val text = assertIs<Block.Text>(content.single())
+        assertEquals("普通说明\n链接\n示例正文", text.value)
+        assertEquals(BodyLink.External("https://example.org/"), text.spans.single().link)
     }
 
-    @Test fun nestedQuoteAndInlineMediaCurrentlyFlattenToOneTextBlock() {
-        // Mutation, not an observed nested quote. The adapter loses hierarchy and inline images here.
+    @Test fun nestedQuoteKeepsItsOwnInlineMedia() {
+        // Synthetic nested quote around an observed type of inline image.
         val nested = "<blockquote>内层<img src='000/post/example.gif'></blockquote>"
         val html = reply.replace("示例引用", "外层$nested")
         val content = (ForumParser.parse(read, html) as ForumPage.Reading).posts.single().content
         val quote = assertIs<Block.Quote>(content.first())
-        assertTrue("外层" in quote.value && "内层" in quote.value)
+        assertEquals(Block.Text("外层"), quote.blocks.first())
+        val inner = assertIs<Block.Quote>(quote.blocks[1])
+        assertEquals(Block.Text("内层\uFFFC", listOf("${ROOT}000/post/example.gif")), inner.blocks.single())
+        assertEquals(Block.Text("第二行"), quote.blocks.last())
         assertEquals(Block.Text("示例正文"), content.last())
         assertEquals(2, content.size)
     }

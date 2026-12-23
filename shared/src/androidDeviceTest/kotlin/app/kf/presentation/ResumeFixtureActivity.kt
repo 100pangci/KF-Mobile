@@ -8,12 +8,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.kf.data.AndroidFiles
 import app.kf.site.ForumClient
 import app.kf.site.Samples
 import app.kf.ui.KfApp
+import app.kf.ui.LocalMediaClient
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -32,7 +34,9 @@ class ResumeFixtureActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { KfApp(holder.model) { enabled, back -> BackHandler(enabled, back) } }
+        setContent { CompositionLocalProvider(LocalMediaClient provides holder.images.client) {
+            KfApp(holder.model) { enabled, back -> BackHandler(enabled, back) }
+        } }
     }
     override fun onStart() {
         super.onStart()
@@ -46,6 +50,7 @@ class ResumeFixtureActivity : ComponentActivity() {
 }
 
 class FixtureModel(app: Application) : AndroidViewModel(app) {
+    internal val images = OfflineImages()
     private val network = app.getSystemService(ConnectivityManager::class.java)!!
     private val files = AndroidFiles(app)
     private val returning = files.hasSessionData()
@@ -56,7 +61,8 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
                 "/login.php" -> if (request.method == HttpMethod.Get) respond(Samples.Login) else respond(
                     "<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>跳转</a>",
                     headers = headersOf(HttpHeaders.SetCookie, "sample=fixture; Secure; Max-Age=3600; Path=/"))
-                "/index.php" -> respond("<div class=topmenuo><a href='profile.php?action=show&amp;uid=71'>我的资料</a></div>" + Samples.Home)
+                "/index.php" -> respond("<div class=topmenuo><a href='profile.php?action=show&amp;uid=71'>我的资料</a></div>" + Samples.Home + MEDIA_HOME)
+                "/thread.php" -> respond(Samples.Listing.substringBefore("<ul class=\"pages\"").replace("顶", ""))
                 "/read.php" -> respond(fixturePage(request.url.parameters["tid"]!!.toLong(),
                     request.url.parameters["page"]?.toInt() ?: 1, returning))
                 else -> error("Unexpected test route")
@@ -72,6 +78,10 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
 }
 
 internal fun fixturePage(topicId: Long, page: Int, revised: Boolean) = buildString {
+    if (topicId == 4L) {
+        append(MEDIA_PAGE)
+        return@buildString
+    }
     if (topicId == 3L) {
         append("<h1 class=k_head_title>另一示例主题</h1>")
         append("<div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>跨主题目标</div></div>")
