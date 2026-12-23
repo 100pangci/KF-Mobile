@@ -230,7 +230,9 @@ class MediaDeviceTest {
             // The disposable emulator can leave the launcher or notification shade on top
             // of a resumed activity. Only move this instrumentation's own task to the front.
             val collapse = automation.executeShellCommand("cmd statusbar collapse")
-            android.os.ParcelFileDescriptor.AutoCloseInputStream(collapse).use { it.readBytes() }
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(collapse).use { stream ->
+                while (stream.read() != -1) { /* Drain the command before requesting focus. */ }
+            }
             ui.runOnUiThread {
                 val manager = requireNotNull(host.context.getSystemService(android.app.ActivityManager::class.java))
                 manager.appTasks.singleOrNull { it.taskInfo?.topActivity?.packageName == host.context.packageName }?.moveToFront()
