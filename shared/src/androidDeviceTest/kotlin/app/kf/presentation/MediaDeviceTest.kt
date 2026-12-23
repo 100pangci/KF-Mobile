@@ -233,7 +233,7 @@ class MediaDeviceTest {
             android.os.ParcelFileDescriptor.AutoCloseInputStream(collapse).use { it.readBytes() }
             ui.runOnUiThread {
                 val manager = requireNotNull(host.context.getSystemService(android.app.ActivityManager::class.java))
-                manager.appTasks.singleOrNull { it.taskInfo.topActivity?.packageName == host.context.packageName }?.moveToFront()
+                manager.appTasks.singleOrNull { it.taskInfo?.topActivity?.packageName == host.context.packageName }?.moveToFront()
             }
         }
         fun copy(): String {
