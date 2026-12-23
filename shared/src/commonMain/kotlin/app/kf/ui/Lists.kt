@@ -19,9 +19,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.domain.Problem
 import app.kf.domain.Topic
-import app.kf.presentation.Load
 import app.kf.presentation.Reader
-import kotlinx.coroutines.flow.first
+import app.kf.presentation.topicRows
 
 @Composable
 internal fun FeedScreen(reader: Reader) {
@@ -86,27 +85,20 @@ internal fun BoardsScreen(reader: Reader) {
 @Composable
 internal fun ListingScreen(reader: Reader) {
     val load by reader.listing.state.collectAsStateWithLifecycle()
-    val page = load.value ?: return
-    val list = rememberLazyListState()
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val pinned = remember(page) { page.topics.filter { it.pinned } }
-    val regular = remember(page) { page.topics.filterNot { it.pinned } }
-    Prefetch(list, page.next, load, reader::moreTopics)
-    LazyColumn(Modifier.fillMaxSize(), state = list) {
-        if (pinned.isNotEmpty()) {
-            item("pinned") {
-                Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
-                    .clickable { expanded = !expanded }.heightIn(min = 48.dp).padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("置顶主题  ${pinned.size}", Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text(if (expanded) "收起" else "展开", color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
-                }
-            }
-            if (expanded) topicItems(pinned, reader::open)
+    val topics = remember(load.pages) { load.pages.topicRows() }
+    val pinned = remember(topics) { topics.rows.filter { it.item.pinned } }
+    val regular = remember(topics) { topics.copy(rows = topics.rows.filterNot { it.item.pinned }) }
+    val heading: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .clickable { expanded = !expanded }.heightIn(min = 48.dp).padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("置顶主题  ${pinned.size}", Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(if (expanded) "收起" else "展开", color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
         }
-        topicItems(regular, reader::open)
-        item("more") { Pagination(load, page.next != null, reader::moreTopics, reader.listing::retry) }
     }
+    PagedColumn(reader.listing, load, regular, header = if (pinned.isEmpty()) null else heading,
+        leading = if (expanded) pinned else emptyList()) { TopicItem(it, reader::open) }
 }
 
 @Composable
@@ -117,26 +109,31 @@ internal fun SavedScreen(topics: List<Topic>, open: (Topic) -> Unit) {
 
 private fun LazyListScope.topicItems(topics: List<Topic>, open: (Topic) -> Unit) {
     items(topics, key = { it.ref.id }, contentType = { "topic" }) { topic ->
-        val colors = MaterialTheme.colorScheme
-        Column(Modifier.fillMaxWidth().clickable { open(topic) }.padding(horizontal = 18.dp, vertical = 13.dp)) {
-            Text(topic.title, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium,
-                fontSize = 16.sp, lineHeight = 23.sp, letterSpacing = 0.sp)
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                topic.category?.let {
-                    Text(it, color = colors.primary, style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.widthIn(max = 100.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Text(listOfNotNull(topic.author, topic.activity).joinToString("  ·  "), Modifier.weight(1f),
-                    color = colors.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                topic.replies?.let {
-                    Glyph(Symbol.Chat, size = 15, tint = colors.onSurfaceVariant)
-                    Text("$it", fontSize = 12.sp, color = colors.onSurfaceVariant)
-                }
+        TopicItem(topic, open)
+    }
+}
+
+@Composable
+private fun TopicItem(topic: Topic, open: (Topic) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().clickable { open(topic) }.padding(horizontal = 18.dp, vertical = 13.dp)) {
+        Text(topic.title, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium,
+            fontSize = 16.sp, lineHeight = 23.sp, letterSpacing = 0.sp)
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            topic.category?.let {
+                Text(it, color = colors.primary, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.widthIn(max = 100.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(listOfNotNull(topic.author, topic.activity).joinToString("  ·  "), Modifier.weight(1f),
+                color = colors.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            topic.replies?.let {
+                Glyph(Symbol.Chat, size = 15, tint = colors.onSurfaceVariant)
+                Text("$it", fontSize = 12.sp, color = colors.onSurfaceVariant)
             }
         }
-        DividerInset()
     }
+    DividerInset()
 }
 
 @Composable
@@ -156,29 +153,5 @@ internal fun Failure(issue: Problem, retry: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically) {
         Text(issue.message, Modifier.weight(1f).padding(vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
         TextButton(retry) { Text("重试") }
-    }
-}
-
-@Composable
-internal fun Prefetch(list: LazyListState, next: Any?, load: Load<*>, more: () -> Unit) {
-    LaunchedEffect(list, next, load.busy, load.problem) {
-        if (next == null || load.busy || load.problem != null) return@LaunchedEffect
-        snapshotFlow {
-            val layout = list.layoutInfo
-            layout.totalItemsCount > 0 && (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 4
-        }.first { it }
-        more()
-    }
-}
-
-@Composable
-internal fun Pagination(load: Load<*>, more: Boolean, next: () -> Unit, retry: () -> Unit) {
-    Box(Modifier.fillMaxWidth().heightIn(min = 64.dp), contentAlignment = Alignment.Center) {
-        when {
-            load.appending && load.problem != null -> Failure(load.problem, retry)
-            load.busy -> CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-            more -> TextButton(next) { Text("加载下一页") }
-            else -> Hint("已读到末尾")
-        }
     }
 }

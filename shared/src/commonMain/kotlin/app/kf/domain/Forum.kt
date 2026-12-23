@@ -32,10 +32,22 @@ sealed interface Block {
 }
 
 @Serializable
-data class Post(val number: Int?, val author: String?, val time: String?, val content: List<Block>)
+sealed interface PostId {
+    @Serializable data object Original : PostId
+    @Serializable data class Reply(val id: Long) : PostId
+}
+
+@Serializable
+data class Post(
+    val number: Int?, val author: String?, val time: String?, val content: List<Block>,
+    val id: PostId? = null,
+)
 
 @Serializable
 sealed interface ForumPage {
+    val previous: PageKey? get() = null
+    val next: PageKey? get() = null
+
     @Serializable data class Home(
         val boards: List<Board>,
         val feed: List<Topic>,
@@ -43,19 +55,31 @@ sealed interface ForumPage {
         val promoted: List<Topic>,
     ) : ForumPage
 
-    @Serializable data class Threads(val topics: List<Topic>, val next: PageKey.Listing?) : ForumPage
+    @Serializable data class Threads(
+        val topics: List<Topic>, override val next: PageKey.Listing?, override val previous: PageKey.Listing? = null,
+    ) : ForumPage
     @Serializable data class Reading(
-        val title: String?, val board: String?, val posts: List<Post>, val next: PageKey.Read?,
+        val title: String?, val board: String?, val posts: List<Post>, override val next: PageKey.Read?,
+        override val previous: PageKey.Read? = null,
     ) : ForumPage
 }
 
 sealed interface PageKey {
     val cacheKey: String
-    data object Home : PageKey { override val cacheKey = "home" }
-    @Serializable data class Listing(val boardId: Long, val page: Int = 1) : PageKey {
+    val page: Int
+    data object Home : PageKey {
+        override val cacheKey = "home"
+        override val page = 1
+    }
+    @Serializable data class Listing(
+        val boardId: Long, override val page: Int = 1, internal val explicitFirst: Boolean = false,
+    ) : PageKey {
         override val cacheKey get() = "b:$boardId:$page"
     }
-    @Serializable data class Read(val topic: TopicRef, val page: Int = 1, internal val origin: Int? = null) : PageKey {
+    @Serializable data class Read(
+        val topic: TopicRef, override val page: Int = 1, internal val origin: Int? = null,
+        internal val blankToRead: Boolean = false, internal val explicitFirst: Boolean = false,
+    ) : PageKey {
         override val cacheKey get() = "r2:${topic.id}:$page"
     }
 }

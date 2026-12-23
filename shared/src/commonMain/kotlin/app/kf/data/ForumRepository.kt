@@ -8,8 +8,11 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,16 +24,21 @@ internal class ForumRepository(
     private val fetch: suspend (PageKey) -> ForumPage,
     private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
-    private class Flight(val task: Deferred<Result<ForumPage>>, var listeners: Int = 0)
+    private class Flight(val task: Deferred<Result<Snapshot>>, var listeners: Int = 0)
     private val pending = mutableMapOf<String, Flight>()
     private val memory = linkedMapOf<String, Snapshot>()
     private val mutex = Mutex()
 
-    suspend fun store(key: PageKey, data: ForumPage) {
+    suspend fun store(key: PageKey, data: ForumPage): Snapshot {
+        currentCoroutineContext().ensureActive()
         val snapshot = Snapshot(data, now())
         disk.put(key.cacheKey, snapshot)
+        currentCoroutineContext().ensureActive()
         mutex.withLock { remember(key.cacheKey, snapshot) }
+        return snapshot
     }
+
+    internal suspend fun memoryPageCount() = mutex.withLock { memory.size }
 
     private fun remember(id: String, value: Snapshot) {
         memory.remove(id)
@@ -38,11 +46,14 @@ internal class ForumRepository(
         if (memory.size > 24) memory.remove(memory.keys.first())
     }
 
-    fun pages(key: PageKey, force: Boolean = false, includeCached: Boolean = true): Flow<ForumPage> = flow {
+    fun pages(key: PageKey, force: Boolean = false, includeCached: Boolean = true): Flow<ForumPage> =
+        snapshots(key, force, includeCached).map { it.page }
+
+    fun snapshots(key: PageKey, force: Boolean = false, includeCached: Boolean = true): Flow<Snapshot> = flow {
         val id = key.cacheKey
         val cached = if (force && !includeCached) null else lookup(id)
         if (cached != null) {
-            if (includeCached) emit(cached.page)
+            if (includeCached) emit(cached)
             val ttl = when (key) {
                 PageKey.Home -> 120_000L
                 is PageKey.Listing -> 180_000L
@@ -54,7 +65,7 @@ internal class ForumRepository(
             pending.getOrPut(id) {
                 Flight(scope.async(start = CoroutineStart.LAZY) {
                     try {
-                        Result.success(fetch(key).also { store(key, it) })
+                        Result.success(store(key, fetch(key)))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

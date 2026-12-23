@@ -5,13 +5,13 @@ import app.kf.domain.ForumFailure
 import app.kf.domain.ForumPage
 import app.kf.domain.PageKey
 import app.kf.domain.Post
+import app.kf.domain.PostId
 import app.kf.domain.Problem
 import app.kf.domain.Topic
 import com.fleeksoft.ksoup.Ksoup
 import com.fleeksoft.ksoup.nodes.Document
 import com.fleeksoft.ksoup.nodes.Element
 import io.ktor.http.Parameters
-import io.ktor.http.Url
 
 internal object ForumParser {
     private const val loginForm = "form[name=login]"
@@ -107,28 +107,32 @@ internal object ForumParser {
             )
         }.distinctBy { it.ref.id }
         if (topics.isEmpty()) fail(doc)
-        val next = doc.next("thread.php", key.page).firstOrNull { it.number("fid") == key.boardId &&
-            it.parameters.names().all { name -> name == "page" || name == "fid" }
-        }?.let { key.copy(page = key.page + 1) }
-        return ForumPage.Threads(topics, next)
+        val links = doc.neighbors("thread.php", key)
+        return ForumPage.Threads(topics, links[key.page + 1], links[key.page - 1])
     }
 
     private fun reading(doc: Document, key: PageKey.Read): ForumPage.Reading {
         val posts = doc.select(".k_flr").mapNotNull { floor ->
             val body = floor.selectFirst(".k_flr_body") ?: return@mapNotNull null
-            val number = floor.selectFirst(".k_flr_no")?.attr("data-no")?.toIntOrNull()
-            Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body))
+            val number = floor.selectFirst(".k_flr_no")?.attr("data-no")?.toIntOrNull()?.takeIf { it >= 0 }
+            val id = when (val raw = floor.attr("id")) {
+                "pidtpc" -> PostId.Original
+                else -> replyId.matchEntire(raw)?.groupValues?.get(1)?.toLongOrNull()?.let(PostId::Reply)
+            }
+            Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body), id)
         }
         if (posts.isEmpty()) fail(doc)
-        val next = doc.next("read.php", key.page).firstNotNullOfOrNull { url ->
-            val ref = url.topicRef()?.takeIf { it.id == key.topic.id } ?: return@firstNotNullOfOrNull null
-            PageKey.Read(ref, key.page + 1, url.parameters["fpage"]?.toIntOrNull())
-        }
-        return ForumPage.Reading(doc.label("h1.k_head_title"), doc.label(".k_head_crumb"), posts, next)
+        val links = doc.neighbors("read.php", key)
+        return ForumPage.Reading(doc.label("h1.k_head_title"), doc.label(".k_head_crumb"), posts,
+            links[key.page + 1], links[key.page - 1])
     }
 
-    private fun Document.next(path: String, page: Int): Sequence<Url> = select(".pages a[href]").asSequence()
-        .mapNotNull { it.attr("href").route(path) }.filter { it.parameters["page"]?.toIntOrNull() == page + 1 }
+    private val replyId = Regex("pid([1-9][0-9]*)")
+
+    private inline fun <reified K : PageKey> Document.neighbors(path: String, key: K): Map<Int, K?> =
+        select(".pages a[href]").asSequence().filter { it.closest(".k_flr, .k_thlist") == null }
+            .mapNotNull { it.attr("href").route(path)?.neighbor(key) as? K }.distinct()
+            .groupBy { it.page }.mapValues { it.value.singleOrNull() }
 
     private fun Element.ref() = attr("href").route("read.php")?.topicRef()
     private fun Element.label(selector: String) = selectFirst(selector)?.text()?.nonEmpty()

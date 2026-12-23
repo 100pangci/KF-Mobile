@@ -3,9 +3,6 @@ package app.kf.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -27,6 +24,7 @@ import app.kf.domain.Block
 import app.kf.domain.Post
 import app.kf.domain.Topic
 import app.kf.presentation.Reader
+import app.kf.presentation.postRows
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.CachePolicy
@@ -35,27 +33,21 @@ import coil3.request.ImageRequest
 @Composable
 internal fun TopicScreen(reader: Reader, topic: Topic) {
     val load by reader.reading.state.collectAsStateWithLifecycle()
-    val page = load.value
-    val list = rememberLazyListState()
-    Prefetch(list, page?.next, load, reader::morePosts)
-    LazyColumn(Modifier.fillMaxSize(), state = list) {
-        item("heading") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
-                (page?.board ?: topic.category)?.let {
-                    Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                    Spacer(Modifier.height(6.dp))
-                }
-                Text(page?.title ?: topic.title, fontSize = 21.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold)
+    val page = load.pages.firstOrNull()?.data
+    val rows = remember(load.pages) { load.pages.postRows() }
+    val heading: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
+            (page?.board ?: topic.category)?.let {
+                Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.height(6.dp))
             }
-            DividerInset()
+            Text(page?.title ?: topic.title, fontSize = 21.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold)
         }
-        if (page != null) {
-            itemsIndexed(page.posts, key = { i, post -> "floor-$i-${post.number}" }, contentType = { _, _ -> "post" }) { _, post ->
-                PostContent(post, reader)
-                DividerInset()
-            }
-            item("more") { Pagination(load, page.next != null, reader::morePosts, reader.reading::retry) }
-        }
+        DividerInset()
+    }
+    PagedColumn(reader.reading, load, rows, header = if (load.previous == null) heading else null) { post ->
+        PostContent(post, reader)
+        DividerInset()
     }
 }
 

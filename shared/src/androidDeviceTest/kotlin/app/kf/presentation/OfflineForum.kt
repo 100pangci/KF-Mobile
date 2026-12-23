@@ -25,7 +25,14 @@ internal class OfflineForum : AutoCloseable {
     @Volatile var homeStatus = HttpStatusCode.OK
     @Volatile var verifiedLegacyCookie = false
     @Volatile var revision = 1
-    @Volatile var omitFirstReply = false
+    @Volatile var pageCount = 3
+    val readRequests = java.util.concurrent.CopyOnWriteArrayList<Int>()
+    val boardRequests = java.util.concurrent.CopyOnWriteArrayList<Int>()
+    @Volatile var longBoard = false
+    @Volatile var insertTopic = false
+    @Volatile var overlapThird = false
+    @Volatile var legacyFloors = false
+    @Volatile var omitFloor: Int? = null
     @Volatile var onRead: suspend () -> Unit = {}
     var model = newModel()
         private set
@@ -42,11 +49,17 @@ internal class OfflineForum : AutoCloseable {
                     val menu = uid?.let { "<div class=topmenuo><a href='profile.php?action=show&amp;uid=$it'>我的资料</a></div>" }.orEmpty()
                     respond(menu + Samples.Home, homeStatus)
                 }
-                "/thread.php" -> respond(Samples.Listing.replace("顶", "").substringBefore("<ul class=\"pages\""))
+                "/thread.php" -> {
+                    val number = request.url.parameters["page"]?.toInt() ?: 1
+                    boardRequests += number
+                    respond(if (longBoard) listing(number) else Samples.Listing.replace("顶", "").substringBefore("<ul class=\"pages\""))
+                }
                 "/read.php" -> {
+                    val number = request.url.parameters["page"]?.toInt() ?: 1
+                    readRequests += number
                     onRead()
                     if (expire) respond("", HttpStatusCode.Unauthorized)
-                    else respond(reading(request.url.parameters["page"]?.toInt() ?: 1))
+                    else respond(reading(number))
                 }
                 else -> error("Unexpected path in offline test")
             }
@@ -54,16 +67,38 @@ internal class OfflineForum : AutoCloseable {
         ForumClient(session, persist, HttpClient(engine) { followRedirects = false })
     }
 
-    private fun reading(page: Int) = buildString {
+    private fun listing(page: Int) = buildString {
         require(page in 1..3)
+        append("<table class=k_thlist>")
+        fun topicRow(id: Int, title: String, pinned: Boolean = false) {
+            append("<tr><td><a class=k_tt href='read.php?tid=$id&amp;sf=abc'>$title</a></td>")
+            if (pinned) append("<td><span class=k_statusmark>顶</span></td>")
+            append("</tr>")
+        }
+        topicRow(500, "置顶示例", pinned = true)
+        if (page == 2) topicRow(502, "第二页置顶", pinned = true)
+        if (page == 3 && insertTopic) topicRow(501, "版块新主题")
+        for (i in (page - 1) * 18 + 1..page * 18) topicRow(if (i == 40) 2 else 100 + i, "讨论 $i")
+        append("</table><div class=pages>")
+        if (page > 1) append("<a href='thread.php?fid=1&amp;page=${page - 1}'>上一页</a>")
+        if (page < 3) append("<a href='thread.php?fid=1&amp;page=${page + 1}'>下一页</a>")
+        append("</div>")
+    }
+
+    private fun reading(page: Int) = buildString {
+        require(page in 1..pageCount)
         append("<h1 class=k_head_title>版本 $revision</h1>")
-        repeat(12) { index ->
-            val number = (page - 1) * 12 + index
-            if (omitFirstReply && number == 1) return@repeat
-            append("<div class=k_flr><div class=k_flr_no data-no=$number></div>")
+        val start = if (page == 3 && overlapThird) 23 else (page - 1) * 12
+        for (number in start until page * 12) {
+            if (number == omitFloor) continue
+            val id = if (number == 0) "pidtpc" else "pid${number + 700}"
+            append("<div class=k_flr")
+            if (!legacyFloors) append(" id=$id")
+            append("><div class=k_flr_no data-no=$number></div>")
             append("<div class=k_flr_body>示例段落 $number<br>第二行<br>第三行</div></div>")
         }
-        if (page < 3) append("<div class=pages><a href='read.php?tid=2&amp;sf=abc&amp;page=${page + 1}'>下一页</a></div>")
+        if (page > 1) append("<div class=pages><a href='read.php?tid=2&amp;sf=abc&amp;page=${page - 1}'>上一页</a></div>")
+        if (page < pageCount) append("<div class=pages><a href='read.php?tid=2&amp;sf=abc&amp;page=${page + 1}'>下一页</a></div>")
     }
 
     suspend fun signIn(name: String = "示例"): Reader = withContext(Dispatchers.Main) {

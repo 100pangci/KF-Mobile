@@ -8,8 +8,12 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.forms.FormDataContent
 import io.ktor.http.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
+import kotlin.time.TimeSource
 
 class ForumClientTest {
     private fun client(engine: MockEngine) = ForumClient(Session(), {}, HttpClient(engine) { followRedirects = false })
@@ -49,6 +53,23 @@ class ForumClientTest {
                 assertEquals(issue, assertFailsWith<ForumFailure> { api.fetch(PageKey.Home) }.problem)
             }
         }
+    }
+
+    @Test fun concurrentPageLoadsUseOneSerialRequestSlotPerInterval() = runTest {
+        val start = TimeSource.Monotonic.markNow()
+        var running = false
+        val engine = MockEngine {
+            assertFalse(running)
+            running = true
+            delay(10)
+            running = false
+            respond(Samples.Home)
+        }
+        client(engine).use { api ->
+            List(3) { async { api.fetch(PageKey.Home) } }.awaitAll()
+        }
+        assertEquals(3, engine.requestHistory.size)
+        assertTrue(start.elapsedNow().inWholeMilliseconds >= 1800L)
     }
 
     @Test fun invalidOrConflictingPagesCannotRotateTheTrustedSession() = runTest {

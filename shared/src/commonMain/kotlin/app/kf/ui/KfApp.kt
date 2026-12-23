@@ -65,13 +65,13 @@ private fun ReaderShell(
         nav.board != null -> reader.listing
         else -> reader.home
     }
-    val load by current.state.collectAsStateWithLifecycle()
+    val load by key(current) { current.state.collectAsStateWithLifecycle() }
     val selected = nav.topic?.let { topic -> favorites.any { it.ref.id == topic.ref.id } } ?: false
     Scaffold(
         modifier = Modifier.safeDrawingPadding(), contentWindowInsets = WindowInsets(0),
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
-            Toolbar(nav, selected, reader, current::refresh, dynamic, toggle, slot, model)
+            Toolbar(nav, selected, reader, current::refresh, load, dynamic, toggle, slot, model)
         },
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = { if (nav.atRoot) NavigationBar(windowInsets = WindowInsets(0)) {
@@ -90,9 +90,9 @@ private fun ReaderShell(
                 if (nav.tab != Tab.Saved || !nav.atRoot) {
                     val status = load
                     Box(Modifier.fillMaxWidth().height(2.dp)) {
-                        if (status.busy && !status.appending) LinearProgressIndicator(Modifier.fillMaxSize())
+                        if (status.focus in status.loading) LinearProgressIndicator(Modifier.fillMaxSize())
                     }
-                    if (!status.appending) status.problem?.let { Failure(it, current::retry) }
+                    if (nav.atRoot || status.pages.isEmpty()) status.problem?.let { Failure(it, current::retry) }
                 }
                 when {
                     nav.topic != null -> TopicScreen(reader, nav.topic)
@@ -119,7 +119,7 @@ private fun ReaderShell(
 }
 
 @Composable
-private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: () -> Unit,
+private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: () -> Unit, load: Load<*>,
                      dynamic: Boolean, toggle: (() -> Unit)?, slot: String?, model: ForumModel) {
     var menu by remember { mutableStateOf(false) }
     var action by remember { mutableStateOf<LocalAction?>(null) }
@@ -139,7 +139,16 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
         }
         Text(title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = if (nav.atRoot) 21.sp else 18.sp,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (!nav.atRoot || nav.tab != Tab.Saved) IconButton(refresh) { Glyph(Symbol.Refresh, "刷新", 22) }
+        val retry = !nav.atRoot && load.value != null && load.problem != null
+        if (retry) {
+            TextButton(refresh) { Text("重试第 ${load.focus} 页", color = colors.error, maxLines = 1) }
+        } else if (!nav.atRoot || nav.tab != Tab.Saved) {
+            if (!nav.atRoot && (load.focus > 1 || load.next != null || load.pages.size > 1)) {
+                Text("第 ${load.focus} 页", Modifier.padding(horizontal = 6.dp), maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            }
+            IconButton(refresh) { Glyph(Symbol.Refresh, "刷新", 22) }
+        }
         if (nav.topic != null) {
             IconButton({ reader.toggle(nav.topic) }) {
                 if (saved) Glyph(Symbol.Saved, "取消收藏", tint = colors.primary) else Glyph(Symbol.Save, "收藏到本机")

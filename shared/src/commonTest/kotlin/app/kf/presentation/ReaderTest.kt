@@ -36,8 +36,7 @@ class ReaderTest {
         title, board.title, numbers.map { Post(it, null, null, emptyList()) }, next?.let { PageKey.Read(topic.ref, it) },
     )
 
-    // v0.1 baseline. Change the success expectation when refresh starts replacing individual pages.
-    @Test fun refreshingThreePagesCurrentlyDropsTheReadingPositionOnSuccess() = runTest {
+    @Test fun refreshingTheThirdPagePreservesBothNeighborsAndUnknownRows() = runTest {
         val store = Memory()
         val requests = mutableListOf<Int>()
         var offline = false
@@ -48,50 +47,75 @@ class ReaderTest {
             when (key.page) {
                 1 -> page(0, 1, next = 2, title = if (requests.size == 1) "旧标题" else "新标题")
                 2 -> page(1, 2, null, next = 3)
-                3 -> page(2, null, 4, 5)
+                3 -> if (requests.size == 3) page(2, null, 4, 5) else page(2, null, 4, 5, 6, title = "新标题")
                 else -> fail("Unexpected page")
             }
         }), store) { fail("Unexpected logout") }
 
         reader.open(topic)
         runCurrent()
-        repeat(2) { reader.morePosts(); runCurrent() }
+        repeat(2) { reader.reading.next(); runCurrent() }
+        reader.reading.viewport(3)
         val state = reader.reading.state
-        val merged = assertNotNull(state.value.value)
-        assertEquals(listOf(0, 1, 2, null, null, 4, 5), merged.posts.map { it.number })
+        val merged = state.value.pages
+        assertEquals(listOf(0, 1, 2, null, null, 4, 5), merged.postRows().rows.map { it.item.number })
         assertEquals(listOf(1, 2, 3), requests)
 
         offline = true
         reader.reading.refresh()
         runCurrent()
         assertEquals(Problem.Offline, state.value.problem)
-        assertEquals(merged, state.value.value)
+        assertEquals(merged, state.value.pages)
         offline = false
-        reader.reading.refresh()
+        reader.recoverOfflinePages()
+        reader.reading.refresh() // The same in-flight request satisfies both events.
         runCurrent()
         assertNull(state.value.problem)
-        assertEquals(page(0, 1, next = 2, title = "新标题"), state.value.value)
-        assertEquals(listOf(1, 2, 3, 1, 1), requests)
+        assertEquals(merged.take(2), state.value.pages.take(2))
+        assertEquals(page(2, null, 4, 5, 6, title = "新标题"), state.value.value)
+        assertEquals(3, state.value.focus)
+        assertEquals(listOf(1, 2, 3, 3, 3), requests)
         assertTrue((1..3).all { PageKey.Read(topic.ref, it).cacheKey in store.pages })
     }
 
-    @Test fun readingCurrentlyRetainsAll100PagesUntilBack() = runTest {
+    @Test fun aHundredPagesForwardAndBackUseFiveContentPagesAndNoRepeatNetwork() = runTest {
         val store = Memory()
-        val reader = Reader(backgroundScope, ForumRepository(backgroundScope, store, { key ->
+        val requests = mutableListOf<Int>()
+        val repo = ForumRepository(backgroundScope, store, { key ->
             if (key !is PageKey.Read) return@ForumRepository home
+            requests += key.page
             val posts = List(10) { index -> Post((key.page - 1) * 10 + index, null, null, emptyList()) }
             val next = if (key.page < 100) key.copy(page = key.page + 1) else null
-            ForumPage.Reading(topic.title, null, posts, next)
-        }), store) { fail("Unexpected logout") }
+            val previous = if (key.page > 1) key.copy(page = key.page - 1) else null
+            ForumPage.Reading(topic.title, null, posts, next, previous)
+        })
+        val reader = Reader(backgroundScope, repo, store) { fail("Unexpected logout") }
         reader.open(topic)
         runCurrent()
-        repeat(99) {
-            reader.morePosts()
-            runCurrent()
+        val pager = reader.reading
+        val windows = mutableListOf<IntRange>()
+        for (direction in listOf(1..100, 99 downTo 1)) for (number in direction) {
+            pager.viewport(number)
+            repeat(2) {
+                pager.prefetch(backwards = direction.step < 0)
+                runCurrent()
+            }
+            val state = pager.state.value
+            val range = maxOf(1, number - 2)..minOf(100, number + 2)
+            windows += range
+            assertEquals(number, state.focus)
+            assertEquals(range.toList(), state.pages.map { it.number })
+            assertEquals((number - 1) * 10, state.value?.posts?.first()?.number)
+            val posts = state.pages.postRows().rows
+            assertEquals(((range.first - 1) * 10 until range.last * 10).toList(), posts.map { it.item.number })
+            assertTrue(posts.size <= 50)
+            assertTrue(repo.memoryPageCount() <= 24)
+            if (number == 100) assertNull(state.next)
         }
-        val merged = assertNotNull(reader.reading.state.value.value)
-        assertEquals((0..999).toList(), merged.posts.map { it.number })
-        assertNull(merged.next)
+        assertEquals(199, windows.size)
+        assertEquals((1..100).toList(), requests)
+        assertEquals(24, repo.memoryPageCount())
+        assertNull(pager.state.value.previous)
         reader.back()
         assertNull(reader.reading.state.value.value)
     }
@@ -123,6 +147,7 @@ class ReaderTest {
         runCurrent()
         assertEquals(current, reader.reading.state.value)
         assertEquals(other, reader.navigation.value.topic)
+        assertNull(store.pages[PageKey.Read(topic.ref).cacheKey])
     }
 
     @Test fun failedRefreshPreservesMergedPagesAndCanRecover() = runTest {
@@ -140,20 +165,21 @@ class ReaderTest {
         val reader = Reader(backgroundScope, repository, store) { fail("Unexpected logout") }
         reader.open(board)
         runCurrent()
-        reader.moreTopics()
+        reader.listing.next()
         runCurrent()
         val state = reader.listing.state
-        assertEquals(listOf(topic, other), state.value.value?.topics)
+        assertEquals(listOf(topic, other), state.value.pages.topicRows().rows.map { it.item })
         offline = true
         reader.listing.refresh()
         runCurrent()
         assertEquals(Problem.Offline, state.value.problem)
-        assertEquals(listOf(topic, other), state.value.value?.topics)
+        assertEquals(listOf(topic, other), state.value.pages.topicRows().rows.map { it.item })
         offline = false
         reader.recoverOfflinePages()
         runCurrent()
         assertNull(state.value.problem)
         assertEquals(first, state.value.value)
+        assertEquals(listOf(topic, other), state.value.pages.topicRows().rows.map { it.item })
     }
 
     @Test fun backDoesNotReloadBoardAndBookmarksStayLocal() = runTest {
@@ -168,6 +194,7 @@ class ReaderTest {
             }
         })
         val reader = Reader(backgroundScope, repository, store) { fail("Unexpected logout") }
+        runCurrent()
         reader.select(Tab.Boards)
         reader.open(board)
         runCurrent()

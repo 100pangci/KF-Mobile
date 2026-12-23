@@ -12,11 +12,12 @@ internal const val INDEX = "${ROOT}index.php"
 
 internal fun PageKey.address(): String = when (this) {
     PageKey.Home -> INDEX
-    is PageKey.Listing -> "${ROOT}thread.php?fid=$boardId" + if (page > 1) "&page=$page" else ""
+    is PageKey.Listing -> "${ROOT}thread.php?fid=$boardId" + if (page > 1 || explicitFirst) "&page=$page" else ""
     is PageKey.Read -> buildString {
         append("${ROOT}read.php?tid=${topic.id}&sf=${topic.locator}")
         if (origin != null) append("&fpage=$origin")
-        if (page > 1) append("&page=$page")
+        if (blankToRead) append("&toread=")
+        if (page > 1 || explicitFirst) append("&page=$page")
     }
 }
 
@@ -54,3 +55,29 @@ internal fun Url.topicRef(): TopicRef? {
 }
 
 private val locatorPattern = Regex("[a-zA-Z0-9_-]{1,64}")
+
+/** Only observed parameters of an adjacent, unfiltered page are safe to follow. */
+internal fun Url.neighbor(of: PageKey): PageKey? {
+    val fields = parameters.names()
+    if (fields.any { parameters.getAll(it)?.size != 1 }) return null
+    val page = parameters["page"]?.decimal() ?: return null
+    if (page < 1 || kotlin.math.abs(page - of.page) != 1) return null
+    return when (of) {
+        PageKey.Home -> null
+        is PageKey.Listing -> {
+            if (fields != setOf("fid", "page") || number("fid") != of.boardId) return null
+            PageKey.Listing(of.boardId, page, explicitFirst = page == 1)
+        }
+        is PageKey.Read -> {
+            if (!readingFields.containsAll(fields)) return null
+            val ref = topicRef()?.takeIf { it.id == of.topic.id } ?: return null
+            val origin = parameters["fpage"]?.let { it.decimal() ?: return null }
+            val toRead = parameters["toread"]
+            if (!toRead.isNullOrEmpty()) return null
+            PageKey.Read(ref, page, origin, blankToRead = toRead != null, explicitFirst = page == 1)
+        }
+    }
+}
+
+private val readingFields = setOf("tid", "sf", "fpage", "toread", "page")
+private fun String.decimal() = takeIf { it.all { c -> c in '0'..'9' } }?.toIntOrNull()

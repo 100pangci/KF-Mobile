@@ -61,7 +61,7 @@ class SecondPassTest {
         )) assertNull(viewer(ambiguous))
     }
 
-    @Test fun duplicatePaginationBarsExcludePreviousAndCurrentlyDropBlankToread() {
+    @Test fun duplicatePaginationBarsKeepBothNeighborsAndTheObservedBlankField() {
         val bar = """<ul class=pages>
             <li><a href="read.php?tid=2&amp;sf=abc&amp;fpage=1&amp;toread=&amp;page=1">上一页</a></li>
             <li><a href="read.php?tid=2&amp;sf=abc&amp;fpage=1&amp;toread=&amp;page=4">末页</a></li>
@@ -69,8 +69,36 @@ class SecondPassTest {
         </ul>"""
         val page = ForumParser.parse(read.copy(page = 2), bar + reply + bar) as ForumPage.Reading
         assertEquals(30, page.posts.single().number)
-        assertEquals(read.copy(page = 3, origin = 1), page.next)
-        assertFalse("toread" in assertNotNull(page.next).address())
+        assertEquals(PostId.Reply(123), page.posts.single().id)
+        assertEquals(read.copy(page = 3, origin = 1, blankToRead = true), page.next)
+        assertEquals("${ROOT}read.php?tid=2&sf=abc&fpage=1&toread=&page=1", assertNotNull(page.previous).address())
+        assertEquals("${ROOT}read.php?tid=2&sf=abc&fpage=1&toread=&page=3", assertNotNull(page.next).address())
+    }
+
+    @Test fun onlyUnambiguousUnfilteredLinksOutsidePostsCanExtendTheWindow() {
+        val key = read.copy(page = 2)
+        fun bar(link: String) = "<div class=pages><a href='$link'>翻页</a></div>"
+        val link = "read.php?tid=2&amp;sf=fresh&amp;page=3"
+        fun parse(html: String) = ForumParser.parse(key, html) as ForumPage.Reading
+        val valid = bar(link)
+        assertEquals(TopicRef(2, "fresh"), parse(reply + valid).next?.topic)
+        for (bad in listOf("&amp;page=3", "&amp;tid=2", "&amp;sf=other", "&amp;action=edit", "&amp;toread=1",
+            "&amp;authorid=2", "&amp;fpage=-1")) assertNull(parse(reply + bar(link + bad)).next)
+        assertNull(parse(reply + valid + valid.replace("fresh", "other")).next)
+        assertNull(parse(reply.replace("示例正文", valid)).next)
+        assertNull(parse(reply + valid.replace("page=3", "page=0")).previous)
+        assertNull(parse(reply + valid.replace("read.php", "https://example.org/read.php")).next)
+        val board = PageKey.Listing(1, 3)
+        val links = bar("thread.php?fid=1&amp;page=4") + bar("thread.php?fid=1&amp;page=2")
+        val listing = ForumParser.parse(board, Samples.Listing + links + links) as ForumPage.Threads
+        assertEquals(board.copy(page = 2), listing.previous)
+        assertEquals(board.copy(page = 4), listing.next)
+    }
+
+    @Test fun onlyRecognizedFloorContainerIdsBecomeIdentities() {
+        fun id(raw: String) = (ForumParser.parse(read, reply.replace("pid123", raw)) as ForumPage.Reading).posts.single().id
+        assertEquals(PostId.Original, id("pidtpc"))
+        for (raw in listOf("", "123", "pid", "pid0", "pid-3", "pid123x", "pid9223372036854775808")) assertNull(id(raw))
     }
 
     @Test fun menuSearchAndFiltersCannotBecomeTopicsOrTheNextUnfilteredPage() {

@@ -30,18 +30,9 @@ internal class Reader(
     private val imageNamespace: String = Uuid.random().toString(),
     expired: () -> Unit,
 ) {
-    val home = PageLoader<Home>(scope, repository, expired) { _, page -> page as Home }
-    val listing = PageLoader<Threads>(scope, repository, expired) { previous, page ->
-        page as Threads
-        if (previous == null) page else Threads((previous.topics + page.topics).distinctBy { it.ref.id }, page.next)
-    }
-    val reading = PageLoader<Reading>(scope, repository, expired) { previous, page ->
-        page as Reading
-        if (previous == null) page else {
-            val numbers = previous.posts.mapNotNull { it.number }.toSet()
-            previous.copy(posts = previous.posts + page.posts.filterNot { it.number in numbers }, next = page.next)
-        }
-    }
+    val home = PageLoader<Home>(scope, repository, expired) { it as Home }
+    val listing = PageLoader<Threads>(scope, repository, expired) { it as Threads }
+    val reading = PageLoader<Reading>(scope, repository, expired) { it as Reading }
     private val route = MutableStateFlow(Navigation())
     val navigation = route.asStateFlow()
     private val saved = MutableStateFlow<List<Topic>>(emptyList())
@@ -57,14 +48,20 @@ internal class Reader(
         updateBookmarks(null)
     }
 
-    fun select(tab: Tab) { route.value = Navigation(tab) }
+    fun select(tab: Tab) {
+        if (!route.value.atRoot) return
+        route.value = Navigation(tab)
+        if (tab == Tab.Saved) home.pause() else home.resume()
+    }
 
     fun open(board: Board) {
+        home.pause()
         route.value = route.value.copy(board = board)
         listing.open(PageKey.Listing(board.id))
     }
 
     fun open(topic: Topic) {
+        if (route.value.board == null) home.pause() else listing.pause()
         route.value = route.value.copy(topic = topic)
         reading.open(PageKey.Read(topic.ref))
     }
@@ -75,22 +72,21 @@ internal class Reader(
             current.topic != null -> {
                 route.value = current.copy(topic = null)
                 reading.reset()
+                if (current.board != null) listing.resume() else if (current.tab != Tab.Saved) home.resume()
             }
             current.board != null -> {
                 route.value = current.copy(board = null)
                 listing.reset()
+                home.resume()
             }
             else -> select(Tab.Feed)
         }
     }
 
-    fun moreTopics() = listing.more(listing.state.value.value?.next)
-    fun morePosts() = reading.more(reading.state.value.value?.next)
-
     fun recoverOfflinePages() {
-        for (loader in listOf(reading, listing, home)) {
-            if (loader.state.value.problem == Problem.Offline) loader.retry()
-        }
+        reading.recoverOffline()
+        listing.recoverOffline()
+        home.recoverOffline()
     }
     fun dismiss() { warning.value = null }
     fun warn(problem: Problem) { warning.value = problem }
