@@ -22,7 +22,7 @@
 2. 向用户展示目标、通知、费用和不可逆影响。涉及积分、配额、红包或活动的操作需额外勾选。异议使用站点要求的 GET，理由会出现在发往站点的请求地址中，界面提前提示。
 3. [Composer](../shared/src/commonMain/kotlin/app/kf/presentation/Composer.kt) 先在加密账号文件中写入并回读待核对记录。存储异常时不发请求。提交中禁止再次发送。网络恢复、冷启动和登录不会自动重发。
 4. [ForumClient](../shared/src/commonMain/kotlin/app/kf/site/ForumClient.kt) 按会话串行，表单只供原客户端、原账号、原目标使用。满 120 秒重新准备，不能刷新的一次性结果页拒绝继续。费用、库存、编辑、删除、设置等关键操作在发送前重新核对。Android 禁用自动跳转和连接失败重试，并阻断 503 立即重放。
-5. 明确拒绝时保留创作内容，提示权限、验证、限流、余额或表单错误。超时、断线、未识别的响应或无法确证的返回保留锁。登录失效会结束会话。结果可能改变内容时标记旧缓存过期。核实成功后刷新相关可见页或在恢复时更新。
+5. 金额上限与余额按十进制数字逐位比较。明确拒绝时保留创作内容，提示权限、验证、限流、余额或表单错误。超时、断线、混合提示（例如帖子已发出但红包失败）或无法确证的返回保留锁。登录失效会结束会话。结果可能改变内容时标记旧缓存过期。核实成功后刷新相关可见页或在恢复时更新。
 
 ## 什么可以作为成功证据
 
@@ -40,3 +40,5 @@
 ## 离线验证
 
 [WritingTest](../shared/src/commonTest/kotlin/app/kf/site/WritingTest.kt)、[VerificationTest](../shared/src/commonTest/kotlin/app/kf/site/VerificationTest.kt)、[ComposerTest](../shared/src/commonTest/kotlin/app/kf/presentation/ComposerTest.kt) 以及[社区设备测试](../shared/src/androidDeviceTest/kotlin/app/kf/presentation/CommunityDeviceTest.kt) 使用虚构表单、价格变化、过期、断线、重复点击、重启和切换账号。真正的站点提交和扣费仍待[分项授权](PHASE_3G.md)。
+
+[AndroidForumClientTest](../shared/src/androidHostTest/kotlin/app/kf/site/AndroidForumClientTest.kt) 在回环地址监听临时端口，通过应用使用的 Ktor 与 OkHttp 配置发送虚构 GET 和 POST。每种方法都覆盖 302、307、408、503 要求立即重试及请求后断开。服务器记录每个场景的实际请求数，均要求只有一次。此测试未访问论坛。
