@@ -300,5 +300,8 @@ private fun SearchBox(frame: CommunityFrame, state: CommunityState) {
         }
         if (state.page != null) Text("${state.query?.area?.label} · ${state.query?.term.orEmpty()}  ${state.page.rows.size} 项",
             Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+        else if (!state.loading && state.issue == null && state.query != null) {
+            Text("已取消本机搜索，可以修改条件后重新搜索。", style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }
