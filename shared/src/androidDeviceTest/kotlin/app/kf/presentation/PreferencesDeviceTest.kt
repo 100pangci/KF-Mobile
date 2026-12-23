@@ -225,7 +225,7 @@ class PreferencesDeviceTest {
         icon("刷新").performClick()
         ui.waitUntil(10_000) { reader.reading.state.value.busy }
         icon("正在加载内容").assertDoesNotExist()
-        assertTrue(ui.onAllNodesWithContentDescription("复制本楼正文").fetchSemanticsNodes().isNotEmpty())
+        ui.onAllNodesWithContentDescription("复制本楼正文")[0].assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
         refresh.complete(Unit)
     }
 }

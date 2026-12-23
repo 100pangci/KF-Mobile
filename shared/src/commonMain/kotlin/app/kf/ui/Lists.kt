@@ -168,11 +168,10 @@ private fun LazyListScope.topicItems(topics: List<Topic>, reader: Reader, additi
 @Composable
 private fun TopicItem(topic: Topic, reader: Reader, added: Boolean = false) {
     val colors = MaterialTheme.colorScheme
-    val data by reader.library.data.collectAsStateWithLifecycle()
-    val progress = data.positions[topic.ref.id]
     var choose by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clickable {
-        if (progress == null) reader.open(topic) else choose = true
+        // A row needs the current position only when tapped. Only the open dialog observes changes.
+        if (topic.ref.id in reader.library.data.value.positions) choose = true else reader.open(topic)
     }.padding(horizontal = 18.dp, vertical = 13.dp)) {
         Text(topic.title, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold,
             fontSize = 17.sp, lineHeight = 25.sp, letterSpacing = 0.sp)
@@ -192,7 +191,8 @@ private fun TopicItem(topic: Topic, reader: Reader, added: Boolean = false) {
             if (added) Text("新出现在动态", style = MaterialTheme.typography.labelMedium, color = colors.primary)
         }
     }
-    if (choose && progress != null) AlertDialog(onDismissRequest = { choose = false },
+    val progress = if (choose) reader.library.data.collectAsStateWithLifecycle().value.positions[topic.ref.id] else null
+    if (progress != null) AlertDialog(onDismissRequest = { choose = false },
         title = { Text(topic.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = { Text("上次读到${progress.label()}") },
         dismissButton = { TextButton({ choose = false; reader.open(topic) }) { Text("从头阅读") } },

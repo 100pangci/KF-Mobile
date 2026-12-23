@@ -119,8 +119,9 @@ internal class ReadingViewport(private val reader: Reader, private val owner: Re
         }
         LaunchedEffect(list, keys, load.pages) {
             var sameContent = false
-            snapshotFlow { list.layoutInfo to (list.isScrollInProgress || restoring) }.collect { (layout, scrolling) ->
-                if (scrolling || layout.totalItemsCount != keys.size) return@collect
+            // Do not subscribe to every intermediate layout while dragging or restoring.
+            snapshotFlow { if (list.isScrollInProgress || restoring) null else list.layoutInfo }.collect { layout ->
+                if (layout == null || layout.totalItemsCount != keys.size) return@collect
                 val item = layout.visibleItemsInfo.firstOrNull { (it.key as? String) in geometry } ?: return@collect
                 val key = item.key as? String ?: return@collect
                 if (keys.getOrNull(item.index) != key) return@collect

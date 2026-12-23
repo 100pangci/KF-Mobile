@@ -18,7 +18,7 @@ internal class TestFiles : SecureFiles, AutoCloseable {
     @Volatile var failMigrationCleanup = false
     @Volatile var badPage = false
     @Volatile var failAt: Failure? = null
-    enum class Failure { Revoke, BeforeClear, ClearPages, DeleteAccount, Complete, SaveTicket, SaveRecords }
+    enum class Failure { Revoke, BeforeClear, ClearPages, DeleteAccount, Complete, SaveTicket, SaveRecords, DiskFull }
     val hasDatabase get() = pages.listFiles()?.any { it.extension == "db" } == true
 
     override fun pendingCleanup() = revoked
@@ -65,6 +65,7 @@ internal class TestFiles : SecureFiles, AutoCloseable {
     override fun listAccounts() = users.keys.filterNot { it == "temporary" }.sorted()
     override fun readRecords(slot: String?) = users[slot ?: "temporary"]?.copyOf()
     override fun writeRecords(slot: String?, bytes: ByteArray) {
+        if (failAt == Failure.DiskFull) throw android.system.ErrnoException("write", android.system.OsConstants.ENOSPC)
         check(failAt != Failure.SaveRecords)
         users[slot ?: "temporary"] = bytes.copyOf()
     }

@@ -134,7 +134,7 @@ private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, by
             }
             if (post.content.isNotEmpty()) IconButton({
                 clipboard.setText(AnnotatedString(post.content.plainText(body.media::expanded)))
-            }, Modifier.size(48.dp)) { Glyph(Symbol.Copy, "复制本楼正文", 19, colors.onSurfaceVariant) }
+            }, Modifier.size(48.dp)) { Icon(CopyIcon, "复制本楼正文", tint = colors.onSurfaceVariant) }
         }
         Spacer(Modifier.height(4.dp))
         if (post.content.isEmpty()) Text("此楼层暂无可显示的内容", color = colors.onSurfaceVariant)

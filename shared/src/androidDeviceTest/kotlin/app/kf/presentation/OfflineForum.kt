@@ -23,6 +23,8 @@ internal class OfflineForum : AutoCloseable {
     @Volatile var expire = false
     @Volatile var uid: Long? = 71L
     @Volatile var homeStatus = HttpStatusCode.OK
+    @Volatile var readStatus = HttpStatusCode.OK
+    val loginRequests = java.util.concurrent.atomic.AtomicInteger()
     @Volatile var verifiedLegacyCookie = false
     @Volatile var revision = 1
     @Volatile var pageCount = 3
@@ -41,6 +43,7 @@ internal class OfflineForum : AutoCloseable {
 
     private fun newModel() = ForumModel(scope, files) { session, persist ->
         val engine = MockEngine { request ->
+            if (request.url.encodedPath == "/login.php") loginRequests.incrementAndGet()
             when (request.url.encodedPath) {
                 "/login.php" -> if (request.method == HttpMethod.Get) respond(Samples.Login) else respond(
                     "<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>跳转</a>",
@@ -61,7 +64,7 @@ internal class OfflineForum : AutoCloseable {
                     readRequests += number
                     onRead()
                     if (expire) respond("", HttpStatusCode.Unauthorized)
-                    else respond(customPage?.invoke(request.url.parameters["tid"]!!.toLong(), number) ?: reading(number))
+                    else respond(customPage?.invoke(request.url.parameters["tid"]!!.toLong(), number) ?: reading(number), readStatus)
                 }
                 else -> error("Unexpected path in offline test")
             }

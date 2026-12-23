@@ -15,6 +15,50 @@ class AccountDeviceTest {
         }
     }
 
+    @Test fun offlineThenLimitedChallengedAndDeniedOnlyRetriesWithConsent() = scenario {
+        val reader = signIn()
+        val state = reader.reading.state
+        val ticket = files.readSession()
+        reader.open(topic)
+        val original = state.first { it.value != null && !it.busy }.value
+        reader.toggle(topic)
+        reader.library.awaitWrites()
+        val checkpoint = readRequests.size
+        onRead = { throw kotlinx.io.IOException("offline fixture") }
+        reader.reading.refresh()
+        assertEquals(original, state.first { it.problem == Problem.Offline && !it.busy }.value)
+
+        val pending = CompletableDeferred<Unit>()
+        onRead = { pending.await() }
+        readStatus = HttpStatusCode.TooManyRequests
+        repeat(6) { model.onConnected() }
+        state.first { it.busy }
+        assertEquals(original, state.value.value)
+        pending.complete(Unit)
+        assertEquals(original, state.first { it.problem == Problem.Busy && !it.busy }.value)
+        fun checkBlocked() {
+            repeat(6) { model.onConnected(); reader.reading.prefetch(false) }
+            assertFalse(state.value.busy)
+            assertTrue(reader.cached.value.includes(topic.ref.id, 1))
+        }
+        checkBlocked()
+        readStatus = HttpStatusCode.OK
+        customPage = { _, _ -> "<p>安全验证</p>" }
+        reader.reading.retry()
+        assertEquals(original, state.first { it.problem == Problem.Verification && !it.busy }.value)
+        checkBlocked()
+        readStatus = HttpStatusCode.Forbidden
+        reader.reading.retry()
+        assertTrue(state.first { it.problem == Problem.Denied && !it.busy }.pages.isEmpty())
+        repeat(6) { model.onConnected() }
+        assertFalse(reader.cached.value.includes(topic.ref.id, 1))
+        assertEquals(List(4) { 1 }, readRequests.drop(checkpoint))
+        assertEquals(2, loginRequests.get())
+        assertContentEquals(ticket, files.readSession())
+        assertEquals(listOf(topic), reader.favorites.value)
+        assertSame(reader, assertIs<AppState.Active>(model.state.value).reader)
+    }
+
     @Test fun separateCacheActionsRetainQueuedPreferencesAndAccountRecords() = scenario {
         val reader = signIn()
         val ticket = files.readSession()

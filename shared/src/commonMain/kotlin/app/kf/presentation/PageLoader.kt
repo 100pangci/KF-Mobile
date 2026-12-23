@@ -39,6 +39,8 @@ internal fun Exception.problem(): Problem = when (this) {
     else -> Problem.Unexpected
 }
 
+private fun Problem.blocksAutomaticRequests() = this == Problem.Busy || this == Problem.Verification
+
 /** Owned by one Reader on the UI dispatcher. The repository owns shared network flights. */
 internal class PageLoader<T : ForumPage>(
     private val scope: CoroutineScope,
@@ -229,7 +231,7 @@ internal class PageLoader<T : ForumPage>(
         val number = key.page
         if (!active || number in requests) return
         val includeCached = number !in loadedRange()
-        // Keep a rate limit in effect even when scrolling evicts the failing edge. Only a
+        // Keep a rate limit or verification challenge in effect even after edge eviction. Only a
         // successful user action started after that response may resume automatic requests.
         val manualAfterLimit = throttled
         val job = scope.launch(start = CoroutineStart.LAZY) {
@@ -246,7 +248,7 @@ internal class PageLoader<T : ForumPage>(
                         return@launch
                     }
                     failures[number] = issue
-                    if (issue == Problem.Busy) throttled = true
+                    if (issue.blocksAutomaticRequests()) throttled = true
                     if (issue == Problem.Expired) expired()
                 }
             } finally {
@@ -254,7 +256,7 @@ internal class PageLoader<T : ForumPage>(
                     requests.remove(number)
                     publish()
                     if (token.isActive && number !in failures) {
-                        if (manualAfterLimit && Problem.Busy !in failures.values) throttled = false
+                        if (manualAfterLimit && failures.values.none { it.blocksAutomaticRequests() }) throttled = false
                         onSuccess?.invoke()
                     }
                 }

@@ -1,0 +1,92 @@
+# Android 离线性能对照
+
+在一台解锁、竖屏、默认字号的专用 Android 测试手机上，按顺序测量 v0.1 和当前工作区。使用 Git 完整检出、Python 3.10 以上、可用的 `adb` 和 [Android 构建环境](../README.md#从源码构建)。建议使用 API 34 以上，测试 APK 最低要求 API 31。首次构建需要下载依赖。让设备维持相同的刷新率、供电和温度，关掉会抢占前台的应用，测量期间暂停其他构建与分析工具。
+
+```powershell
+adb devices
+python benchmark/run.py --serial emulator-5554
+```
+
+把示例序列号换成测试设备在 `adb devices` 中的标识。依赖齐全后可追加 `--offline`。模拟器只豁免 AndroidX 的 `EMULATOR` 检查，其读数单独记录。在实体设备上保留 AndroidX 的环境检查。脚本不读取 `.env`，不需要论坛账号。
+
+## 执行顺序
+
+1. [run.py](run.py) 分别使用 `-PkfBenchmark=v1` 和 `-PkfBenchmark=v2` 构建 `:benchApp:assembleBenchmark`，并构建 `:benchmark:assembleBenchmark`。两次构建共享输出路径，脚本先保存独立副本，再安装。构建后检查包名、版本、非调试标志、可分析标志、联网权限与签名一致性。不要同时运行两个版本的 Gradle 打包任务。
+2. 安装 `app.kf.benchmark` 和 `app.kf.mobile.bench`。若设备已有这两个测试包中的任意一个，脚本会在安装前停止，以保留已有实验。脚本不安装、不覆盖、不清理 `app.kf.mobile`。
+3. 运行旧版四项计时与独立内存采样。随后在旧版通过界面创建一项收藏，使用 `adb install -r` 覆盖安装新版。连续两次强制停止后启动，验证收藏、会话核验次数与首页缓存可用性。
+4. 仅清空独立目标包的样本，以相同条件运行新版，再进行 30 个主题的导航检查。完成后恢复旋转设置并卸载测试包。若主机断电或 `adb` 断开，请在同一测试设备上核对旋转设置及这两个包的状态。
+
+## 数据与构建边界
+
+- [基准应用](../benchApp/build.gradle.kts)在 `release` 配置基础上构建，关闭调试，允许 shell 采集性能数据，使用本机调试签名。两版都使用当前依赖和构建工具。`v1` 从 Git 提交 `3e9db0d1df0e0711d887387cd4e97244f0474518` 取共享 Kotlin 代码和原 Android 存储实现。只有生成副本中的客户端构造处增加了进程内传输。`v2` 直接引用当前共享代码和 Android 实现。
+- [目标清单](../benchApp/src/main/AndroidManifest.xml)移除了 `INTERNET`。两版共用[固定响应](../benchApp/src/main/kotlin/app/kf/bench/Site.kt)，首页有 30 个虚构主题，每个主题一页 64 楼。正常经过解析、Android Keystore、SQLite 和 Compose。自动填写的虚构登录、会话建立和首次开帖都在计时前完成。新版从阅读历史页暂停记录，保证两版都能直接点开同一帖子。
+- 旧版只能顺序向后读，首页进入首屏是两个版本都能复现的路径。跳页、百页回读、图片和故障注入由 `:shared:connectedAndroidDeviceTest` 分开检查。滚动基准没有图片下载、真实论坛延迟或进度写入。
+
+## 指标含义
+
+每个[计时场景](src/main/kotlin/app/kf/benchmark/ReaderBenchmark.kt)默认执行 10 次，使用 `CompilationMode.Full()`。它会在测试前请求 ART 完整编译，无法据此推断 Baseline Profile 带来的改进。
+
+|场景|准备与动作|计量边界|
+|---|---|---|
+|`coldStart`|每轮刷新并等待首页写入完成，然后按 Home。AndroidX 执行 `StartupMode.COLD`|首次显示用 TTID。首页已有非空动态列表时通过 `ReportDrawnWhen` 标记 TTFD，另用 UI Automator 验证首条标题可见|
+|`openTopic`|预先打开首条主题再返回，测量时点击同一标题|`KFOpenFirstMs` 从松手到包含正文的目标帧提交回调。另检查首楼文字|
+|`scrollTopic`|从同一帖顶部连续上滑三次，每次从屏幕高度的 80% 到 25%，65 步|验证首楼离屏且仍能读到同一帖。记录 CPU 帧时长和超出帧截止时间的毫秒数|
+|`backToList`|在正文页点击顶栏返回|`KFBackFirstMs` 从松手到列表帧提交回调。另检查动态标签和原主题标题|
+
+帧提交回调在渲染器将帧提交到交换链后触发，屏幕实际点亮时间还受显示系统影响。非启动场景用 `FrameTimingMetric`。每个场景把各轮的帧合并后按帧统计，`frameOverrunMs > 0` 计为超时。开帖、返回的帧数较少，应结合每轮操作耗时解读。分位数对排序后下标 `(N - 1) × p` 线性插值，10 轮耗时的高分位尤其容易受极值影响。
+
+[独立检查](src/main/kotlin/app/kf/benchmark/FixtureChecks.kt)通过 `dumpsys meminfo` 读取总 PSS，通过 Activity 只输出页数和计数的诊断行核对当前阅读窗口、请求数和收藏数。采样点为首页、十轮滚动及返回、最后一次返回后空闲约 5 秒和 30 秒。这里的阅读页数不含仓库和 SQLite 中的快照。峰值取离散样本的最大值，未覆盖采样间隙。计时期间不执行堆转储或强制 GC。
+
+## 本机结果
+
+每次运行写入 `.local/benchmarks/<时间>/`。保留原始 JSON、Perfetto 轨迹、仪器输出与 APK 以便本机复核。目录在 Git 忽略范围内。轨迹可能包含设备标识、前台进程和系统信息，对外只分享核对后的统计量。使用完后可删除对应的实验目录。
+
+```powershell
+$run = Get-ChildItem .local/benchmarks -Directory | Sort-Object Name -Descending | Select-Object -First 1
+python benchmark/summarize.py "$($run.FullName)/v1/app.kf.benchmark-benchmarkData.json"
+python benchmark/summarize.py "$($run.FullName)/v2/app.kf.benchmark-benchmarkData.json"
+```
+
+[汇总脚本](summarize.py)拒绝重复或缺失场景、轮数不足、计时缺失、帧数不匹配及计时期间出现样本请求的结果。执行完整对照时，`run.py` 还逐轮核对 Perfetto 文件，拒绝缺失、空文件和重复引用，并核对每个内存采样点的顺序、阅读页数和请求数。独立汇总只需要原始 JSON。
+
+在仓库根目录运行 `python -B -m unittest discover -s benchmark` 可离线检查[脚本测试](test_benchmark.py)，包括异常数据、已有包保护、安装中断和卸载失败后的恢复。无需连接设备。真机验收前应重复同版本测量，确认自然波动，再做版本差异与 Profile 对照。当前结果和未验证范围见 [G 阶段记录](../docs/PHASE_2G.md)。
+
+### 排查滚动退化
+
+用本地 Perfetto Trace Processor 打开 `ReaderBenchmark_scrollTopic_iter*.perfetto-trace`。以下查询按线程展开 Compose 和渲染切片。合并多轮时，用总时长除以总次数。切片可能互相嵌套，也可能包含等待时间，不能相加得到帧时长。
+
+```sql
+SELECT CASE WHEN t.tid = p.pid THEN 'main' ELSE t.name END AS thread_name,
+       CASE WHEN s.name LIKE 'eglSwapBuffers%' THEN 'swap'
+            WHEN s.name LIKE 'Drawing %' THEN 'Drawing'
+            ELSE s.name END AS section,
+       COUNT(*) AS calls, SUM(s.dur) / 1e6 AS total_ms
+FROM slice AS s
+JOIN thread_track AS tt ON s.track_id = tt.id
+JOIN thread AS t USING (utid)
+JOIN process AS p USING (upid)
+WHERE p.name = 'app.kf.mobile.bench' AND s.dur > 0 AND (
+    (t.tid = p.pid AND s.name IN ('postAndWait', 'AndroidOwner:measureAndLayout', 'AndroidOwner:onTouch',
+        'Record View#draw()', 'Compose:recompose', 'Compose:onPositionedCallbacks',
+        'compose:lazy:prefetch:compose', 'compose:lazy:prefetch:measure'))
+    OR (t.name = 'RenderThread' AND (s.name LIKE 'eglSwapBuffers%'
+        OR s.name LIKE 'Drawing %' OR s.name = 'flush commands'))
+)
+GROUP BY thread_name, section
+```
+
+只在独立测试包上分析堆。允许 `am dumpheap` 的测试系统可在 `run.py` 命令末尾加 `--heaps`。脚本在每版最后一个 PSS 采样结束后执行 `adb shell am dumpheap -g`，取回 `v1.hprof` 和 `v2.hprof` 并删除设备副本。用 Android Studio 分别检查 `ReadingSession`、`ReadingViewport`、`ReadingMedia` 和 `ForumPage.Reading` 的实例及引用。前几项属于已离开的阅读路径，最后一项可能由页面仓库正常保留。堆文件只能在本机分析，检查完删除。
+
+### 图片内存专项
+
+在单独的空白测试模拟器上运行[图片压力测试](../shared/src/androidDeviceTest/kotlin/app/kf/presentation/MediaDeviceTest.kt)。默认全量回归执行 20 轮。可通过 `kfMediaRounds` 延长，超过 20 轮时，最后一次退出 30 秒后额外采样一次。以下命令要求只有一个已连接的设备，且没有安装过共享测试包。
+
+```powershell
+.\gradlew.bat :shared:assembleAndroidDeviceTest
+adb install -t shared/build/outputs/apk/androidTest/shared-androidTest.apk
+adb shell am instrument -w -e kfMediaRounds 60 -e class 'app.kf.presentation.MediaDeviceTest#repeatedZoomAndExitReleasesTheReadingSessionWithoutExtraImageRequests' app.kf.mobile.shared.test/androidx.test.runner.AndroidJUnitRunner
+adb logcat -d -v raw -s 'System.out:I' | Select-String '^Synthetic media (exit [0-9]+|idle30s) KiB' | Select-Object -Last 61
+adb uninstall app.kf.mobile.shared.test
+```
+
+核对仪器报告 `OK (1 test)`、轮次、PSS、托管堆已用量、原生堆已分配量和仍可达的阅读会话数。该专项在退出后主动请求垃圾回收，使用 Debug 测试进程。不要将其 PSS 与前述两版基准应用直接比较。

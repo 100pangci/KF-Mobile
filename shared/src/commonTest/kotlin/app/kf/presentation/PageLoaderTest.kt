@@ -108,6 +108,35 @@ class PageLoaderTest {
         assertTrue(pager.state.value.failures.isEmpty())
     }
 
+    @Test fun verificationOnOneEdgeBlocksPrefetchAndReconnectOnTheOtherUntilManualSuccess() = runTest {
+        val calls = mutableListOf<Int>()
+        var challenged = true
+        val pager = pager { number ->
+            calls += number
+            if (number == 4 && challenged) throw ForumFailure(Problem.Verification)
+            if (number == 2 && challenged) throw ForumFailure(Problem.Offline)
+            page(number)
+        }
+        pager.open(key(3))
+        runCurrent()
+        pager.next()
+        runCurrent()
+        repeat(3) { pager.prefetch(true); runCurrent() }
+        assertEquals(listOf(3, 4), calls)
+        pager.previous()
+        runCurrent()
+        challenged = false
+        repeat(3) { pager.recoverOffline(); runCurrent() }
+        assertEquals(listOf(3, 4, 2), calls)
+        assertEquals(page(3), pager.state.value.value)
+        pager.retry(4)
+        runCurrent()
+        pager.recoverOffline()
+        runCurrent()
+        assertEquals(listOf(3, 4, 2, 4, 2), calls)
+        assertTrue(pager.state.value.failures.isEmpty())
+    }
+
     @Test fun overlapUsesReplyIdBeforeFloorAndRetainsUnknownIndependentRows() {
         val left = page(1).copy(posts = listOf(post(null), post(8), post(9, 70)))
         val right = page(2).copy(posts = listOf(post(10, 70), post(9, 71), post(8, 68), post(null), post(null)))

@@ -1,0 +1,111 @@
+"""Host-only checks for the measurement scripts. No SDK or connected device needed."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, call
+
+from run import Device, TARGET, TEST, check_memory
+from summarize import summarize
+
+
+class ResultsTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "report.json"
+        self.cases = []
+        for name, keys in (("coldStart", ["timeToInitialDisplayMs", "timeToFullDisplayMs"]),
+                           ("openTopic", ["KFOpenFirstMs"]), ("backToList", ["KFBackFirstMs"]), ("scrollTopic", [])):
+            metrics = {key: {"runs": [1, 2]} for key in keys}
+            metrics["KFRequestCount"] = {"runs": [0, 0]}
+            traces = []
+            for i in range(2):
+                file = self.path.with_name(f"{name}-{i}.perfetto-trace")
+                file.write_bytes(b"fixture")
+                traces.append({"type": "PerfettoTrace", "filename": file.name})
+            case = {"className": f"{TEST}.ReaderBenchmark", "name": name, "metrics": metrics,
+                    "repeatIterations": 2, "profilerOutputs": traces}
+            if name != "coldStart":
+                metrics["frameCount"] = {"runs": [1, 3]}
+                case["sampledMetrics"] = {
+                    "frameDurationCpuMs": {"runs": [[1], [2, 3, 4]]},
+                    "frameOverrunMs": {"runs": [[1], [-2, 0, -1]]},
+                }
+            self.cases.append(case)
+
+    def report(self, minimum=2):
+        self.path.write_text(json.dumps({"benchmarks": self.cases}), encoding="utf-8")
+        return summarize(self.path, minimum, check_traces=True)
+
+    def test_percentiles_and_misses_weight_each_frame_equally(self):
+        row = self.report()["scrollTopic"]
+        self.assertEqual(row["frameDurationCpuMs"], {"p50": 2.5, "p95": 3.85, "p99": 3.97})
+        self.assertEqual((row["frames"], row["missed"], row["missedPercent"]), (4, 1, 25))
+
+    def test_requires_complete_scenarios_and_enough_runs(self):
+        self.assertRaises(ValueError, self.report, 10)
+        self.cases.append(self.cases[0])
+        self.assertRaises(ValueError, self.report)
+        self.cases = self.cases[:3]
+        self.assertRaises(ValueError, self.report)
+
+    def test_rejects_request_or_bad_timing(self):
+        metrics = self.cases[0]["metrics"]
+        metrics["KFRequestCount"]["runs"][1] = 1
+        self.assertRaises(ValueError, self.report)
+        metrics["KFRequestCount"]["runs"][1] = 0
+        for invalid in ([1], [0, 1], [1, float("nan")]):
+            metrics["timeToFullDisplayMs"]["runs"] = invalid
+            self.assertRaises(ValueError, self.report)
+
+    def test_rejects_mismatched_frame_groups(self):
+        self.cases[1]["metrics"]["frameCount"]["runs"] = [2, 2]
+        self.assertRaises(ValueError, self.report)
+
+    def test_rejects_missing_empty_or_reused_trace(self):
+        outputs = self.cases[0]["profilerOutputs"]
+        path = self.path.parent / outputs[1]["filename"]
+        path.write_bytes(b"")
+        self.assertRaises(ValueError, self.report)
+        path.unlink()
+        self.assertRaises(ValueError, self.report)
+        outputs[1] = outputs[0]
+        self.assertRaises(ValueError, self.report)
+
+    def test_memory_sample_order_reading_pages_and_requests(self):
+        phases = ["home"]
+        for i in range(10):
+            phases.extend([f"scroll{i}", f"back{i}"])
+        phases.extend(["idle5s", "idle30s"])
+        samples = [f"{p} pssKiB=100 pages={int(p.startswith('scroll'))} requests=0" for p in phases]
+        self.assertEqual(check_memory(samples), [100] * 23)
+        self.assertRaises(ValueError, check_memory, samples[:-1])
+        for invalid in (samples[-2], samples[-1].replace("pages=0", "pages=1"), samples[-1].replace("requests=0", "requests=1")):
+            self.assertRaises(ValueError, check_memory, samples[:-1] + [invalid])
+
+
+class CleanupTest(unittest.TestCase):
+    def setUp(self):
+        self.device = Mock(spec=Device)
+        self.device.folder = Path("fixtures")
+        self.device.shell.side_effect = ["package:app.kf.mobile", "free", "1", "", ""]
+
+    def test_existing_fixture_is_left_untouched(self):
+        self.device.shell.side_effect = [f"package:{TARGET}"]
+        self.assertRaises(RuntimeError, Device.run, self.device)
+        self.device.adb.assert_not_called()
+
+    def test_partial_install_only_removes_own_package(self):
+        self.device.adb.side_effect = ["Success", RuntimeError("install failed"), "Success"]
+        self.assertRaisesRegex(RuntimeError, "install failed", Device.run, self.device)
+        self.assertEqual(self.device.adb.call_args_list[2:], [call("uninstall", TEST)])
+
+    def test_failed_uninstall_still_attempts_other_cleanup(self):
+        self.device.measure.side_effect = RuntimeError("measurement failed")
+        self.device.adb.side_effect = ["Success", "Success", RuntimeError("uninstall failed"), "Success"]
+        self.assertRaisesRegex(RuntimeError, "uninstall failed", Device.run, self.device)
+        self.assertEqual(self.device.adb.call_args_list[2:], [call("uninstall", TARGET), call("uninstall", TEST)])
+        self.assertEqual(self.device.shell.call_args_list[-2:], [call("wm", "user-rotation", "lock", "1"),
+                                                               call("wm", "user-rotation", "free")])

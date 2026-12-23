@@ -1,6 +1,7 @@
 package app.kf.presentation
 
 import android.content.ClipboardManager
+import android.os.Debug
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -23,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Rule
+import java.lang.ref.WeakReference
 import kotlin.test.*
 
 class MediaDeviceTest {
@@ -102,6 +104,60 @@ class MediaDeviceTest {
         assertEquals(3, external().size)
         assertFalse(images.receivedCredentials)
         println("Media return paragraph $y to ${stop()}, external requests ${external()}")
+    }
+
+    @Test fun repeatedZoomAndExitReleasesTheReadingSessionWithoutExtraImageRequests() {
+        forum.customPage = { _, _ -> MEDIA_PAGE.replace("retry.png", "daylight.png") }
+        val reader = start()
+        val sessions = mutableListOf<WeakReference<ReadingSession>>()
+        val rounds = InstrumentationRegistry.getArguments().getString("kfMediaRounds", "20").toInt()
+        require(rounds >= 20)
+        fun sample(phase: String) {
+            // Consistent post-GC sampling only in this stress test, outside timing benchmarks.
+            val runtime = Runtime.getRuntime()
+            runtime.gc()
+            System.runFinalization()
+            runtime.gc()
+            val memory = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }
+            println("Synthetic media $phase KiB PSS=${memory.totalPss} " +
+                "managed=${(runtime.totalMemory() - runtime.freeMemory()) / 1024} " +
+                "native=${Debug.getNativeHeapAllocatedSize() / 1024} graphics=${memory.getMemoryStat("summary.graphics")} " +
+                "reachable=${sessions.count { it.get() != null }}")
+        }
+        repeat(rounds) { round ->
+            if (round > 0) ui.runOnIdle { reader.open(forum.topic) }
+            waitFor(hasText("加载图片"))
+            ui.onAllNodesWithText("加载图片")[0].performClick()
+            waitFor(hasContentDescription("预览图片"))
+            ui.runOnIdle { sessions.add(WeakReference(checkNotNull(reader.journey.session))) }
+            ui.onNodeWithContentDescription("预览图片").performClick()
+            ui.onNodeWithContentDescription("大图").performTouchInput { doubleClick() }
+            ui.onNodeWithText("200%").assertIsDisplayed().performClick()
+            ui.onNodeWithContentDescription("下一张").performClick()
+            ui.onNodeWithText("2 / 3").assertIsDisplayed()
+            ui.onNode(hasAnyAncestor(isDialog()) and hasText("加载图片")).performClick()
+            waitFor(hasContentDescription("大图"))
+            ui.onNodeWithContentDescription("上一张").performClick()
+            ui.onNodeWithText("1 / 3").assertIsDisplayed()
+            ui.onNodeWithContentDescription("大图").assertIsDisplayed()
+            ui.onNodeWithContentDescription("关闭预览").performClick()
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.waitForIdle()
+            ui.runOnIdle {
+                assertNull(reader.journey.session)
+                assertTrue(reader.reading.state.value.pages.isEmpty())
+            }
+            sample("exit ${round + 1}")
+        }
+        if (rounds > 20) {
+            // Optional extended run also records whether native allocations fall back at rest.
+            android.os.SystemClock.sleep(30_000)
+            sample("idle30s")
+        }
+        assertEquals(List(rounds) { listOf("/dusk.png", "/daylight.png") }.flatten(), external())
+        assertFalse(images.receivedCredentials)
+        // The latest frame may still be retained by Compose during disposal.
+        assertTrue(sessions.dropLast(1).all { it.get() == null })
     }
 
     @Test fun automaticAndTextOnlyModesRespectFoldsRedirectsAndEncryptedPreferences() {

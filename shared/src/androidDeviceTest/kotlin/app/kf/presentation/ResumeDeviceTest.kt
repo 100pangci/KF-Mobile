@@ -170,6 +170,28 @@ class ResumeDeviceTest {
         println("Synthetic late validation 335 before $before after $after")
     }
 
+    @Test fun feedRowReadsCurrentProgressAtTapAndStopsOfferingResumeAfterDeletion() {
+        val reader = start()
+        ui.waitUntil(10_000) { reader.home.state.value.value != null }
+        val row = ui.onNode(hasText(forum.topic.title) and hasClickAction() and hasText("继续阅读").not())
+        row.assertIsDisplayed()
+        ui.runOnIdle {
+            reader.library.observed(forum.topic, ReadingPosition(11, 328, 4, 425, 0, PostId.Reply(1028), key, .3f))
+            forum.model.onBackground()
+        }
+        ui.waitUntil(10_000) { reader.library.data.value.positions[2L]?.floor == 328 }
+        row.performClick()
+        ui.onNode(hasAnyAncestor(isDialog()) and hasText("上次读到第 328 楼", substring = true)).assertIsDisplayed()
+        ui.onNode(hasAnyAncestor(isDialog()) and hasText("继续阅读")).performClick()
+        ui.waitUntil(10_000) { reader.reading.state.value.value?.source == key }
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.runOnIdle { reader.library.forget(2L) }
+        ui.waitUntil(10_000) { reader.library.data.value.positions.isEmpty() }
+        row.performClick()
+        ui.waitUntil(10_000) { reader.reading.state.value.value?.source?.page == 1 }
+        ui.onNode(isDialog()).assertDoesNotExist()
+    }
+
     @Test fun historyLibraryControlsAndCacheMissPreserveTheAccountAndExplicitProgress() {
         val reader = start()
         val a = ReadingPosition(11, 328, 4, 425, 0, PostId.Reply(1028), key, .3f)

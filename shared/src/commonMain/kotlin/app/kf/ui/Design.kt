@@ -10,11 +10,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -42,7 +45,30 @@ internal fun Theme(system: ColorScheme?, content: @Composable () -> Unit) {
     MaterialExpressiveTheme(colorScheme = palette, content = content)
 }
 
-internal enum class Symbol { Moon, Feed, Grid, Save, Saved, Back, Refresh, Menu, Next, Search, Close, Chat, Copy, Picture, Pin, Sort, Select, Add, Minus }
+internal enum class Symbol { Moon, Feed, Grid, Save, Saved, Back, Refresh, Menu, Next, Search, Close, Chat, Picture, Pin, Sort, Select, Add, Minus }
+
+// This icon repeats in every visible post. VectorPainter can reuse its raster between frames.
+internal val CopyIcon by lazy {
+    ImageVector.Builder("Copy", 19.dp, 19.dp, 24f, 24f).apply {
+        path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f,
+            strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+            moveTo(10f, 8f)
+            horizontalLineTo(18f)
+            quadTo(20f, 8f, 20f, 10f)
+            verticalLineTo(19f)
+            quadTo(20f, 21f, 18f, 21f)
+            horizontalLineTo(10f)
+            quadTo(8f, 21f, 8f, 19f)
+            verticalLineTo(10f)
+            quadTo(8f, 8f, 10f, 8f)
+            close()
+            moveTo(15f, 4f)
+            verticalLineTo(3f)
+            horizontalLineTo(4f)
+            verticalLineTo(16f)
+        }
+    }.build()
+}
 
 @Composable
 internal fun Glyph(
@@ -106,10 +132,6 @@ internal fun Glyph(
                     drawPath(shape(6 to 18, 18 to 6), tint, style = line)
                 }
                 Symbol.Chat -> drawPath(shape(3 to 4, 21 to 4, 21 to 17, 11 to 17, 6 to 21, 6 to 17, 3 to 17, 3 to 4), tint, style = line)
-                Symbol.Copy -> {
-                    drawRoundRect(tint, Offset(8f, 8f), Size(12f, 13f), CornerRadius(2f), style = line)
-                    drawPath(shape(15 to 4, 15 to 3, 4 to 3, 4 to 16), tint, style = line)
-                }
                 Symbol.Picture -> {
                     drawRoundRect(tint, Offset(3f, 4f), Size(18f, 16f), CornerRadius(3f), style = line)
                     drawCircle(tint, 1.7f, Offset(8f, 9f))

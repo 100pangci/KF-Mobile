@@ -49,6 +49,26 @@ class MigrationDeviceTest {
         assertNotNull(files.readSession())
     }
 
+    @Test fun fullDiskDuringImportPreservesBothStoresAndRetryMergesOnce() = upgrade {
+        val slot = files.accountSlot(71)
+        val records = AccountRecords(files, slot)
+        val pinned = topic.copy(ref = topic.ref.copy(id = 7))
+        records.set(pinned, true)
+        val original = files.readRecords(slot)!!.copyOf()
+        val ticket = files.readLegacySession().copyOf()
+        files.failAt = Failure.DiskFull
+        assertEquals(Problem.Storage, assertIs<AppState.Migration>(recreate()).problem)
+        assertContentEquals(original, files.readRecords(slot))
+        assertContentEquals(ticket, files.readLegacySession())
+        assertNull(files.readSession())
+        files.failAt = null
+        model.retryMigration()
+        val migrated = model.state.first { it is AppState.Active } as AppState.Active
+        assertEquals(listOf(pinned, topic), migrated.reader.favorites.first { it.isNotEmpty() })
+        assertFalse(files.hasLegacyData())
+        assertEquals(listOf(pinned, topic), assertIs<AppState.Active>(recreate()).reader.favorites.first { it.isNotEmpty() })
+    }
+
     @Test fun unknownOwnerIsIsolatedEvenAfterLoginWithIdenticalName() = upgrade {
         uid = null
         assertEquals(Problem.UnknownOwner, assertIs<AppState.Migration>(recreate()).problem)
