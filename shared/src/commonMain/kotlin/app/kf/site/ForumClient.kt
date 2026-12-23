@@ -104,15 +104,32 @@ internal class ForumClient(
             if (target.operation == Operation.Edit && target.member?.uid != uid) throw ForumFailure(Problem.Denied)
             val ready = request(WriteForms.source(target)) { WriteForms.prepare(target, it, uid) }
             persist(session.encode())
-            ready
+            ready.bind(this@ForumClient)
         }
     }
 
     suspend fun submit(prepared: Prepared, draft: Draft, extras: Extras): Receipt = withContext(Dispatchers.Default) {
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
-            val send = prepared.consume(draft, extras)
+            prepared.checkIssuer(this@ForumClient)
             val op = draft.target.operation
+            val form = if (prepared.refreshNeeded() || op.money || op == Operation.Buy || op == Operation.Profile || op == Operation.Edit ||
+                draft.resource != null || extras.packet.isNotBlank()) {
+                try {
+                    if (op == Operation.Buy || extras.packet.isNotBlank()) {
+                        val balances = request(CommunityRoute(Section.Bank).address()) { verifiedDocument(it, uid).bankBalances() }
+                        val cost = prepared.defaults.price?.toDouble() ?: extras.packet.toDoubleOrNull() ?: return@withLock Receipt.Rejected(Problem.FormChanged)
+                        val amount = balances[if (op == Operation.Buy) "KFB" else "贡献"]?.toDoubleOrNull()
+                        if (amount == null || cost > amount) return@withLock Receipt.Rejected(Problem.Denied, "可用余额不足，未提交。")
+                    }
+                    val fresh = request(prepared.source) { WriteForms.prepare(draft.target, it, uid) }
+                    prepared.replaceWith(fresh)
+                } catch (e: ForumFailure) {
+                    if (e.problem == Problem.Expired) throw e
+                    return@withLock Receipt.Rejected(e.problem, "提交前复核失败，未发出操作。请重新读取表单。")
+                }
+            } else prepared
+            val send = form.consume(draft, extras)
             val result = try {
                 request(send.address, send.body, prepared.source, mutation = true) { html -> WriteForms.receipt(op, html, uid) }
             } catch (e: ForumFailure) {

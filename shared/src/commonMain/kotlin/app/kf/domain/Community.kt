@@ -7,6 +7,7 @@ internal enum class Section(val title: String) {
     Mentions("被 @ 记录"), Scores("我的评分"), Author("只看该作者"),
     Inbox("收件箱"), Outbox("发件箱"), Tracking("消息跟踪"), Message("私信详情"),
     Banned("屏蔽列表"), Preferences("站内资料与偏好"),
+    Bank("KFB 银行"), Ledger("银行操作记录"), Progress("进度分"),
 }
 
 /** Only retained by the active account's in-memory navigation stack. */

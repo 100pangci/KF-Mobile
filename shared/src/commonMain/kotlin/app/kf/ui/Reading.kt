@@ -147,6 +147,10 @@ private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, by
         Spacer(Modifier.height(4.dp))
         if (post.content.isEmpty()) Text("此楼层暂无可显示的内容", color = colors.onSurfaceVariant)
         Blocks(post.content, body, metrics)
+        post.controls.price?.let { price ->
+            OutlinedButton({ body.reader.composer.open(Target(Operation.Buy, board, topic.ref, post.member, post.id, post.number, page = page)) },
+                enabled = body.reader.viewer != null) { Text("购买前核对 · $price KFB") }
+        }
     }
 }
 

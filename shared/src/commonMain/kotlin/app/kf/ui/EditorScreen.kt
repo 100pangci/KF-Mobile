@@ -34,7 +34,11 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
     val op = draft.target.operation
     val form = edit.defaults
     val extras = edit.extras
+    val resource = draft.resource
+    val previewTitle = if (resource != null && form?.resourceDate != null) resource.title(form.resourceDate, draft.title, true) else draft.title
     var confirm by remember { mutableStateOf(false) }
+    var accepted by remember(confirm) { mutableStateOf(false) }
+    val risky = !draft.pending && (op.needsConsent || extras.packet.isNotBlank())
     var preview by remember { mutableStateOf(false) }
     val locked = edit.sending || draft.pending || edit.receipt == Receipt.Confirmed
     val issue = edit.validation()
@@ -59,7 +63,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                 val scroll = rememberScrollState()
                 Column(Modifier.weight(1f).verticalScroll(scroll).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (preview) {
-                        Text(draft.title, style = MaterialTheme.typography.titleLarge)
+                        Text(previewTitle, style = MaterialTheme.typography.titleLarge)
                         Text(previewText(draft.body), style = MaterialTheme.typography.bodyLarge)
                         Text("仅预览基础排版，图片和附件不会在此加载。", style = MaterialTheme.typography.bodySmall)
                         return@Column
@@ -90,7 +94,24 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     if (op.writing && edit.saved) Text("已保存到当前账号的本机草稿箱", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary)
                     if (!form?.notice.isNullOrBlank()) Text(form.notice, style = MaterialTheme.typography.bodySmall)
+                    form?.price?.let { price ->
+                        Text("本次支付 $price KFB", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.error)
+                        Text("确认后将核实余额和最新售价，价格变动会取消提交。购买名单可能公开，付款后可能无法退款。")
+                    }
+                    if (op == Promote || op == Recommend) Text("站点尚未说明此次操作的费用和间隔，请核实后再提交。")
                     if (op.search) Text("全站查询和用户主题都经过论坛搜索。扣费、配额及频率尚未确认，可能消耗积分。只在明确授权后提交一次。")
+                    if (op.money && !draft.pending) {
+                        if (op == Withdraw) {
+                            ChoiceRow("取款类型", mapOf("1" to "活期", "2" to "定期"), extras.accountType, !locked) {
+                                composer.edit(draft, extras.copy(accountType = it))
+                            }
+                        } else Field("对方用户名", draft.recipient, !locked) { composer.edit(draft.copy(recipient = it)) }
+                        Field(if (op == Transfer) "转账额（贡献）" else "取款额（KFB）", extras.amount, !locked) {
+                            composer.edit(draft, extras.copy(amount = it.trim()))
+                        }
+                        if (op == Transfer) Field("附言（选填）", draft.body, !locked) { composer.edit(draft.copy(body = it)) }
+                        Text("交易金额与附言不会保存在草稿箱。请先核实对方、余额及利息条件。", style = MaterialTheme.typography.bodySmall)
+                    }
                     if (op == Mail || op == Search) Field(if (op == Mail) "收件人" else "用户名", draft.recipient, !locked) {
                         composer.edit(draft.copy(recipient = it))
                     }
@@ -98,9 +119,13 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         composer.edit(draft.copy(category = it))
                     }
                     if (op.writing || op == Folder || op == Search) {
-                        Field(when (op) { Folder -> "分类名"; Search -> "标题关键词"; else -> "标题" }, draft.title, !locked) {
+                        Field(when (op) { Folder -> "分类名"; Search -> "标题关键词"; else -> if (resource == null) "标题" else "资源名称" }, draft.title, !locked) {
                             composer.edit(draft.copy(title = it))
                         }
+                    }
+                    if (resource != null) {
+                        ResourceFields(resource, !locked) { composer.edit(draft.copy(resource = it)) }
+                        Text("标题预览 · $previewTitle", color = MaterialTheme.colorScheme.primary)
                     }
                     if (op.writing || op == Block || op == Profile) {
                         BodyInput(draft.body, op, !locked) { composer.edit(draft.copy(body = it)) }
@@ -138,17 +163,30 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                 Text(when {
                     draft.pending -> "请确认已检查站内结果。解除锁定只允许手动编辑，不会自动重发。"
                     op.search -> "费用和间隔未知。只有已核实并接受可能的积分或配额消耗，才可确认。"
+                    op == Buy -> "支付 ${form?.price} KFB 购买下方内容。可能无法退款，支付结果不明时请先核对。"
+                    op == Transfer -> "向 ${draft.recipient} 转出 ${extras.amount} 贡献。当前表单显示免手续费，转账可能无法撤回。"
+                    op == Withdraw -> "从${if (extras.accountType == "2") "定期" else "活期"}账户提取 ${extras.amount} KFB。提前动用定期存款可能失去利息。"
+                    op == Promote || op == Recommend || op == Rate -> "此操作可能立即改变站内记录或积分，扣费、奖励与撤销规则尚未核实。"
                     op == Mail -> "发给 ${draft.recipient}，发送后对方将能看到内容。"
                     op == DeleteMail || op == Unfavorite -> "将从论坛移除选定记录，可能无法撤销。本机收藏不受影响。"
                     op == Profile -> "将更新论坛资料和偏好。修改密码可能导致当前会话失效。"
                     op.post -> "内容将提交到论坛，其他有权限的用户可以看到。"
                     else -> "只提交一次。如果结果不明，请到论坛记录中核对。"
                 })
-                if (draft.title.isNotBlank()) Text(draft.title, fontWeight = FontWeight.SemiBold)
+                if (previewTitle.isNotBlank()) Text(previewTitle, fontWeight = FontWeight.SemiBold)
+                if (op.post && !draft.pending) {
+                    Text("版块 ${draft.target.board}" + (draft.target.topic?.let { " · 主题 ${it.id}" } ?: "") +
+                        (draft.target.floor?.let { " · $it 楼" } ?: ""))
+                    if (draft.keywords.isNotBlank()) Text("关键词可能通知用户 · ${draft.keywords}")
+                    if ("[sell=" in draft.body.lowercase()) Text("正文包含出售内容，请核对标价和版规。", color = MaterialTheme.colorScheme.error)
+                }
+                if (!draft.pending && !op.money && !op.post && !form?.notice.isNullOrBlank()) Text(form.notice)
+                if (!draft.pending && op == Transfer && draft.body.isNotEmpty()) Text("附言 · ${draft.body}")
                 if (extras.packet.isNotBlank()) Text("一次扣除 ${extras.packet} 贡献，共 ${extras.count} 个红包，未领不退。", color = MaterialTheme.colorScheme.error)
                 if (draft.files > 0) Text("将上传 ${draft.files} 个文件，可能包含位置等元数据。")
+                if (risky) CheckRow("已核对目标并接受本次操作的费用和影响", accepted) { accepted = it }
             } },
-            confirmButton = { Button({ confirm = false; if (draft.pending) composer.reviewed() else composer.send() }) { Text(action) } },
+            confirmButton = { Button({ confirm = false; if (draft.pending) composer.reviewed() else composer.send(accepted) }, enabled = !risky || accepted) { Text(action) } },
             dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
     }
 }
@@ -157,17 +195,32 @@ private fun Editing.validation(): String? {
     val op = draft.target.operation
     return when {
         defaults == null -> null
+        op.money -> defaults.moneyError(draft, extras)
         op == Mail && draft.recipient.isBlank() -> "请填写收件人"
         op in setOf(Mail, New, Folder) && draft.title.isBlank() -> "请填写标题或分类名"
         op.writing && draft.body.isBlank() -> "请填写内容"
+        op.post && (draft.keywords.length > 75 || draft.keywords.split(',').filter(String::isNotBlank).let { words ->
+            words.size > 5 || words.any { it.encodeToByteArray().size > 16 }
+        }) -> "请检查关键词长度和个数"
         defaults.categories.isNotEmpty() && draft.category !in defaults.categories -> "请选择分类"
         draft.files != extras.uploads.size -> "请重新选择草稿中的附件或移除附件记录"
         op == Search && draft.title.isBlank() && draft.recipient.isBlank() -> "请填写关键词或用户名"
         extras.newPassword != extras.confirmPassword -> "两次密码不一致"
         extras.newPassword.isNotBlank() && (extras.oldPassword.isBlank() || extras.newPassword.encodeToByteArray().size > 16) -> "请填写原密码，新密码不超过 16 字节"
         (extras.packet.isNotBlank() || extras.count.isNotBlank()) && ((extras.packet.toDoubleOrNull() ?: 0.0) <= 0 || extras.count.toIntOrNull() !in 1..500) -> "请核对贡献总额和个数"
+        op.post -> draft.postError(defaults)
         else -> null
     }
+}
+
+@Composable
+private fun ResourceFields(value: ResourceTitle, enabled: Boolean, update: (ResourceTitle) -> Unit) {
+    Field("网盘类型", value.service, enabled) { update(value.copy(service = it)) }
+    Field("资源体积", value.size, enabled) { update(value.copy(size = it)) }
+    Field("有效期限", value.duration, enabled) { update(value.copy(duration = it)) }
+    Field("资源格式（选填）", value.format, enabled) { update(value.copy(format = it)) }
+    CheckRow("自购实体版，需提供实物照片", value.purchased, enabled) { update(value.copy(purchased = it)) }
+    CheckRow("新作（网络首次出现 20 日内）", value.recent, enabled) { update(value.copy(recent = it)) }
 }
 
 @Composable
@@ -175,24 +228,37 @@ private fun BodyInput(value: String, op: Operation, enabled: Boolean, update: (S
     var editor by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     val actual = if (editor.text == value) editor else TextFieldValue(value, TextRange(value.length))
     fun change(new: TextFieldValue) { editor = new; if (new.text != value) update(new.text) }
+    var restriction by remember { mutableStateOf<String?>(null) }
+    fun wrap(tag: String) {
+        val range = actual.selection
+        val content = value.substring(range.min, range.max)
+        val replacement = "[$tag]$content[/${tag.substringBefore('=')}]"
+        val caret = range.min + if (range.collapsed) tag.length + 2 else replacement.length
+        change(TextFieldValue(value.replaceRange(range.min, range.max, replacement), TextRange(caret)))
+    }
+    restriction?.let { tag ->
+        var number by remember { mutableStateOf("") }
+        val sell = tag == "sell"
+        AlertDialog(onDismissRequest = { restriction = null }, title = { Text(if (sell) "出售选中内容" else "限制浏览等级") },
+            text = { Column {
+                Field(if (sell) "售价（KFB）" else "神秘等级", number) { number = it.filter { c -> c in '0'..'9' }.take(6) }
+                Text(if (sell) "帮助规定的上限为资源区 200 KFB，其他区 10000 KFB。请核对版规与账号权限。" else "仅满足等级要求的会员可见，资源区上限以帮助规定为准。")
+            } }, confirmButton = { Button({ wrap("$tag=$number"); restriction = null }, enabled = number.toIntOrNull() in 1..(if (sell) 10000 else 999999)) { Text("插入") } },
+            dismissButton = { TextButton({ restriction = null }) { Text("取消") } })
+    }
     if (op.post) Row(Modifier.horizontalScroll(rememberScrollState())) {
         for ((label, tag) in listOf("粗体" to "b", "斜体" to "i", "下划线" to "u", "引用" to "quote", "链接" to "url",
-            "图片" to "img", "代码" to "code", "删除线" to "s")) {
-            TextButton({
-                val range = actual.selection
-                val content = value.substring(range.min, range.max)
-                val replacement = "[$tag]$content[/$tag]"
-                val caret = range.min + if (range.collapsed) tag.length + 2 else replacement.length
-                change(TextFieldValue(value.replaceRange(range.min, range.max, replacement), TextRange(caret)))
-            }, enabled = enabled) { Text(label) }
+            "图片" to "img", "代码" to "code", "删除线" to "strike", "居中" to "align=center", "列表" to "list",
+            "出售" to "sell", "等级限制" to "hide")) {
+            TextButton({ if (tag == "sell" || tag == "hide") restriction = tag else wrap(tag) }, enabled = enabled) { Text(label) }
         }
     }
     OutlinedTextField(actual, ::change, Modifier.fillMaxWidth(), enabled = enabled, minLines = if (op == Profile) 2 else 6,
         label = { Text(when (op) { Block -> "屏蔽名单"; Profile -> "个性签名"; else -> "正文" }) },
-        supportingText = { Text("${value.encodeToByteArray().size} 字节") })
+        supportingText = { Text("${if (op.post) value.forumLength() else value.encodeToByteArray().size} 字节") })
 }
 
-private val tags = Regex("\\[(b|i|u|s|quote|url|img|code)]([\\s\\S]*?)\\[/\\1]")
+private val tags = Regex("\\[(b|i|u|s|strike|quote|url|img|code|sell|hide|align|list)(?:=([^]\\n]+))?]([\\s\\S]*?)\\[/\\1]")
 internal fun previewText(input: String) = buildAnnotatedString {
     var start = 0
     for (part in tags.findAll(input)) {
@@ -201,10 +267,12 @@ internal fun previewText(input: String) = buildAnnotatedString {
             "b" -> SpanStyle(fontWeight = FontWeight.Bold)
             "i", "quote" -> SpanStyle(fontStyle = FontStyle.Italic)
             "u", "url" -> SpanStyle(textDecoration = TextDecoration.Underline)
-            "s" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+            "s", "strike" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
             else -> SpanStyle()
         }
-        pushStyle(style); append(part.groupValues[2]); pop()
+        if (part.groupValues[1] == "sell") append("【售价 ${part.groupValues[2]} KFB】")
+        if (part.groupValues[1] == "hide") append("【神秘等级 ${part.groupValues[2]}】")
+        pushStyle(style); append(part.groupValues[3]); pop()
         start = part.range.last + 1
     }
     append(input.substring(start))

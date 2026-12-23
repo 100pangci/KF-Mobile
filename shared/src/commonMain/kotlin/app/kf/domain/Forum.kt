@@ -104,10 +104,11 @@ data class Post(
 
 @Serializable
 data class FloorControls(val quote: Boolean = false, val edit: Boolean = false, val author: Boolean = false,
-                         val recommend: Boolean = false)
+                         val recommend: Boolean = false, val price: Int? = null)
 
 @Serializable
-data class TopicControls(val replyBoard: Long? = null, val favorite: Boolean = false, val promote: Boolean = false)
+data class TopicControls(val replyBoard: Long? = null, val favorite: Boolean = false, val promote: Boolean = false,
+                         val rate: Boolean = false)
 
 @Serializable
 sealed interface ForumPage {

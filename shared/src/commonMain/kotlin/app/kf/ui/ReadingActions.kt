@@ -84,6 +84,9 @@ internal fun ReadingActions(reader: Reader, topic: Topic, save: (Appearance) -> 
                 if (controls.promote) DropdownMenuItem({ Text("推帖") }, {
                     expanded = false; reader.composer.open(Target(Operation.Promote, topic = topic.ref))
                 })
+                if (controls.rate) DropdownMenuItem({ Text("评分与奖励") }, {
+                    expanded = false; reader.composer.open(Target(Operation.Rate, topic = topic.ref))
+                })
             }
             if (load.problem == Problem.Changed) DropdownMenuItem({ Text("更新入口") },
                 { expanded = false; reader.refreshEntry(topic) })

@@ -31,6 +31,14 @@ internal fun CommunityRoute.address(): String {
         Favorites -> "profile.php?action=favor" + (id?.let { "&type=$it" } ?: "")
         Inbox, Outbox, Tracking -> "message.php?action=${mailboxes.getValue(section)}" + if (page == 1) "" else "&page=$page"
         Banned -> "message.php?action=banned"
+        Bank -> "hack.php?H_name=bank"
+        Progress -> "kf_lv200.php"
+        Ledger -> {
+            require(selector in setOf("", "1"))
+            "hack.php?H_name=bank&action=log" + if (page == 1) {
+                if (selector == "1") "&to=1" else ""
+            } else "&type=&to=$selector&page=$page"
+        }
         Message -> {
             require(selector in details.values && id != null)
             "message.php?action=$selector&mid=$id"
@@ -61,8 +69,25 @@ internal object CommunityPages {
             Member -> member(doc, requireNotNull(route.member))
             Inbox, Outbox, Tracking -> messages(doc, route)
             Message -> message(doc)
+            Banned -> {
+                val input = doc.select("form[action] textarea[name=banidinfo]").singleOrNull() ?: ForumParser.fail(doc)
+                CommunityPage(rows = input.wholeText().lines().filter { it.isNotBlank() }.map { Entry(it) })
+            }
             Shared, Favorites, Mentions -> topics(doc, route)
             Help, Rank, Scores -> info(doc, route)
+            Bank -> bankPage(doc)
+            Ledger -> ledgerPage(doc, route)
+            Progress -> {
+                val wrap = doc.select(".k_lv2_wrap").singleOrNull() ?: ForumParser.fail(doc)
+                val score = wrap.selectFirst(".k_lv2_score")?.text() ?: ForumParser.fail(doc)
+                val records = wrap.select(".k_lv2_rec").map { rec ->
+                    val link = rec.selectFirst("a[href]")
+                    val ref = link?.attr("href")?.route("read.php")?.takeIf { it.only("tid", "sf") }?.topicRef()
+                    val label = listOfNotNull(rec.selectFirst(".k_lv2_tag")?.text(), rec.selectFirst(".k_lv2_cost")?.text()).joinToString(" · ")
+                    Entry(rec.text(), topic = ref?.let { Topic(it, link.text(), category = label) })
+                }
+                CommunityPage(score, wrap.selectFirst(".k_lv2_tip")?.text().orEmpty(), records)
+            }
             Author -> {
                 val topic = requireNotNull(route.topic)
                 val page = ForumParser.parse(PageKey.Read(topic.ref), html) as ForumPage.Reading

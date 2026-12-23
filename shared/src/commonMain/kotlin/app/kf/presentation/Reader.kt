@@ -96,12 +96,25 @@ internal class Reader(
             Operation.Mail -> show(Section.Outbox)
             Operation.DeleteMail -> show(target.box ?: Section.Inbox)
             Operation.Profile -> viewer?.let { show(CommunityRoute(Section.Member, app.kf.domain.MemberRef(it))) }
-            Operation.New -> if (route.value.board?.id == target.board) listing.refresh() else select(Tab.Boards)
-            Operation.Search, Operation.ByMember, Operation.Block -> show(Section.Drafts)
+            Operation.New -> if (route.value.board?.id == target.board && route.value.panel == null) listing.refresh()
+                else target.board?.let { id ->
+                    val board = home.state.value.value?.boards?.firstOrNull { it.id == id } ?: Board(id, "发布版块", "")
+                    if (route.value.panel != null) {
+                        returnTo = route.value
+                        route.value = Navigation(route.value.tab)
+                    }
+                    open(board)
+                }
+            Operation.Transfer, Operation.Withdraw -> show(Section.Ledger)
+            Operation.Rate, Operation.Recommend -> show(Section.Scores)
+            Operation.Search, Operation.ByMember -> show(Section.Bank)
+            Operation.Block -> show(Section.Banned)
             else -> if (route.value.topic?.ref?.id == target.topic?.id) reading.refresh()
                 else target.topic?.let { open(Topic(it, draft.title.ifBlank { "查看原主题" })) }
         }
     }
+
+    private var returnTo: Navigation? = null
 
     fun show(target: CommunityRoute) {
         val origin = route.value
@@ -182,7 +195,10 @@ internal class Reader(
                         listing.open(origin.page ?: PageKey.Listing(it.id), paused = true)
                     }
                     journey.back(fromBoard = true)
-                } else if (current.tab != Tab.Saved) home.resume()
+                } else if (returnTo != null) {
+                    route.value = requireNotNull(returnTo)
+                    returnTo = null
+                } else resumeParent(current)
             }
             else -> select(Tab.Feed)
         }

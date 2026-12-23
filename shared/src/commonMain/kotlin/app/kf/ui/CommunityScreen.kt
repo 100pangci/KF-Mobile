@@ -46,7 +46,7 @@ internal fun AccountScreen(reader: Reader) {
             }
         }
         val groups = listOf("消息与互动" to listOf(Section.Inbox, Section.Outbox, Section.Tracking, Section.Mentions, Section.Scores),
-            "论坛" to listOf(Section.Favorites, Section.Shared, Section.Rank, Section.Help, Section.Local))
+            "论坛" to listOf(Section.Favorites, Section.Shared, Section.Rank, Section.Progress, Section.Bank, Section.Help, Section.Local))
         for ((label, sections) in groups) {
             item { SectionTitle(label) }
             items(sections) { target ->
@@ -137,6 +137,12 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                     if (route.section == Section.Member) TextButton({ reader.composer.open(Target(Operation.ByMember, member = route.member)) }) {
                         Text("站内主题 · 搜索")
                     }
+                }
+            }
+            if (route.section == Section.Bank) item {
+                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton({ reader.show(Section.Ledger) }) { Text("操作记录") }
+                    for (op in listOf(Operation.Transfer, Operation.Withdraw)) OutlinedButton({ reader.composer.open(Target(op)) }) { Text(op.label) }
                 }
             }
             if (route.section == Section.Member) item {

@@ -11,6 +11,7 @@ import io.ktor.client.request.forms.MultiPartFormDataContent
 import io.ktor.client.request.forms.formData
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
+import kotlin.time.TimeSource
 
 /** A capability bound to one freshly validated same-origin document. Never serialized or logged. */
 internal class Prepared internal constructor(
@@ -19,23 +20,47 @@ internal class Prepared internal constructor(
     private val getAction: Boolean = false, private val keep: List<String> = emptyList(),
 ) {
     private var used = false
+    private val issued = TimeSource.Monotonic.markNow()
+    private var issuer: ForumClient? = null
+    fun bind(client: ForumClient): Prepared { checkForm(issuer == null); issuer = client; return this }
+    fun checkIssuer(client: ForumClient) = checkForm(issuer === client && !used)
+    fun refreshNeeded() = issued.elapsedNow().inWholeSeconds >= 120
+    fun replaceWith(new: Prepared): Prepared {
+        checkForm(!used)
+        used = true
+        checkForm(new.source == source && new.defaults.let {
+            defaults.draft == it.draft && defaults.categories == it.categories && defaults.extras == it.extras &&
+                defaults.notice == it.notice && defaults.balances == it.balances && defaults.packet == it.packet &&
+                defaults.attachments == it.attachments && defaults.topics == it.topics && defaults.posts == it.posts &&
+                defaults.resourceDate == it.resourceDate && defaults.price == it.price
+        })
+        return new
+    }
+
     fun consume(draft: Draft, extra: Extras): Submission {
-        checkForm(!used && draft.target == defaults.draft.target)
+        checkForm(!used && !draft.pending && draft.target == defaults.draft.target)
         used = true
         val op = draft.target.operation
+        checkForm(!(op.needsConsent || extra.packet.isNotEmpty()) || extra.accepted)
+        checkForm(extra.uploads.isEmpty() || defaults.attachments && draft.files == extra.uploads.size)
         if (getAction) return Submission(destination, null)
         val values = Parameters.build {
             fields.forEach { (key, value) -> append(key, value) }
             when (op) {
                 New, Reply, Edit, Quote -> {
                     checkForm(draft.body.isNotBlank() && (op != New || draft.title.isNotBlank()))
-                    append("atc_title", draft.title)
+                    checkForm(draft.postError(defaults) == null)
+                    val details = draft.resource
+                    if (details == null) append("atc_title", draft.title) else {
+                        append("atc_title", details.title(defaults.resourceDate ?: changed(), draft.title))
+                        if (details.recent) append("diy_xinzuo", "1")
+                    }
                     if (defaults.categories.isNotEmpty()) {
                         checkForm(draft.category in defaults.categories)
                         append("p_type", draft.category)
                     }
                     val words = draft.keywords.split(',').filter { it.isNotBlank() }
-                    checkForm(words.size <= 5 && words.all { it.encodeToByteArray().size <= 16 })
+                    checkForm(words.size <= 5 && draft.keywords.length <= 75 && words.all { it.encodeToByteArray().size <= 16 })
                     append("diy_guanjianci", draft.keywords)
                     keep.forEach { append("keep[]", it) }
                     checkForm(draft.files == extra.uploads.size && draft.files <= 5 && (draft.files == 0 || defaults.attachments))
@@ -45,6 +70,7 @@ internal class Prepared internal constructor(
                         append("atc_desc$n", "")
                         if ("[upload=$n]" !in body) body += " [upload=$n] "
                     }
+                    checkForm(body.forumLength() <= 50000)
                     append("atc_content", body)
                     if (extra.packet.isNotBlank() || extra.count.isNotBlank()) {
                         checkForm(defaults.packet && op == New && extra.packet.matches(Regex("[0-9]+(?:\\.[0-9]+)?")) &&
@@ -77,6 +103,14 @@ internal class Prepared internal constructor(
                 Search -> {
                     checkForm(draft.title.isNotBlank() || draft.recipient.isNotBlank())
                     append("keyword", draft.title); append("pwuser", draft.recipient)
+                }
+                Transfer, Withdraw -> {
+                    checkForm(defaults.moneyError(draft, extra) == null)
+                    if (op == Transfer) {
+                        append("pwuser", draft.recipient); append("to_money", extra.amount); append("memo", draft.body)
+                    } else {
+                        append("btype", extra.accountType); append("drawmoney", extra.amount)
+                    }
                 }
                 else -> Unit
             }
@@ -120,7 +154,9 @@ private fun Element.selected(name: String) = field(name).selectFirst("option[sel
 private fun Document.form(path: String, action: String? = null, select: (Element) -> Boolean = { true }): Element {
     val form = select("form[action]").filter { f ->
         val u = f.attr("action").route(path) ?: return@filter false
-        f.attr("method").equals("post", true) && u.only("action") && u.parameters["action"] == action &&
+        val destination = if (path == "hack.php") u.only("H_name") && u.parameters["H_name"] == "bank"
+            else u.only("action") && u.parameters["action"] == action
+        f.attr("method").equals("post", true) && destination &&
             f.closest(".k_flr,.k_msg_read_body,.rightboxa") == null && select(f)
     }.singleOrNull() ?: ForumParser.fail(this, Problem.FormChanged)
     if (form.selectFirst("input[name*=captcha],input[name*=gdcode]") != null) throw ForumFailure(Problem.Verification)
@@ -152,7 +188,7 @@ internal object WriteForms {
                 checkForm(target.floor != null && target.floor >= 0)
                 "${ROOT}post.php?action=$action&fid=${fid ?: changed()}&tid=${tid ?: changed()}&pid=$pid&article=${target.floor}"
             }
-            Favorite, Promote, Recommend -> PageKey.Read(target.topic ?: changed(), target.page).address()
+            Favorite, Promote, Recommend, Rate, Buy -> PageKey.Read(target.topic ?: changed(), target.page).address()
             Move, Folder, Unfavorite -> CommunityRoute(Section.Favorites).address()
             Mail -> "${ROOT}message.php?action=write" + (target.member?.let { "&touid=${it.uid}" } ?: "")
             Block -> CommunityRoute(Section.Banned).address()
@@ -160,6 +196,7 @@ internal object WriteForms {
             Profile -> CommunityRoute(Section.Preferences).address()
             Search -> if (fid == null) INDEX else PageKey.Listing(fid).address()
             ByMember -> CommunityRoute(Section.Member, target.member ?: changed()).address()
+            Transfer, Withdraw -> CommunityRoute(Section.Bank).address()
         }
     }
 
@@ -169,10 +206,37 @@ internal object WriteForms {
         val op = target.operation
         val blank = Draft(target)
         val tid = target.topic?.id
+        if (op.money) {
+            val transfer = op == Transfer
+            val f = doc.form("hack.php") { it.closest(".k_bank_card") != null && it.attr("name") == if (transfer) "form3" else "form2" }
+            val fields = f.preserved(setOf("action", "submit"))
+            checkForm(fields["action"] == (if (transfer) "virement" else "draw") && fields["submit"] == (if (transfer) "确认转账" else "确认取款"))
+            val rules = bankPage(doc).detail
+            if (transfer) {
+                f.field("pwuser"); f.field("memo"); f.field("to_money")
+                checkForm("0.1 ~ 10" in rules && "目前免手续费" in rules && "最小 0.1，最大 10" in f.text())
+            } else {
+                f.field("drawmoney")
+                checkForm(f.select("input[type=radio][name=btype]").filterNot { it.hasAttr("disabled") }.map { it.attr("value") } == listOf("1", "2"))
+                checkForm("活期" in rules && "定期" in rules && "3 个月" in rules)
+            }
+            val balances = doc.bankBalances()
+            val available = if (transfer) "可用 ${balances["贡献"]} 贡献" else "活期 ${balances["1"]} KFB · 定期 ${balances["2"]} KFB"
+            return Prepared(EditorDefaults(blank, notice = "$available\n$rules", balances = balances), source, source, fields)
+        }
         if (op.post) {
             val f = doc.form("post.php") { it.attr("name") == "FORM" }
+            val structured = f.field("atc_title").attr("type") == "hidden"
+            val date = if (structured) {
+                checkForm(op == New && f.inputValue("diy_xinzuo") == "1" &&
+                    listOf("wplx", "zytj", "yxqx", "zygs", "zigou", "zpmc").all { f.select("input#diy_title$it").size == 1 })
+                doc.select("script").mapNotNull { script ->
+                    val code = script.data().substringAfter("function titleyl(", "").substringBefore("function ")
+                    if (!code.contains("diy_titlezpmc")) null else Regex("""biaotlr\s*=\s*"(\[[01][0-9]\.[0-3][0-9]])"""").find(code)?.groupValues?.get(1)
+                }.singleOrNull() ?: changed()
+            } else null
             val values = f.preserved(setOf("magicname", "magicid", "verify", "atc_autourl", "atc_usesign", "atc_convert",
-                "atc_iconid", "step", "pid", "action", "fid", "tid", "article", "special", "Submit"))
+                "atc_iconid", "step", "pid", "action", "fid", "tid", "article", "special", "Submit", "atc_title")) - "atc_title"
             val action = if (op == Edit) "modify" else op.name.lowercase()
             checkForm(f.attr("enctype") == "multipart/form-data" && values["action"] == action && values["step"] == "2" &&
                 !values["verify"].isNullOrBlank() && values["fid"] == target.board.toString() && values["tid"] == (tid ?: 0).toString() &&
@@ -180,14 +244,14 @@ internal object WriteForms {
                 values["special"] in listOf("0", "") && values["magicid"].isNullOrEmpty())
             if (op == Edit && target.member?.uid != uid) throw ForumFailure(Problem.Denied)
             val types = if (f.selectFirst("select[name=p_type]") != null) f.choices("p_type") else emptyMap()
-            val input = blank.copy(title = f.inputValue("atc_title"), body = f.field("atc_content").wholeText(),
+            val input = blank.copy(title = f.inputValue("atc_title"), body = f.field("atc_content").wholeText(), resource = if (structured) ResourceTitle() else null,
                 keywords = f.inputValue("diy_guanjianci"), category = if (types.isNotEmpty()) f.selected("p_type") else "")
             val keep = f.select("input[name]").filter { it.attr("name") == "keep[]" }.map {
                 it.attr("value").takeIf { v -> v.toLongOrNull() != null } ?: changed()
             }
             val defaults = EditorDefaults(input, types, packet = op == New && f.selectFirst("input[name=packet_on]") != null,
                 attachments = doc.selectFirst(".katt_row input[name=attachment_]") != null && f.selectFirst(".katt_box") != null,
-                notice = doc.selectFirst(".ped_notice")?.text().orEmpty())
+                notice = doc.selectFirst(".ped_notice")?.text().orEmpty(), resourceDate = date)
             return Prepared(defaults, source, ROOT + "post.php", values, multipart = true, keep = keep)
         }
         if (op == Mail || op == Block) {
@@ -216,17 +280,24 @@ internal object WriteForms {
             val row = f.select(".k_fav_r").singleOrNull { it.selectFirst(".k_fav_title a")?.attr("href")?.route("read.php")?.number("tid") == tid }
                 ?: changed()
             checkForm(tid != null && row.field("delid[]").attr("value") == tid.toString() && f.selectFirst("input[name=job][value=$job]") != null)
-            return Prepared(EditorDefaults(blank, if (op == Move) f.choices("type") else emptyMap()), source, source,
+            return Prepared(EditorDefaults(blank, if (op == Move) f.choices("type") else emptyMap(),
+                notice = row.selectFirst(".k_fav_title a")?.text() ?: changed()), source, source,
                 mapOf("job" to job, "delid[]" to tid.toString()))
         }
         if (op == DeleteMail) {
             val f = doc.form("message.php") { it.selectFirst("input[name=action][value=del]") != null }
-            val box = mailboxes[target.box] ?: changed()
-            checkForm(f.inputValue("towhere") == box && target.message != null && f.select(".k_msg_tbl tr").any { row ->
+            val section = target.box ?: changed()
+            val box = mailboxes[section] ?: changed()
+            checkForm(f.inputValue("towhere") == box && target.message != null)
+            val row = f.select(".k_msg_tbl tr").singleOrNull { row ->
                 row.selectFirst(".tl a")?.attr("href")?.route("message.php")?.number("mid") == target.message &&
                     row.field("delid[]").attr("value") == target.message.toString()
-            })
-            return Prepared(EditorDefaults(blank), source, ROOT + "message.php",
+            } ?: changed()
+            val title = CommunityPages.parse(CommunityRoute(section, page = target.page), html, uid).rows.singleOrNull {
+                it.target?.id == target.message
+            }?.title ?: changed()
+            checkForm(row.selectFirst(".tl a")?.text()?.ifBlank { "无标题" } == title)
+            return Prepared(EditorDefaults(blank, notice = section.title + " · " + title), source, ROOT + "message.php",
                 mapOf("towhere" to box, "action" to "del", "delid[]" to target.message.toString()))
         }
         if (op == Search) {
@@ -243,12 +314,23 @@ internal object WriteForms {
             return Prepared(EditorDefaults(blank), source, url.toString(), emptyMap(), getAction = true)
         }
         val topic = target.topic ?: changed()
-        if (op == Favorite) return Prepared(EditorDefaults(blank), source, doc.favoriteLink(topic)?.toString() ?: changed(), emptyMap(), getAction = true)
+        val title = doc.selectFirst("h1.k_head_title")?.text().orEmpty()
+        if (op == Buy) {
+            val pid = target.post ?: changed()
+            val floor = doc.select(".k_flr").singleOrNull { it.attr("id").postId() == pid } ?: changed()
+            val (price, link) = floor.sale(topic, pid) ?: changed()
+            checkForm(title.isNotBlank())
+            return Prepared(EditorDefaults(blank, notice = "$title · ${target.floor ?: "?"} 楼\n购买后可见本内容", price = price),
+                source, link.toString(), emptyMap(), getAction = true)
+        }
+        if (op == Rate) return Prepared(EditorDefaults(blank, notice = "$title\n站点提示评分可能获得奖励，此入口可能立即产生记录，尚未核实后续页面。"),
+            source, doc.ratingLink(topic)?.toString() ?: changed(), emptyMap(), getAction = true)
+        if (op == Favorite) return Prepared(EditorDefaults(blank, notice = title), source, doc.favoriteLink(topic)?.toString() ?: changed(), emptyMap(), getAction = true)
         if (op == Promote) {
             val safe = doc.select("input#safeid[type=hidden]").singleOrNull() ?: changed()
             checkForm(safe.closest(".k_flr_body") == null && safe.attr("value").isNotBlank() && doc.topicControls(topic).promote &&
                 doc.select("input#tui_tid").singleOrNull()?.attr("value") == topic.id.toString())
-            return Prepared(EditorDefaults(blank), source, ROOT + "diy_read_tui.php", mapOf("tid" to topic.id.toString(), "safeid" to safe.attr("value")))
+            return Prepared(EditorDefaults(blank, notice = title), source, ROOT + "diy_read_tui.php", mapOf("tid" to topic.id.toString(), "safeid" to safe.attr("value")))
         }
         checkForm(op == Recommend)
         val floor = doc.select(".k_flr").singleOrNull { it.attr("id").postId() == target.post } ?: changed()
@@ -257,7 +339,7 @@ internal object WriteForms {
             val code = script.data().substringAfter("function cztzyx(", "").substringBefore("function ")
             if (!code.contains("diy_read_cztz.php")) null else Regex("&safeid=([a-zA-Z0-9_-]+)").find(code)?.groupValues?.get(1)
         }.singleOrNull() ?: changed()
-        return Prepared(EditorDefaults(blank, notice = link.attr("title")), source, ROOT + "diy_read_cztz.php",
+        return Prepared(EditorDefaults(blank, notice = "$title · ${target.floor} 楼\n" + link.attr("title")), source, ROOT + "diy_read_cztz.php",
             mapOf("tid" to topic.id.toString(), "pid" to (target.post ?: changed()).parameter, "safeid" to safe))
     }
 

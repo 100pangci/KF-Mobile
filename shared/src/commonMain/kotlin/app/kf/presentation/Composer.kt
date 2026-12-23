@@ -57,7 +57,7 @@ internal class Composer(
                 if (token != generation) return@launch
                 val now = current.value ?: return@launch
                 val draft = when {
-                    changed -> now.draft
+                    changed -> now.draft.copy(resource = now.draft.resource ?: form.defaults.draft.resource)
                     stored != null -> stored.copy(target = target)
                     else -> form.defaults.draft
                 }
@@ -127,24 +127,25 @@ internal class Composer(
         }
     }
 
-    fun send() {
+    fun send(accepted: Boolean = false) {
         val active = current.value ?: return
         val form = prepared ?: return
         if (active.sending || active.loading || active.receipt != null || active.draft.pending) return
         val api = client ?: return
         val target = active.draft.target
+        if ((target.operation.needsConsent || active.extras.packet.isNotBlank()) && !accepted) return
         prepared = null
         saving?.cancel()
         current.value = active.copy(sending = true, issue = null)
         scope.launch {
             // Persist the intent before the network boundary. On process death the account sees a review prompt.
-            val marker = (if (target.operation.search) Draft(target) else active.draft).copy(pending = true)
+            val marker = (if (target.operation.writing) active.draft else Draft(target)).copy(pending = true)
             if (!save(marker)) {
                 current.value = active.copy(issue = Problem.Storage, defaults = null)
                 return@launch
             }
             val outcome = try {
-                api.submit(form, active.draft, active.extras)
+                api.submit(form, active.draft, active.extras.copy(accepted = accepted))
             } catch (e: Exception) {
                 when (val issue = e.problem()) {
                     Problem.Expired -> { expired(); return@launch }
@@ -158,6 +159,7 @@ internal class Composer(
             val pending = outcome == Receipt.Unknown || !save(active.draft,
                 remove = outcome == Receipt.Confirmed || !target.operation.writing)
             current.value = active.copy(receipt = if (pending) Receipt.Unknown else outcome,
+                extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,
                 draft = active.draft.copy(pending = pending), saved = pending || target.operation.writing && outcome != Receipt.Confirmed)
         }
     }
