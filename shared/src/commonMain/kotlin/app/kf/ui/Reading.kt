@@ -58,7 +58,7 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
     }
     val ids = remember(rows) { rows.rows.mapNotNull { it.item.id }.toSet() }
     val media = rememberMedia(reader, rows.rows)
-    var external by remember(session) { mutableStateOf<BodyLink.External?>(null) }
+    var external by remember(session) { mutableStateOf<BodyLink?>(null) }
     val body = remember(reader, ids, media) { PostActions(reader, ids, media) { external = it } }
     external?.let { ExternalLink(it) { external = null } }
     media.preview?.let { Gallery(it, media) { media.preview = null } }
@@ -101,7 +101,7 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
 }
 
 private class PostActions(
-    val reader: Reader, private val ids: Set<PostId>, val media: ReadingMedia, val confirm: (BodyLink.External) -> Unit,
+    val reader: Reader, private val ids: Set<PostId>, val media: ReadingMedia, val confirm: (BodyLink) -> Unit,
 ) {
     fun canOpen(target: PostLink) = target.page != null || target.post in ids
 
@@ -110,6 +110,7 @@ private class PostActions(
             is BodyLink.Forum -> reader.followBoard(link.target, label)
             is BodyLink.Discussion -> if (canOpen(link.target)) reader.journey.follow(link.target, label)
             is BodyLink.External -> if (link.address.bodyLink() == link) confirm(link)
+            is BodyLink.File -> if (link.address.bodyLink() == link) confirm(link)
         }
     }
 }
@@ -274,14 +275,22 @@ private fun Paragraph(block: Block.Text, body: PostActions, quoted: Boolean, mea
 }
 
 @Composable
-private fun ExternalLink(link: BodyLink.External, dismiss: () -> Unit) {
+private fun ExternalLink(link: BodyLink, dismiss: () -> Unit) {
+    val address = when (link) {
+        is BodyLink.External -> link.address
+        is BodyLink.File -> link.address
+        else -> return
+    }
     val handler = LocalUriHandler.current
     var error by remember(link) { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("打开外部链接？") },
-        text = { Text(if (error) "设备上没有可打开此链接的应用" else link.address, Modifier.verticalScroll(rememberScrollState())) },
+    AlertDialog(onDismissRequest = dismiss, title = { Text(if (link is BodyLink.File) "站内文件直链" else "打开外部链接？") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text(if (error) "设备上没有可打开此链接的应用" else address)
+            SaveFile(address, close = dismiss)
+        } },
         dismissButton = { TextButton(dismiss) { Text("取消") } },
         confirmButton = { TextButton({
-            try { handler.openUri(link.address); dismiss() } catch (_: IllegalArgumentException) { error = true }
+            try { handler.openUri(address); dismiss() } catch (_: IllegalArgumentException) { error = true }
         }) { Text("打开") } },
     )
 }

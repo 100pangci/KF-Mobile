@@ -99,11 +99,11 @@ internal class Prepared internal constructor(
                     checkForm(draft.recipient.isNotBlank() && draft.recipient.length <= 100 && draft.title.isNotBlank() &&
                         draft.title.length <= 75 && draft.body.isNotBlank())
                     append("pwuser", draft.recipient); append("msg_title", draft.title); append("atc_content", draft.body)
-                    if (draft.saveCopy) append("ifsave", defaults.draft.category)
+                    if (draft.saveCopy) append("ifsave", keep.singleOrNull() ?: changed())
                 }
                 Block -> append("banidinfo", draft.body)
                 Move -> { checkForm(draft.category in defaults.categories); append("type", draft.category) }
-                Folder -> { checkForm(draft.title.isNotBlank()); append("type", draft.title) }
+                Folder -> { checkForm(draft.title.isNotBlank() && draft.title.trim() !in keep); append("type", draft.title.trim()) }
                 Profile -> {
                     checkForm(extra.topics in defaults.topics && extra.posts in defaults.posts &&
                         extra.email.isNotBlank() && extra.email.length <= 75 && extra.uploads.size <= 1)
@@ -274,7 +274,7 @@ internal object WriteForms {
             }
             val defaults = EditorDefaults(input, types, packet = op == New && f.selectFirst("input[name=packet_on]") != null,
                 attachments = doc.selectFirst(".katt_row input[name=attachment_]") != null && f.selectFirst(".katt_box") != null,
-                notice = doc.selectFirst(".ped_notice")?.text().orEmpty(), resourceDate = date)
+                notice = doc.selectFirst(".ped_notice")?.text().orEmpty(), resourceDate = date, smileRoot = doc.smileRoot())
             return Prepared(defaults, source, ROOT + "post.php", values, multipart = true, keep = keep)
         }
         if (op == Mail || op == Block) {
@@ -282,9 +282,10 @@ internal object WriteForms {
             val fields = f.preserved(setOf("action", "step", "Submit"))
             checkForm(fields["step"] == "2" && fields["action"] == (if (op == Mail) "write" else "banned"))
             val draft = if (op == Mail) blank.copy(recipient = f.inputValue("pwuser"), title = f.inputValue("msg_title"),
-                category = f.inputValue("ifsave").ifEmpty { "on" }, body = f.field("atc_content").wholeText())
+                body = f.field("atc_content").wholeText())
             else blank.copy(body = f.field("banidinfo").wholeText())
-            return Prepared(EditorDefaults(draft), source, ROOT + "message.php", fields)
+            return Prepared(EditorDefaults(draft), source, ROOT + "message.php", fields,
+                keep = if (op == Mail) listOf(f.inputValue("ifsave").ifEmpty { "on" }) else emptyList())
         }
         if (op == Profile) {
             val f = doc.form("profile.php", "modify") { it.attr("name") == "creator" }
@@ -298,7 +299,12 @@ internal object WriteForms {
         }
         if (op == Folder || op == Unfavorite || op == Move) {
             val f = doc.form("profile.php", "favor") { it.selectFirst(if (op == Folder) "input[value=addtype]" else "input[type=radio][name=job]") != null }
-            if (op == Folder) return Prepared(EditorDefaults(blank), source, source, mapOf("job" to "addtype"))
+            if (op == Folder) {
+                f.field("type")
+                val names = doc.select(".k_fav_cate a[href]").map { it.text() }
+                return Prepared(EditorDefaults(blank, notice = "已有分类 · " + names.joinToString("、")), source, source,
+                    mapOf("job" to "addtype"), keep = names)
+            }
             val job = if (op == Move) "change" else "clear"
             val row = f.select(".k_fav_r").singleOrNull { it.selectFirst(".k_fav_title a")?.attr("href")?.route("read.php")?.number("tid") == tid }
                 ?: changed()
@@ -353,17 +359,25 @@ internal object WriteForms {
             val safe = doc.select("input#safeid[type=hidden]").singleOrNull() ?: changed()
             checkForm(safe.closest(".k_flr_body") == null && safe.attr("value").isNotBlank() && doc.topicControls(topic).promote &&
                 doc.select("input#tui_tid").singleOrNull()?.attr("value") == topic.id.toString())
+            val code = doc.select("script").filter { it.closest(".k_flr,.rightboxa") == null }.mapNotNull {
+                it.data().substringAfter("function read_tui()", "").substringBefore("function ").takeIf { value -> value.isNotEmpty() }
+            }.singleOrNull()?.filterNot(Char::isWhitespace) ?: changed()
+            checkForm("url:\"diy_read_tui.php\"" in code && "type:\"POST\"" in code &&
+                "data:\"tid=\"+$(\"#tui_tid\").val()+\"&safeid=\"+$(\"#safeid\").val()" in code)
             return Prepared(EditorDefaults(blank, notice = title), source, ROOT + "diy_read_tui.php", mapOf("tid" to topic.id.toString(), "safeid" to safe.attr("value")))
         }
         checkForm(op == Recommend)
         val floor = doc.select(".k_flr").singleOrNull { it.attr("id").postId() == target.post } ?: changed()
-        val link = floor.select(".k_floormenu a[onclick]").singleOrNull { it.text() == "提交优秀" && it.attr("onclick").startsWith("cztzyx(") } ?: changed()
+        val post = target.post ?: changed()
+        val link = floor.recommendButton(topic, post) ?: changed()
         val safe = doc.select("script").filter { it.closest(".k_flr") == null }.mapNotNull { script ->
-            val code = script.data().substringAfter("function cztzyx(", "").substringBefore("function ")
-            if (!code.contains("diy_read_cztz.php")) null else Regex("&safeid=([a-zA-Z0-9_-]+)").find(code)?.groupValues?.get(1)
+            val code = script.data().substringAfter("function cztzyx(tid,pid)", "").substringBefore("function ").filterNot(Char::isWhitespace)
+            if ("url:\"diy_read_cztz.php\"" !in code || "type:\"POST\"" !in code) null else
+                Regex("""data:"tid="\+tid\+"&pid="\+pid\+"&safeid=([a-zA-Z0-9_-]{1,128})"[,}]""")
+                    .findAll(code).singleOrNull()?.groupValues?.get(1)
         }.singleOrNull() ?: changed()
         return Prepared(EditorDefaults(blank, notice = "$title · ${target.floor} 楼\n" + link.attr("title")), source, ROOT + "diy_read_cztz.php",
-            mapOf("tid" to topic.id.toString(), "pid" to (target.post ?: changed()).parameter, "safeid" to safe))
+            mapOf("tid" to topic.id.toString(), "pid" to post.parameter, "safeid" to safe))
     }
 
     /** An HTTP 200, a redirect or an echoed message is never enough evidence of a successful write. */

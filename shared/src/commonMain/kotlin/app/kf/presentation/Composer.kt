@@ -14,6 +14,7 @@ internal data class Editing(
     val loading: Boolean = false, val sending: Boolean = false, val issue: Problem? = null,
     val receipt: Receipt? = null, val saved: Boolean = false,
     val restored: Boolean = false, val closing: Boolean = false, val saveIssue: Boolean = false,
+    val waitingForSearch: Boolean = false,
 )
 
 /** One editor per account. No callback from network recovery enters this controller. */
@@ -30,8 +31,16 @@ internal class Composer(
     private var changed = false
     private var generation = 0
     private var cursor: SearchCursor? = null
+    private var search: Deferred<Receipt>? = null
+
+    fun stopWaiting() { search?.cancel() }
 
     fun more(next: SearchCursor) = open(Target(Operation.MoreSearch, page = next.page), next)
+
+    suspend fun emoticons(): Map<Int, String> {
+        val folder = current.value?.defaults?.smileRoot ?: throw ForumFailure(Problem.FormChanged)
+        return client?.emoticons(folder) ?: throw ForumFailure(Problem.UnknownOwner)
+    }
 
     fun open(target: Target, next: SearchCursor? = null) {
         if (current.value != null) return
@@ -181,7 +190,16 @@ internal class Composer(
                 return@launch
             }
             val outcome = try {
-                api.submit(form, active.draft, active.extras.copy(accepted = accepted))
+                val extras = active.extras.copy(accepted = accepted)
+                if (target.operation.search) supervisorScope {
+                    val task = async { api.submit(form, active.draft, extras) }
+                    search = task
+                    current.value = current.value?.copy(waitingForSearch = true)
+                    try { task.await() } catch (e: CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        Receipt.Unknown
+                    } finally { search = null }
+                } else api.submit(form, active.draft, extras)
             } catch (e: Exception) {
                 when (val issue = e.problem()) {
                     Problem.Expired -> { expired(); return@launch }

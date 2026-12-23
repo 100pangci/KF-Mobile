@@ -137,6 +137,7 @@ internal fun String.bodyLink(): BodyLink? {
     postLink()?.let { return BodyLink.Discussion(it) }
     val url = https(this) ?: return null
     if (!url.local()) return BodyLink.External(url.toString())
+    DirectFile.from(url.toString())?.let { return BodyLink.File(it.address) }
     if (url.encodedPath != "/thread.php" || url.fragment.isNotEmpty()) return null
     val fields = url.parameters.names()
     if (fields.any { it !in setOf("fid", "page") || url.parameters.getAll(it)?.size != 1 }) return null
@@ -150,7 +151,9 @@ internal fun String.imageSource(): Url? = https(this)?.takeIf {
     !it.local() || (it.parameters.isEmpty() && it.fragment.isEmpty() && staticImage.matches(it.encodedPath))
 }
 
-internal fun Url.emoticon() = local() && encodedPath.startsWith("/000/post/")
+private val smilePath = Regex("/[0-9]{10}/post/smile/em/em[0-9]{2}\\.gif")
+internal fun Url.emoticon() = local() && parameters.isEmpty() && fragment.isEmpty() &&
+    (encodedPath.startsWith("/000/post/") || smilePath.matches(encodedPath))
 
 internal fun String.memberRef(): MemberRef? {
     val url = route("profile.php") ?: return null

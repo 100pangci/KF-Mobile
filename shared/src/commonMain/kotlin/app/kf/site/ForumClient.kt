@@ -60,6 +60,15 @@ internal class ForumClient(
 
     fun bindOwner(uid: Long?) { if (owner != uid) searches.clear(); owner = uid }
     val viewer get() = owner
+    private var icons: Pair<String, Map<Int, String>>? = null
+
+    suspend fun emoticons(folder: String): Map<Int, String> = withContext(Dispatchers.Default) {
+        access.withLock {
+            if (owner == null) throw ForumFailure(Problem.UnknownOwner)
+            icons?.takeIf { it.first == folder }?.second ?: request(ROOT + FACE_INDEX) { parseEmoticons(folder, it) }
+                .also { icons = folder to it }
+        }
+    }
 
     /** Resolve the site's page locator without handing redirects (or credentials) to the engine. */
     suspend fun resolveReply(topic: TopicRef, post: PostId.Reply): PageKey.Read = withContext(Dispatchers.Default) {
@@ -160,8 +169,9 @@ internal class ForumClient(
             if (draft.target != prepared.defaults.draft.target || draft.pending) throw ForumFailure(Problem.FormChanged)
             val op = draft.target.operation
             if (op == Operation.MoreSearch && prepared.refreshNeeded()) return@withLock Receipt.Rejected(Problem.FormChanged)
-            val form = if (prepared.refreshNeeded() || op.money || op.activity != null || op == Operation.Buy || op == Operation.Profile || op == Operation.Edit ||
-                op == Operation.Dispute || draft.resource != null || extras.packet.isNotBlank()) {
+            val form = if (prepared.refreshNeeded() || op.needsConsent && !op.search || op in setOf(Operation.Profile, Operation.Edit,
+                    Operation.DeleteMail, Operation.Folder, Operation.Move, Operation.Unfavorite, Operation.Block) ||
+                draft.resource != null || extras.packet.isNotBlank()) {
                 try {
                     val charge = prepared.defaults.cost
                     if (op == Operation.Buy || extras.packet.isNotBlank() || charge != null) {
@@ -245,7 +255,7 @@ internal class ForumClient(
                 when (op) {
                     Operation.Favorite -> present
                     Operation.Move -> present && favorites.activeCategory == category
-                    Operation.Folder -> favorites.tabs.any { it.first == draft.title && it.second.id != null }
+                    Operation.Folder -> favorites.tabs.any { it.first == draft.title.trim() && (it.second.id ?: 0) > 0 }
                     else -> favorites.complete && !present
                 }
             }

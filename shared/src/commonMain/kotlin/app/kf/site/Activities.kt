@@ -105,6 +105,11 @@ internal fun gamePage(doc: Document, section: Section): CommunityPage {
     val tabs = gameTabs(doc)
     if (tabs.none { it.second.section == section }) ForumParser.fail(doc)
     val tables = doc.select("table.kf_fw_ig1,table.kf_fw_ig4,table.kf_fw_ig3")
+    val auras = if (section == Auras) doc.auraOptions() else emptyList()
+    val boxes = if (section == Inventory) doc.boxes() else emptyList()
+    val openable = if (boxes.isEmpty()) emptySet() else doc.select("table.kf_fw_ig1 a[onclick]").mapNotNull { a ->
+        a.command()?.takeIf { it.operation == OpenBox }?.item?.toInt()?.minus(1)
+    }.toSet()
     val rows = buildList {
         for (table in tables) {
             if (table.hasClass("kf_fw_ig3") && section != Game) continue
@@ -112,20 +117,24 @@ internal fun gamePage(doc: Document, section: Section): CommunityPage {
                 val cells = row.cells()
                 if (cells.isEmpty()) continue
                 val actions = row.select("a[onclick]").mapNotNull { it.command() }.filter { it.operation.activity == section }
-                if (actions.isNotEmpty() && actions.all { it.operation == OpenBox }) {
+                if (boxes.isNotEmpty() && boxes.first().parent() === row && openable.isNotEmpty()) {
+                    boxes.forEachIndexed { index, box -> if (index !in openable && box.text().isNotBlank()) add(Entry(box.text())) }
+                } else if (actions.isNotEmpty() && actions.all { it.operation == OpenBox }) {
                     for (action in actions) {
                         val box = doc.boxes().getOrNull(requireNotNull(action.item).toInt() - 1) ?: continue
-                        add(Entry(box.text(), actions = listOf(action)))
+                        val available = boxAmount.matchEntire(box.text())?.groupValues?.get(2)?.toLongOrNull()?.let { it > 0 } == true
+                        add(Entry(box.text(), actions = if (available) listOf(action) else emptyList()))
                     }
                 } else if (section == Game && row.selectFirst("input[name=prosubmit]") != null) {
                     add(Entry(row.text(), actions = listOf(Target(Allocate))))
-                } else if (section == Auras && row.selectFirst("a[href]") != null) {
-                    doc.auraOptions().filter { it.second.closest("tr") === row }.forEach { (op, link) -> add(Entry(link.text(), actions = listOf(op))) }
+                } else if (section == Auras && auras.any { it.second.closest("tr") === row }) {
+                    auras.filter { it.second.closest("tr") === row }.forEach { (op, link) -> add(Entry(link.text(), actions = listOf(op))) }
                 } else if (section == Game && row.selectFirst("input[type=text]") != null) {
                     val values = row.select("input[type=text]").filter { it.hasAttr("readonly") || it.attr("name") in pointNames }
                     add(Entry(row.text(), values.joinToString(" · ") { it.attr("value") }))
                 } else {
-                    val info = row.info()
+                    val info = if (actions.isEmpty()) row.info() else cells.filter { it.selectFirst("a[onclick]") == null }
+                        .joinToString(" · ") { it.text() }.ifBlank { if (section == Game) "单次战斗 · 前进一步" else row.info() }
                     if (info.isNotEmpty()) add(Entry(info, actions = actions))
                 }
             }

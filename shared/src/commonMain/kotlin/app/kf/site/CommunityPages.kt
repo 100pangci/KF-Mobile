@@ -109,7 +109,7 @@ internal object CommunityPages {
             }
             Author -> {
                 val topic = requireNotNull(route.topic)
-                val page = ForumParser.parse(PageKey.Read(topic.ref), html) as ForumPage.Reading
+                val page = ForumParser.parse(PageKey.Read(topic.ref, route.page), html) as ForumPage.Reading
                 if (page.posts.any { it.authorId != route.member?.uid }) ForumParser.fail(doc)
                 val pages = doc.select(".pages a[href]").filter { it.closest(".k_flr") == null }.mapNotNull { a ->
                     a.attr("href").route("read.php")?.takeIf {
@@ -170,7 +170,8 @@ internal object CommunityPages {
             link.number("page")?.takeIf { it <= Int.MAX_VALUE }?.toInt()
         }
         fun neighbor(n: Int) = route.copy(page = n).takeIf { n in pages }
-        val complete = route.page == 1 && doc.selectFirst(".k_msg_pages a[href]") == null &&
+        val complete = route.page == 1 && doc.selectFirst(".k_msg_pages a[href],.pages a[href]") == null &&
+            rows.distinctBy { it.target?.id }.size == rows.size &&
             table.select("tr").filter { it.selectFirst("td") != null }.let { data ->
                 data.size == rows.size && data.isNotEmpty() || data.size == 1 && data.single().selectFirst("td[colspan]")?.text() in setOf("暂无消息", "暂无短消息")
             }
@@ -213,9 +214,18 @@ internal object CommunityPages {
             it.hasClass("k_fav_cate_on") || it.attr("aria-current") == "page"
         }?.attr("href")?.route("profile.php")?.takeIf { it.only("action", "type") && it.parameters["action"] == "favor" }
         val active = selected?.parameters?.get("type")?.toLongOrNull()
+        // The all-items page does not always mark a selected tab. Compare the total and every row ID.
+        val total = root.select(".k_fav_sub").singleOrNull()?.let {
+            Regex("""收藏主题\s*([0-9]+)\s*篇""").findAll(it.text()).singleOrNull()?.groupValues?.get(1)?.toIntOrNull()
+        }
+        val complete = route.section == Favorites && route.id == null && active == null && total == rows.size &&
+            root.selectFirst(".pages,.k_fav_pages") == null && root.select("table.k_fav_tbl").size == 1 &&
+            rows.distinctBy { it.topic?.ref?.id }.size == rows.size && root.select(rowSelector).size == rows.size &&
+            root.select(rowSelector).zip(rows).all { (row, entry) ->
+                row.select("input[name]").singleOrNull { it.attr("name") == "delid[]" }?.attr("value") == entry.topic?.ref?.id?.toString()
+            }
         return CommunityPage(rows = rows, tabs = tabs(doc, route), activeCategory = active,
-            complete = route.section == Favorites && route.id == null && root.selectFirst(".pages, .k_fav_pages") == null &&
-                root.select(rowSelector).size == rows.size && selected != null && active == null)
+            complete = complete)
     }
 
     private fun tabs(doc: Document, route: CommunityRoute): List<Pair<String, CommunityRoute>> {

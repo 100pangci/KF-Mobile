@@ -16,7 +16,7 @@ internal suspend fun searchLocal(
     fun String?.hit() = this?.contains(query.term, ignoreCase = true) == true
     fun consider(topic: Topic, body: Boolean = false) {
         val id = topic.ref.id
-        known[id] = topic
+        if (topic.member != null || known[id]?.member == null) known[id] = topic
         if (query.memberId != null && topic.member?.uid != query.memberId) return
         val match = when (area) {
             SearchArea.Title -> topic.title.hit()
@@ -37,8 +37,9 @@ internal suspend fun searchLocal(
                 val source = page.source ?: continue
                 if (key != source.cacheKey || revoked(source.topic.id)) continue
                 val op = page.posts.singleOrNull { it.id == PostId.Original }
-                val topic = known[source.topic.id] ?: Topic(source.topic, page.title ?: continue, page.board,
-                    op?.author, member = op?.member)
+                val prior = known[source.topic.id]
+                val topic = if (prior != null) prior.copy(member = op?.member ?: prior.member, author = op?.author ?: prior.author)
+                    else Topic(source.topic, page.title ?: continue, page.board, op?.author, member = op?.member)
                 val body = (area == SearchArea.All || area == SearchArea.Text) && page.posts.any { it.content.plainText().hit() }
                 consider(topic, body)
             }

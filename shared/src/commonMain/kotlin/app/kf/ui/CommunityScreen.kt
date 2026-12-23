@@ -113,8 +113,10 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
     LazyColumn(Modifier.fillMaxSize().imePadding(), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
         if (route.section == Section.Local) item {
             SearchBox(frame, state)
-            if (reader.viewer != null) TextButton({ reader.composer.open(Target(Operation.Search)) },
-                Modifier.padding(horizontal = 12.dp)) { Text("论坛搜索 · 先查看风险") }
+            FlowRow(Modifier.padding(horizontal = 12.dp)) {
+                if (reader.viewer != null) TextButton({ reader.composer.open(Target(Operation.Search)) }) { Text("论坛搜索 · 先查看风险") }
+                if (reader.hasResults) TextButton(reader::reopenResults) { Text("上次论坛结果") }
+            }
         }
         if (route.section == Section.Favorites) item {
             TextButton({ reader.composer.open(Target(Operation.Folder)) }, Modifier.padding(horizontal = 12.dp)) { Text("新建站内分类") }
@@ -161,7 +163,7 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
             }
             if (page.tabs.isNotEmpty()) item {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for ((label, target) in page.tabs) FilterChip(target == route, { if (target != route) reader.show(target) }, { Text(label) })
+                    for ((label, target) in page.tabs) FilterChip(target == route.copy(page = 1), { if (target != route) reader.show(target) }, { Text(label) })
                 }
             }
             page.previous?.let { item { MenuRow("上一页") { reader.show(it) } } }

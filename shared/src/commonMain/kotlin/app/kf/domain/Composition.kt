@@ -106,7 +106,7 @@ internal class EditorDefaults(
     val attachments: Boolean = false, val extras: Extras = Extras(), val topics: Map<String, String> = emptyMap(),
     val posts: Map<String, String> = emptyMap(), val notice: String = "", val balances: Map<String, String> = emptyMap(),
     val resourceDate: String? = null, val price: Int? = null,
-    val cost: Cost? = null, val pointLabels: Map<String, String> = emptyMap(),
+    val cost: Cost? = null, val pointLabels: Map<String, String> = emptyMap(), val smileRoot: String? = null,
 )
 
 internal data class Cost(val unit: String, val value: String) {

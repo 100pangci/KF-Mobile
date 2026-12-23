@@ -67,8 +67,12 @@ internal class ForumRepository(
     suspend fun invalidate(target: Target) = indexLock.withLock {
         val all = target.operation == Operation.Profile
         val tid = target.topic?.id
+        fun affected(id: String) = all || id == "home" || tid != null && id.startsWith("r2:$tid:") ||
+            target.board != null && id.startsWith("b:${target.board}:")
         mutex.withLock {
-            memory.keys.removeAll { all || it == "home" || it.startsWith("r2:$tid:") || it.startsWith("b:${target.board}:") }
+            // Detach first so a refresh cannot join a pre-write read, even during cancellation.
+            pending.keys.filter(::affected).forEach { pending.remove(it)?.task?.cancel() }
+            memory.keys.removeAll(::affected)
         }
         disk.markStale(tid, target.board, all)
     }
@@ -100,6 +104,7 @@ internal class ForumRepository(
         currentCoroutineContext().ensureActive()
         val snapshot = Snapshot(data, now())
         indexLock.withLock {
+            currentCoroutineContext().ensureActive()
             if (key is PageKey.Read && key.topic.id in denied) disk.removeTopic(key.topic.id)
             disk.put(key.cacheKey, snapshot)
             currentCoroutineContext().ensureActive()
@@ -125,7 +130,7 @@ internal class ForumRepository(
         val id = key.cacheKey
         val cached = when {
             force && !includeCached -> null
-            key !is PageKey.Read -> lookup(id)
+            key !is PageKey.Read -> indexLock.withLock { lookup(id) }
             else -> indexLock.withLock {
                 if (key.topic.id in denied) null else lookup(id).also {
                     if (it == null && index.value.includes(key.topic.id, key.page)) index.value = index.value.without(id)
@@ -139,7 +144,7 @@ internal class ForumRepository(
                 is PageKey.Listing -> 180_000L
                 is PageKey.Read -> 600_000L
             }
-            if (!force && now() - cached.savedAt in 0L until ttl) return@flow
+            if (!force && cached.savedAt != 0L && now() - cached.savedAt in 0L until ttl) return@flow
         }
         val flight = mutex.withLock {
             pending.getOrPut(id) {
@@ -166,7 +171,7 @@ internal class ForumRepository(
             withContext(NonCancellable) {
                 mutex.withLock {
                     if (--flight.listeners == 0) {
-                        pending.remove(id)
+                        if (pending[id] === flight) pending.remove(id)
                         flight.task.cancel()
                     }
                 }

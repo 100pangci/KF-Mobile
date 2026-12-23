@@ -1,6 +1,9 @@
 package app.kf.ui
 
 import android.content.ContentResolver
+import android.content.Intent
+import android.app.Activity
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
@@ -29,7 +32,34 @@ internal fun WithAttachmentPicker(content: @Composable () -> Unit) {
             launcher.launch(if (avatar) arrayOf("image/*") else arrayOf("image/*", "application/x-bittorrent", "application/octet-stream"))
         }
     }
-    CompositionLocalProvider(LocalPicker provides picker, content = content)
+    var save by remember { mutableStateOf<Pair<ByteArray, (Boolean?) -> Unit>?>(null) }
+    val destination = rememberLauncherForActivityResult(StartActivityForResult()) { result ->
+        val current = save ?: return@rememberLauncherForActivityResult
+        save = null
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null) current.second(null)
+        else scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                uri.scheme == "content" && runCatching {
+                    requireNotNull(resolver.openOutputStream(uri, "wt")).use { it.write(current.first) }
+                }.isSuccess
+            }
+            current.second(ok)
+        }
+    }
+    val export: ExportFile = { file, bytes, report ->
+        if (save != null) report(false) else {
+            save = bytes to report
+            try {
+                destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = file.mime
+                    putExtra(Intent.EXTRA_TITLE, "KF-Mobile.${file.extension}")
+                })
+            } catch (_: Exception) { save = null; report(false) }
+        }
+    }
+    CompositionLocalProvider(LocalPicker provides picker, LocalExport provides export, content = content)
 }
 
 private fun ContentResolver.upload(uri: Uri, avatar: Boolean): Upload? {

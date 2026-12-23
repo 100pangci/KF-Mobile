@@ -235,6 +235,7 @@ internal fun Gallery(preview: Preview, media: ReadingMedia, close: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(close) { Glyph(Symbol.Close, "关闭预览", tint = Color.White) }
                 Text("${current + 1} / ${preview.pictures.size}", Modifier.weight(1f), color = Color.White)
+                if (ready) SaveFile(preview.pictures[current].source, gallery = true)
                 if (ready) TextButton({ zoom = if (zoom > 1f) 1f else 2f }) {
                     Text("${(zoom * 100).roundToInt()}%", color = Color.White)
                 }

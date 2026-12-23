@@ -69,6 +69,7 @@ data class InlineSpan(val start: Int, val end: Int, val strike: Boolean = false,
 sealed interface BodyLink {
     @Serializable data class Discussion(val target: PostLink) : BodyLink
     @Serializable data class Forum(val target: PageKey.Listing) : BodyLink
+    @Serializable data class File(val address: String) : BodyLink
     @Serializable data class External(val address: String) : BodyLink
 }
 

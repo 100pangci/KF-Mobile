@@ -49,8 +49,17 @@ internal fun Document.topicControls(topic: TopicRef): TopicControls {
         .mapNotNull { it.attr("href").route("post.php") }
         .singleOrNull { it.only("action", "fid", "tid") && it.parameters["action"] == "reply" && it.number("tid") == topic.id }
     return TopicControls(reply?.number("fid"), favoriteLink(topic) != null,
-        selectFirst(".k_head_acts .k_head_btn--tui")?.attr("onclick")?.startsWith("read_tui(") == true,
+        select(".k_head_acts .k_head_btn--tui").singleOrNull { it.closest(".k_flr") == null }
+            ?.attr("onclick")?.removeSuffix(";") == "read_tui()",
         ratingLink(topic) != null)
+}
+
+private val recommendCall = Regex("""cztzyx\(['"]?([1-9][0-9]*)['"]?,\s*['"]?(tpc|[1-9][0-9]*)['"]?\);?""")
+
+internal fun Element.recommendButton(topic: TopicRef, post: PostId) = select(".k_floormenu a[onclick]").singleOrNull { a ->
+    val args = recommendCall.matchEntire(a.attr("onclick"))?.groupValues ?: return@singleOrNull false
+    a.text() == "提交优秀" && a.closest(".k_flr_body,.rightboxa,[hidden]") == null && a.closest(".k_flr") === this &&
+        args[1] == topic.id.toString() && args[2] == post.parameter
 }
 
 internal fun Element.floorControls(topic: TopicRef, controls: TopicControls, number: Int?, member: MemberRef?): FloorControls {
@@ -67,6 +76,6 @@ internal fun Element.floorControls(topic: TopicRef, controls: TopicControls, num
         } == true
     }
     return FloorControls("quote" in links, "modify" in links, author,
-        id != null && select(".k_floormenu a[onclick]").any { it.text() == "提交优秀" && it.attr("onclick").startsWith("cztzyx(") },
+        id != null && recommendButton(topic, id) != null,
         id?.let { sale(topic, it)?.first })
 }

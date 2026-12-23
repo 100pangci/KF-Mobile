@@ -40,6 +40,27 @@ class ComposerTest {
     }
     private suspend fun Composer.ready() = state.first { it != null && !it.loading && !it.sending && it.restored }!!
 
+    @Test fun stoppingASearchKeepsTheLockWithoutPersistingKeywordsOrReplaying() = runTest {
+        val store = Store()
+        val gate = CompletableDeferred<Unit>()
+        val engine = MockEngine { request ->
+            if (request.method == HttpMethod.Post) { gate.complete(Unit); awaitCancellation() }
+            respond(searchExample)
+        }
+        api(engine).use { client ->
+            val editor = backgroundScope.editor(store, client)
+            val query = Target(Operation.Search)
+            editor.open(query); editor.ready(); editor.edit(Draft(query, title = "敏感检索")); editor.send(accepted = true)
+            gate.await(); assertTrue(editor.state.value!!.waitingForSearch)
+            editor.stopWaiting()
+            assertEquals(Receipt.Unknown, editor.ready().receipt)
+            assertEquals(Draft(query, pending = true), store.records.drafts.single())
+            editor.send(accepted = true); editor.close()
+            editor.open(query); assertTrue(editor.ready().draft.pending)
+            assertEquals(0, store.invalidations)
+        }
+    }
+
     @Test fun delayedFormNeverErasesTypingAndSaveFailureKeepsEditorOpen() = runTest {
         val gate = CompletableDeferred<Unit>()
         val store = Store()

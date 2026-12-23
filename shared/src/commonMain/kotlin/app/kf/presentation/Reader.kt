@@ -32,6 +32,7 @@ internal data class Navigation(
     val tab: Tab = Tab.Feed, val board: Board? = null, val topic: Topic? = null, val step: Int = 0,
     val filter: BoardFilter = BoardFilter(),
     val panel: CommunityFrame? = null,
+    val reviewOrigin: Navigation? = null,
 ) {
     val atRoot get() = topic == null && board == null && panel == null
 }
@@ -57,10 +58,12 @@ internal class Reader(
     val library = Library(scope, records, ::warn)
     val composer = Composer(scope, library, repository, client, expired, ::warn) { target ->
         val current = route.value
-        when {
-            current.topic != null && current.topic.ref.id == target.topic?.id -> reading.refresh()
-            current.panel?.route?.section in setOf(Section.Favorites, Section.Inbox, Section.Outbox, Section.Member, Section.Banned) -> current.panel?.load()
-            current.board != null && current.board.id == target.board -> listing.refresh()
+        val profile = target.operation == Operation.Profile
+        home.invalidate()
+        if (current.board != null && (current.board.id == target.board || profile)) listing.invalidate()
+        if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) reading.invalidate()
+        if (current.panel?.route?.section in setOf(Section.Favorites, Section.Inbox, Section.Outbox, Section.Member, Section.Banned)) {
+            current.panel?.load()
         }
     }
     val favorites = library.favorites
@@ -69,6 +72,9 @@ internal class Reader(
     private val additions = MutableStateFlow<Set<Long>>(emptySet())
     val feedAdditions = additions.asStateFlow()
     private var sequence = 0
+    private var lastResults: CommunityPage? = null
+    val hasResults get() = lastResults != null
+    fun reopenResults() { lastResults?.let { show(CommunityRoute(Section.Results), it) } }
     val journey = ReadingJourney(scope, repository, reading, library, expired, ::warn) { topic ->
         route.value = route.value.copy(topic = topic, step = ++sequence)
     }
@@ -104,15 +110,16 @@ internal class Reader(
         when (target.operation) {
             Operation.Favorite, Operation.Unfavorite, Operation.Folder, Operation.Move -> show(Section.Favorites)
             Operation.Mail -> show(Section.Outbox)
-            Operation.DeleteMail -> show(target.box ?: Section.Inbox)
+            Operation.DeleteMail -> show(CommunityRoute(target.box ?: Section.Inbox, page = target.page))
             Operation.Profile -> viewer?.let { show(CommunityRoute(Section.Member, app.kf.domain.MemberRef(it))) }
-            Operation.New -> if (route.value.board?.id == target.board && route.value.panel == null) listing.refresh()
+            Operation.New -> if (route.value.board?.id == target.board && route.value.panel == null && route.value.topic == null &&
+                route.value.filter == BoardFilter() && listing.state.value.focus == 1) listing.refresh()
                 else target.board?.let { id ->
                     val board = home.state.value.value?.boards?.firstOrNull { it.id == id } ?: Board(id, "发布版块", "")
-                    if (route.value.panel != null) {
-                        returnTo = route.value
-                        route.value = Navigation(route.value.tab)
-                    }
+                    val origin = route.value
+                    origin.panel?.cancel()
+                    if (origin.topic != null) journey.visitBoard(BoardOrigin(origin.board, null, origin.panel))
+                    route.value = Navigation(origin.tab, reviewOrigin = origin)
                     open(board)
                 }
             Operation.Transfer, Operation.Withdraw -> show(Section.Ledger)
@@ -120,12 +127,16 @@ internal class Reader(
             Operation.Dispute -> show(CommunityRoute(Section.Scores, selector = "8"))
             Operation.Search, Operation.ByMember, Operation.MoreSearch -> show(Section.Bank)
             Operation.Block -> show(Section.Banned)
-            else -> if (route.value.topic?.ref?.id == target.topic?.id) reading.refresh()
-                else target.topic?.let { open(Topic(it, draft.title.ifBlank { "查看原主题" })) }
+            else -> target.topic?.let { ref ->
+                val current = route.value.topic
+                if (current?.ref?.id == ref.id) reading.refresh()
+                else {
+                    val topic = Topic(ref, draft.title.ifBlank { "查看原主题" })
+                    if (current != null) journey.follow(app.kf.domain.PostLink(PageKey.Read(ref)), topic.title) else open(topic)
+                }
+            }
         }
     }
-
-    private var returnTo: Navigation? = null
 
     fun openReply(topic: Topic, id: PostId) {
         val panel = route.value.panel ?: return
@@ -176,10 +187,10 @@ internal class Reader(
             ?: Board(key.boardId, label.take(100), "")
         val pages = listing.state.value
         val parent = pages.pages.firstOrNull { it.number == pages.focus }?.key as? PageKey.Listing
-        journey.visitBoard(BoardOrigin(current.board, parent, current.panel))
+        journey.visitBoard(BoardOrigin(current.board, parent, current.panel, current.reviewOrigin))
         library.visit(board)
         previousOptions = emptyList()
-        route.value = current.copy(topic = null, board = board, step = 0, filter = key.filter, panel = null)
+        route.value = current.copy(topic = null, board = board, step = 0, filter = key.filter, panel = null, reviewOrigin = null)
         listing.open(key)
     }
 
@@ -202,6 +213,7 @@ internal class Reader(
             }
             current.panel != null -> {
                 val frame = current.panel
+                if (frame.route.section == Section.Results) lastResults = frame.state.value.page
                 frame.cancel()
                 val origin = frame.origin
                 route.value = origin.copy(topic = null)
@@ -209,18 +221,23 @@ internal class Reader(
                 else if (origin.panel == null) resumeParent(origin)
             }
             current.board != null -> {
-                val origin = journey.boardOrigin()
                 listing.reset()
                 previousOptions = emptyList()
-                route.value = current.copy(board = origin?.parent, filter = origin?.page?.filter ?: BoardFilter(), panel = origin?.panel)
+                current.reviewOrigin?.let { saved ->
+                    route.value = saved.copy(topic = null)
+                    saved.board?.let { listing.open(PageKey.Listing(it.id, filter = saved.filter), paused = saved.panel != null || saved.topic != null) }
+                    if (saved.topic != null) journey.back(fromBoard = true)
+                    else if (saved.panel == null) resumeParent(saved)
+                    return
+                }
+                val origin = journey.boardOrigin()
+                route.value = current.copy(board = origin?.parent, filter = origin?.page?.filter ?: BoardFilter(), panel = origin?.panel,
+                    reviewOrigin = origin?.reviewOrigin)
                 if (origin != null) {
                     origin.parent?.let {
                         listing.open(origin.page ?: PageKey.Listing(it.id), paused = true)
                     }
                     journey.back(fromBoard = true)
-                } else if (returnTo != null) {
-                    route.value = requireNotNull(returnTo)
-                    returnTo = null
                 } else resumeParent(current)
             }
             else -> select(Tab.Feed)

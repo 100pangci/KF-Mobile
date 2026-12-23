@@ -6,6 +6,7 @@ import app.kf.data.ForumRepository
 import app.kf.data.PageStore
 import app.kf.data.Snapshot
 import app.kf.domain.*
+import app.kf.domain.Target
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -33,6 +34,40 @@ class ReaderTest {
     private val other = Topic(TopicRef(3, "def"), "主题二")
     private val first = ForumPage.Threads(listOf(topic), PageKey.Listing(1, 2))
     private val home = ForumPage.Home(listOf(board), listOf(topic), emptyList(), emptyList())
+
+    @Test fun reviewFromNestedDraftsReturnsThroughTheRightBoardAndReply() = runTest {
+        val store = Memory()
+        val repo = ForumRepository(backgroundScope, store, { key -> when (key) {
+            PageKey.Home -> home
+            is PageKey.Listing -> first
+            is PageKey.Read -> ForumPage.Reading("示例", null, emptyList(), null)
+        } })
+        val reader = Reader(backgroundScope, repo, store) { fail() }
+        runCurrent(); reader.open(board); runCurrent(); reader.open(topic); runCurrent()
+        reader.show(Section.Drafts)
+        val panel = reader.navigation.value.panel
+        reader.review(Draft(Target(Operation.New, board = 9), pending = true)); runCurrent()
+        assertEquals(9L, reader.navigation.value.board?.id)
+        reader.open(other); runCurrent(); reader.followBoard(PageKey.Listing(11), "站内链接"); runCurrent()
+        reader.back(); runCurrent(); assertEquals(other, reader.navigation.value.topic)
+        reader.back(); reader.back(); runCurrent(); assertSame(panel, reader.navigation.value.panel)
+        reader.back(); runCurrent(); assertEquals(topic, reader.navigation.value.topic)
+        reader.back(); runCurrent(); assertEquals(board, reader.navigation.value.board)
+        reader.back(); runCurrent(); assertTrue(reader.navigation.value.atRoot)
+    }
+
+    @Test fun reopeningSearchKeepsMergedResultsWithoutNetworkOrDuplicateTopics() = runTest {
+        val store = Memory()
+        var calls = 0
+        val repo = ForumRepository(backgroundScope, store, { calls++; home })
+        val reader = Reader(backgroundScope, repo, store) { fail() }
+        runCurrent(); reader.show(Section.Local)
+        reader.show(CommunityRoute(Section.Results), CommunityPage(rows = listOf(Entry("一", topic = topic))))
+        reader.navigation.value.panel!!.append(CommunityPage(rows = listOf(Entry("重复", topic = topic), Entry("二", topic = other))))
+        reader.back(); reader.reopenResults(); runCurrent()
+        assertEquals(listOf(topic, other), reader.navigation.value.panel!!.state.value.page!!.rows.map { it.topic })
+        assertEquals(1, calls)
+    }
 
     @Test fun localSearchDoesNotFetchOrDuplicateAndReturnsThroughNestedPanels() = runTest {
         val store = Memory()

@@ -55,6 +55,7 @@ internal class PageLoader<T : ForumPage>(
     private var visible = 1..1
     private var active = false
     private var retryOnResume = false
+    private var invalidated = false
     private var throttled = false
     private var pages = emptyList<LoadedPage<T>>()
     private class Request(val key: PageKey, val job: Job)
@@ -76,6 +77,7 @@ internal class PageLoader<T : ForumPage>(
         pause()
         entry = null
         retryOnResume = false
+        invalidated = false
         throttled = false
         pages = emptyList()
         failures.clear()
@@ -93,6 +95,7 @@ internal class PageLoader<T : ForumPage>(
 
     fun resume() {
         active = true
+        if (invalidated) invalidate()
         if (pages.isEmpty() && failures.isEmpty()) entry?.let { request(it) }
         if (retryOnResume) {
             retryOnResume = false
@@ -114,6 +117,14 @@ internal class PageLoader<T : ForumPage>(
     }
 
     fun refresh() { keyAt(focus)?.let { request(it, force = true) } }
+
+    fun invalidate() {
+        invalidated = !active
+        if (!active || throttled) return
+        val key = keyAt(focus) ?: return
+        cancel(focus)
+        request(key, force = true)
+    }
     fun retry() = retry(focus)
 
     fun retry(page: Int) {

@@ -1,6 +1,7 @@
 package app.kf.data
 
 import app.kf.domain.*
+import app.kf.domain.Target
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.runTest
@@ -12,6 +13,9 @@ class ForumRepositoryTest {
         var writable = true
         override suspend fun get(key: String) = rows[key]
         override suspend fun keys() = rows.keys.toSet()
+        override suspend fun markStale(topicId: Long?, boardId: Long?, all: Boolean) {
+            rows.keys.filter { it.startsWith("b:$boardId:") }.forEach { rows[it] = rows.getValue(it).copy(savedAt = 0) }
+        }
         override suspend fun removeTopic(topicId: Long) { rows.keys.removeAll { it.startsWith("r2:$topicId:") } }
         override suspend fun put(key: String, value: Snapshot) {
             if (!writable) throw ForumFailure(Problem.Storage)
@@ -21,6 +25,32 @@ class ForumRepositoryTest {
     private val key = PageKey.Listing(1)
     private val first = ForumPage.Threads(emptyList(), PageKey.Listing(1, 2))
     private val second = ForumPage.Threads(emptyList(), null)
+
+    @Test fun invalidationDetachesOldFlightsWithoutCancellingAnotherBoardOrLosingTheSuccessor() = runTest {
+        val disk = Disk()
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        var reads = 0
+        val repo = ForumRepository(backgroundScope, disk, { request ->
+            if (request == key && ++reads == 1) { started.complete(Unit); awaitCancellation() }
+            gate.await()
+            second
+        }, { 9L })
+        repo.store(key, first)
+        val old = async { repo.pages(key, force = true, includeCached = false).single() }
+        val other = async { repo.pages(PageKey.Listing(11)).single() }
+        started.await()
+        repo.invalidate(Target(Operation.New, board = 1))
+        val successor = async(start = CoroutineStart.UNDISPATCHED) { repo.snapshots(key).toList() }
+        old.join()
+        assertTrue(old.isCancelled)
+        val duplicate = async(start = CoroutineStart.UNDISPATCHED) { repo.pages(key, true, false).single() }
+        gate.complete(Unit)
+        assertEquals(listOf(Snapshot(first, 0), Snapshot(second, 9)), successor.await())
+        assertEquals(second, other.await())
+        assertEquals(second, duplicate.await())
+        assertEquals(2, reads)
+    }
 
     @Test fun diskThenMemoryThenRevalidation() = runTest {
         val disk = Disk()
