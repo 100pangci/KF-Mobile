@@ -1,5 +1,7 @@
 # KF-Mobile
 
+[![CI](https://github.com/100pangci/KF-Mobile/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/100pangci/KF-Mobile/actions/workflows/ci.yml)
+
 绯月论坛的非官方原生阅读客户端。使用 Kotlin Multiplatform、Compose Multiplatform 与 Material 3 Expressive，首个可安装目标为 Android 8.0 及以上。
 
 |版块|主题列表|阅读|深色模式|
@@ -47,6 +49,8 @@
 从 v0.1.0 升级时，请保留原应用和登录状态，直接覆盖安装同签名的新版本。首次打开需联网核验旧会话。断网时可保留原件，稍后重试。选择隔离会移除旧登录凭据，之后无法自动迁移旧收藏。本机记录没有云备份。
 
 ## 从源码构建
+
+在 GitHub Actions 的 CI 运行页下载 `KF-Mobile-版本-提交-debug`，解压后在同一目录执行 `sha256sum -c SHA256SUMS.txt`。内含 APK 和对应源码。CI 每次使用临时调试签名，可能无法覆盖本机开发包或上一次 CI 的安装。卸载会删除本机数据，建议使用独立模拟器，日常升级请始终使用相同密钥。详见[持续集成说明](docs/PHASE_3A.md)。
 
 需要 JDK 21、Android SDK Platform 37.1、Build Tools 37.0.0 及 Platform Tools。将 `ANDROID_HOME` 指向 SDK 根目录。新版本 Android CLI 的安装命令为 `android sdk install platforms/android-37.1`。Windows 下使用 PowerShell 运行以下命令。
 

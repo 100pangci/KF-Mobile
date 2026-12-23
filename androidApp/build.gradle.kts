@@ -14,8 +14,8 @@ android {
         applicationId = "app.kf.mobile"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.compileSdk.get().toInt()
-        versionCode = 2
-        versionName = "0.2.0-dev"
+        versionCode = 3
+        versionName = "0.3.0-dev"
     }
     buildFeatures { compose = true }
     compileOptions {

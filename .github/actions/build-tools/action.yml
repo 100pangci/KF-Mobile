@@ -1,0 +1,32 @@
+name: Prepare KF build
+description: Validate the wrapper and install the pinned Android platform
+outputs:
+  id:
+    description: Android version and short commit
+    value: ${{ steps.config.outputs.id }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: '21'
+    - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      with:
+        validate-wrappers: true
+    - id: config
+      shell: bash
+      run: |
+        test -x gradlew
+        test -f gradle/wrapper/gradle-wrapper.jar
+        grep -Eq '^distributionSha256Sum=[a-f0-9]{64}$' gradle/wrapper/gradle-wrapper.properties
+        test -z "$(git ls-files -- '.env*' '*.jks' '*.keystore' 'local.properties')"
+        version=$(sed -n 's/^ *versionName = "\([0-9A-Za-z.-]*\)"/\1/p' androidApp/build.gradle.kts)
+        test -n "$version"
+        echo "id=$version-$(git rev-parse --short=10 HEAD)" >> "$GITHUB_OUTPUT"
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sdkmanager 'platform-tools' 'platforms;android-37.1' 'build-tools;37.0.0'
+        test -s "$ANDROID_HOME/platforms/android-37.1/android.jar"
+        test -x "$ANDROID_HOME/build-tools/37.0.0/apksigner"
