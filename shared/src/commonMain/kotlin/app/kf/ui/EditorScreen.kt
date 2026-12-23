@@ -286,8 +286,7 @@ private fun Editing.validation(): String? {
         op in setOf(Profile, Block, Edit) && draft == defaults.draft && extras == defaults.extras -> "内容尚未修改"
         op == Profile -> extras.passwordError()
         (extras.packetEnabled || extras.packet.isNotBlank() || extras.count.isNotBlank()) &&
-            (!extras.packet.matches(Regex("[0-9]+(?:\\.[0-9]+)?")) || extras.packet.toDoubleOrNull()?.let { it.isFinite() && it > 0 } != true ||
-                extras.count.toIntOrNull() !in 1..500) -> "请核对贡献总额和个数"
+            (!extras.packet.isPositiveAmount() || extras.count.toIntOrNull() !in 1..500) -> "请核对贡献总额和个数"
         op.post -> draft.postError(defaults)
         else -> null
     }

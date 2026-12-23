@@ -127,6 +127,31 @@ class WritingTest {
         }
     }
 
+    @Test fun withdrawalsAndPacketsNeverRoundAwayADifferenceInTheLastDigit() = runTest {
+        assertTrue(amountAtMost("00010.0100", "10.01"))
+        assertTrue(amountAtMost("9.999999", "10.0"))
+        assertFalse(amountAtMost("2.50000000000000001", "2.5"))
+        assertFalse(amountAtMost("0.10001", "0.10"))
+        assertFalse(amountAtMost("1e2", "300"))
+        val target = Target(Operation.Withdraw)
+        val html = bankExample.replace("300 KFB", "999,999,999,999.100000 KFB")
+        val form = WriteForms.prepare(target, html, 71)
+        val options = Extras(accountType = "2", amount = "999999999999.100001", accepted = true)
+        assertEquals("可用余额不足", form.defaults.moneyError(Draft(target), options))
+        assertFailsWith<ForumFailure> { form.consume(Draft(target), options) }
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            respond(if (request.url.encodedPath == "/hack.php") bankExample else newExample)
+        }
+        client(engine).use { api ->
+            val gift = Extras(packetEnabled = true, packet = "2.50000000000000001", count = "2", accepted = true)
+            val draft = Draft(create, "照片", "夜空的第一个月亮", category = "2")
+            val rejected = assertIs<Receipt.Rejected>(api.submit(api.prepare(create), draft, gift))
+            assertEquals(Problem.Denied, rejected.problem)
+            assertEquals(2, engine.requestHistory.size)
+        }
+    }
+
     @Test fun noProtectedTextOrActionTicketInSnapshotsAndNoScriptExecution() {
         val result = ForumParser.parse(PageKey.Read(topic), buyExample) as ForumPage.Reading
         assertEquals(10, result.posts.single().controls.price)
@@ -163,6 +188,10 @@ class WritingTest {
         assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Reply, "<div class=k_flr_body>回复成功</div>", 71))
         assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Mail, "消息发送成功", 71))
         assertEquals(Problem.Busy, assertIs<Receipt.Rejected>(WriteForms.receipt(Operation.Mail, "操作频繁", 71)).problem)
+        assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.New, "发帖成功，红包发放失败，贡献不足。", 71))
+        assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Withdraw, "已执行，但无权查看记录", 71))
+        assertEquals(Problem.Denied, assertIs<Receipt.Rejected>(WriteForms.receipt(Operation.Buy, "余额不足！", 71)).problem)
+        assertEquals(Problem.Verification, assertIs<Receipt.Rejected>(WriteForms.receipt(Operation.New, "验证码不正确。", 71)).problem)
         val engine = MockEngine { request ->
             if (request.url.parameters["action"] == "sendbox") respond(emptySentBox)
             else if (request.method == HttpMethod.Get) respond(mailExample) else respond("", HttpStatusCode.ServiceUnavailable,

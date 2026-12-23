@@ -130,16 +130,29 @@ internal fun EditorDefaults.pointsError(choices: Map<String, String>): String? {
     return null
 }
 
+// Compare the decimal digits supplied by the site without rounding either side to a Double.
+private val unsignedDecimal = Regex("""[0-9]+(?:\.[0-9]+)?""")
+internal fun String.isPositiveAmount() = unsignedDecimal.matches(this) && toDoubleOrNull()?.let { it > 0 && it.isFinite() } == true
+
+internal fun amountAtMost(value: String, limit: String): Boolean {
+    if (!unsignedDecimal.matches(value) || !unsignedDecimal.matches(limit)) return false
+    val a = value.substringBefore('.').trimStart('0')
+    val b = limit.substringBefore('.').trimStart('0')
+    if (a.length != b.length) return a.length < b.length
+    if (a != b) return a < b
+    return value.substringAfter('.', "").trimEnd('0') <= limit.substringAfter('.', "").trimEnd('0')
+}
+
 internal fun EditorDefaults.moneyError(draft: Draft, extras: Extras): String? {
     val transfer = draft.target.operation == Operation.Transfer
     if (transfer && (draft.recipient.isBlank() || draft.recipient != draft.recipient.trim() ||
             draft.recipient.any { it in ",，;；" || it.isISOControl() })) return "请填写一个完整的收款用户名"
     if (!transfer && extras.accountType !in setOf("1", "2")) return "请选择活期或定期"
     val amount = extras.amount
-    if (!amount.matches(Regex("(?:0|[1-9][0-9]{0,11})(?:\\.[0-9]{1,6})?")) || amount.toDouble() <= 0) return "请输入有效的正数金额"
-    if (transfer && amount.toDouble() !in 0.1..10.0) return "单次转账需在 0.1 至 10 贡献之间"
-    val available = balances[if (transfer) "贡献" else extras.accountType]?.toDoubleOrNull() ?: return "无法核实可用余额"
-    if (amount.toDouble() > available) return "可用余额不足"
+    if (!amount.matches(Regex("(?:0|[1-9][0-9]{0,11})(?:\\.[0-9]{1,6})?")) || amountAtMost(amount, "0")) return "请输入有效的正数金额"
+    if (transfer && (!amountAtMost("0.1", amount) || !amountAtMost(amount, "10"))) return "单次转账需在 0.1 至 10 贡献之间"
+    val available = balances[if (transfer) "贡献" else extras.accountType] ?: return "无法核实可用余额"
+    if (!amountAtMost(amount, available)) return "可用余额不足"
     return null
 }
 

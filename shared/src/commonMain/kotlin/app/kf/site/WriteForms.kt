@@ -89,8 +89,7 @@ internal class Prepared internal constructor(
                     checkForm(body.forumLength() <= 50000)
                     append("atc_content", body)
                     if (extra.packetEnabled || extra.packet.isNotBlank() || extra.count.isNotBlank()) {
-                        checkForm(defaults.packet && op == New && extra.packet.matches(Regex("[0-9]+(?:\\.[0-9]+)?")) &&
-                            extra.packet.toDoubleOrNull()?.let { it.isFinite() && it > 0 } == true && extra.count.toIntOrNull() in 1..500)
+                        checkForm(defaults.packet && op == New && extra.packet.isPositiveAmount() && extra.count.toIntOrNull() in 1..500)
                         append("packet_on", "1"); append("packet_mode", if (extra.random) "2" else "1")
                         append("packet_total", extra.packet); append("packet_cnt", extra.count)
                     }
@@ -397,15 +396,15 @@ internal object WriteForms {
             doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
                 .distinct().singleOrNull()?.let(destination)
         }
-        return when {
-            "验证码" in text || "安全验证" in text -> Receipt.Rejected(Problem.Verification)
-            "无权" in text || "权限不足" in text -> Receipt.Rejected(Problem.Denied)
-            "过于频繁" in text || "操作频繁" in text -> Receipt.Rejected(Problem.Busy)
-            "积分不足" in text || "贡献不足" in text -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
-            "余额不足" in text || "KFB不足" in text -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
-            "标题不能为空" in text || "内容过短" in text || "没有选择主题分类" in text -> Receipt.Rejected(Problem.FormChanged, "站点拒绝了标题、分类或正文，请核对表单。")
-            "用户不存在" in text || "收件人不存在" in text -> Receipt.Rejected(Problem.Denied, "站点未找到目标用户。")
-            op.search && ForumParser.owner(doc) == uid && text in setOf("没有符合条件的主题", "未找到相关主题") -> Receipt.Results(CommunityPage())
+        // Mixed responses (e.g. a successful post followed by an error) must not release a lock.
+        return when (text.trimEnd('。', '！', '!', '.')) {
+            "验证码错误", "验证码不正确", "安全验证", "请完成安全验证" -> Receipt.Rejected(Problem.Verification)
+            "无权操作", "权限不足", "没有权限", "无权访问" -> Receipt.Rejected(Problem.Denied)
+            "操作过于频繁", "访问过于频繁", "操作频繁", "操作过于频繁，请稍后再试" -> Receipt.Rejected(Problem.Busy)
+            "积分不足", "贡献不足", "余额不足", "KFB不足", "KFB 不足" -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
+            "标题不能为空", "内容过短", "没有选择主题分类" -> Receipt.Rejected(Problem.FormChanged, "站点拒绝了标题、分类或正文，请核对表单。")
+            "用户不存在", "收件人不存在" -> Receipt.Rejected(Problem.Denied, "站点未找到目标用户。")
+            "没有符合条件的主题", "未找到相关主题" -> if (op.search && ForumParser.owner(doc) == uid) Receipt.Results(CommunityPage()) else Receipt.Unknown
             else -> Receipt.Unknown
         }
     }

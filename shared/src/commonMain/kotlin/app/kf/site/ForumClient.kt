@@ -16,6 +16,8 @@ import app.kf.domain.TopicRef
 import app.kf.domain.PostId
 import app.kf.domain.PostLink
 import app.kf.domain.SearchCursor
+import app.kf.domain.amountAtMost
+import app.kf.domain.isPositiveAmount
 import app.kf.domain.plainText
 import io.ktor.http.content.OutgoingContent
 import io.ktor.client.HttpClient
@@ -176,13 +178,13 @@ internal class ForumClient(
                 try {
                     val charge = prepared.defaults.cost
                     if (op == Operation.Buy || extras.packet.isNotBlank() || charge != null) {
-                        val cost = charge?.value?.toDoubleOrNull() ?: prepared.defaults.price?.toDouble() ?: extras.packet.toDoubleOrNull()
-                            ?: return@withLock Receipt.Rejected(Problem.FormChanged)
+                        val cost = charge?.value ?: prepared.defaults.price?.toString() ?: extras.packet
+                        if (!cost.isPositiveAmount()) return@withLock Receipt.Rejected(Problem.FormChanged)
                         val unit = charge?.unit ?: if (op == Operation.Buy) "KFB" else "贡献"
                         val amount = if (unit == "普通盒子") request(CommunityRoute(Section.Inventory).address()) {
-                            boxCount(verifiedDocument(it, uid), 1).toDouble()
-                        } else request(CommunityRoute(Section.Bank).address()) { verifiedDocument(it, uid).bankBalances()[unit]?.toDoubleOrNull() }
-                        if (amount == null || cost > amount) return@withLock Receipt.Rejected(Problem.Denied, "可用余额不足，未提交。")
+                            boxCount(verifiedDocument(it, uid), 1).toString()
+                        } else request(CommunityRoute(Section.Bank).address()) { verifiedDocument(it, uid).bankBalances()[unit] }
+                        if (amount == null || !amountAtMost(cost, amount)) return@withLock Receipt.Rejected(Problem.Denied, "可用余额不足，未提交。")
                     }
                     val fresh = fetchForm(draft.target, uid)
                     prepared.replaceWith(fresh)

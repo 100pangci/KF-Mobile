@@ -185,7 +185,7 @@ internal fun prepareActivity(doc: Document, target: Target, source: String): Pre
     if (op == Aura) {
         val (_, link, address) = doc.auraOptions().singleOrNull { it.first == target } ?: malformed()
         val (_, amount, unit) = auraPrice.matchEntire(link.text())!!.groupValues
-        if (amount.toDoubleOrNull()?.let { it > 0.0 && it.isFinite() } != true) malformed()
+        if (!amount.isPositiveAmount()) malformed()
         val notice = link.text() + "\n" + (link.closest("table")?.selectFirst("tr")?.text() ?: malformed())
         return Prepared(EditorDefaults(Draft(target), notice = notice, cost = Cost(unit, amount)), source, address.toString(), emptyMap(), getAction = true)
     }
