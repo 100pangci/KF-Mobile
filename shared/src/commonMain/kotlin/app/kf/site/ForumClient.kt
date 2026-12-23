@@ -15,6 +15,7 @@ import app.kf.domain.Receipt
 import app.kf.domain.TopicRef
 import app.kf.domain.PostId
 import app.kf.domain.PostLink
+import app.kf.domain.SearchCursor
 import app.kf.domain.plainText
 import io.ktor.http.content.OutgoingContent
 import io.ktor.client.HttpClient
@@ -48,10 +49,16 @@ internal class ForumClient(
 ) : AutoCloseable {
     private val access = Mutex()
     private var owner: Long? = null
+    private val searches = linkedMapOf<SearchCursor, String>()
+
+    private fun rememberResult(number: Int, address: String): SearchCursor {
+        if (searches.size >= 12) searches.remove(searches.keys.first())
+        return SearchCursor(number).also { searches[it] = address }
+    }
 
     internal class Login(val home: ForumPage.Home, val uid: Long?)
 
-    fun bindOwner(uid: Long?) { owner = uid }
+    fun bindOwner(uid: Long?) { if (owner != uid) searches.clear(); owner = uid }
     val viewer get() = owner
 
     /** Resolve the site's page locator without handing redirects (or credentials) to the engine. */
@@ -123,14 +130,27 @@ internal class ForumClient(
         }
     }
 
-    suspend fun prepare(target: Target): Prepared = withContext(Dispatchers.Default) {
+    suspend fun prepare(target: Target, cursor: SearchCursor? = null): Prepared = withContext(Dispatchers.Default) {
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
+            if (target.operation == Operation.MoreSearch) {
+                val address = searches[cursor]?.takeIf { cursor?.page == target.page } ?: throw ForumFailure(Problem.FormChanged)
+                return@withLock Prepared(app.kf.domain.EditorDefaults(Draft(target), notice = "读取第 ${target.page} 页，可能继续计费。"),
+                    INDEX, address, emptyMap(), getAction = true).bind(this@ForumClient)
+            }
             if (target.operation == Operation.Edit && target.member?.uid != uid) throw ForumFailure(Problem.Denied)
-            val ready = request(WriteForms.source(target)) { WriteForms.prepare(target, it, uid) }
+            val ready = fetchForm(target, uid)
             persist(session.encode())
             ready.bind(this@ForumClient)
         }
+    }
+
+    private suspend fun fetchForm(target: Target, uid: Long): Prepared {
+        val source = WriteForms.source(target)
+        val url = if (target.operation == Operation.Dispute) request(source) {
+            scoreDetailAddress(verifiedDocument(it, uid), target)
+        } else source
+        return request(url) { WriteForms.prepare(target, it, uid) }
     }
 
     suspend fun submit(prepared: Prepared, draft: Draft, extras: Extras): Receipt = withContext(Dispatchers.Default) {
@@ -139,8 +159,9 @@ internal class ForumClient(
             prepared.checkIssuer(this@ForumClient)
             if (draft.target != prepared.defaults.draft.target || draft.pending) throw ForumFailure(Problem.FormChanged)
             val op = draft.target.operation
+            if (op == Operation.MoreSearch && prepared.refreshNeeded()) return@withLock Receipt.Rejected(Problem.FormChanged)
             val form = if (prepared.refreshNeeded() || op.money || op.activity != null || op == Operation.Buy || op == Operation.Profile || op == Operation.Edit ||
-                draft.resource != null || extras.packet.isNotBlank()) {
+                op == Operation.Dispute || draft.resource != null || extras.packet.isNotBlank()) {
                 try {
                     val charge = prepared.defaults.cost
                     if (op == Operation.Buy || extras.packet.isNotBlank() || charge != null) {
@@ -152,7 +173,7 @@ internal class ForumClient(
                         } else request(CommunityRoute(Section.Bank).address()) { verifiedDocument(it, uid).bankBalances()[unit]?.toDoubleOrNull() }
                         if (amount == null || cost > amount) return@withLock Receipt.Rejected(Problem.Denied, "可用余额不足，未提交。")
                     }
-                    val fresh = request(prepared.source) { WriteForms.prepare(draft.target, it, uid) }
+                    val fresh = fetchForm(draft.target, uid)
                     prepared.replaceWith(fresh)
                 } catch (e: ForumFailure) {
                     if (e.problem == Problem.Expired) throw e
@@ -160,13 +181,21 @@ internal class ForumClient(
                 }
             } else prepared
             val send = form.consume(draft, extras)
+            if (op == Operation.MoreSearch) {
+                val key = searches.keys.firstOrNull { it.page == draft.target.page && searches[it] == send.address }
+                    ?: throw ForumFailure(Problem.FormChanged)
+                searches.remove(key)
+            }
             var returned: PostLink? = null
             val result = try {
                 request(send.address, send.body, prepared.source, mutation = true, redirect = { location ->
                     if (op.post) returned = location.writeDestination(draft)
-                    Receipt.Unknown
+                    val first = if (op.search && op != Operation.MoreSearch) location.resultAddress(1) else null
+                    if (first != null) Receipt.Results(CommunityPage(detail = "论坛返回了结果入口，请核对费用后打开。",
+                        searchNext = rememberResult(1, first))) else Receipt.Unknown
                 }) { html ->
-                    WriteForms.receipt(op, html, uid) { location -> returned = location.writeDestination(draft) }
+                    WriteForms.receipt(op, html, uid, draft.target.page, send.address.takeIf { op == Operation.MoreSearch },
+                        ::rememberResult) { location -> returned = location.writeDestination(draft) }
                 }
             } catch (e: ForumFailure) {
                 return@withLock when (e.problem) {
@@ -202,11 +231,12 @@ internal class ForumClient(
                         if (seen != uid) throw ForumFailure(Problem.Expired)
                     } as ForumPage.Reading
                 }
+                if (target.board == null || page.controls.replyBoard != target.board) return false
                 val post = page.posts.singleOrNull { it.id == returned.post && it.authorId == uid } ?: return false
                 val text = post.content.plainText().trim()
                 // Only compare text that round-trips without interpreting markup or attachment IDs.
                 text.isNotEmpty() && text == draft.body.trim() && draft.files == 0 && extras.packet.isBlank() &&
-                    (op != Operation.New || page.title == draft.title)
+                    (op != Operation.New && !(op == Operation.Edit && returned.post == PostId.Original) || page.title == draft.title)
             }
             Operation.Folder, Operation.Move, Operation.Favorite, Operation.Unfavorite -> {
                 val category = if (op == Operation.Move) draft.category.toLongOrNull() ?: return false else null
@@ -278,5 +308,5 @@ internal class ForumClient(
         return result
     }
 
-    override fun close() = http.close()
+    override fun close() { searches.clear(); http.close() }
 }

@@ -54,6 +54,11 @@ internal class Prepared internal constructor(
         val values = Parameters.build {
             fields.forEach { (key, value) -> append(key, value) }
             when (op) {
+                Dispute -> {
+                    checkForm(draft.body.isNotBlank())
+                    append("pohno", "2")
+                    append("ptext", draft.body)
+                }
                 Allocate -> {
                     checkForm(defaults.pointsError(extra.points) == null)
                     extra.points.forEach { (field, number) -> append(field, number) }
@@ -126,6 +131,8 @@ internal class Prepared internal constructor(
                 else -> Unit
             }
         }
+        // The site explicitly uses a GET form here. Never store this address or pass it to an external viewer.
+        if (op == Dispute) return Submission(destination + "?" + values.formUrlEncode(), null)
         val content = if (!multipart) FormDataContent(values) else MultiPartFormDataContent(formData {
             values.forEach { name, items -> items.forEach { append(name, it) } }
             extra.uploads.forEachIndexed { i, file ->
@@ -206,8 +213,10 @@ internal object WriteForms {
             DeleteMail -> CommunityRoute(target.box?.takeIf { it in mailboxes } ?: changed(), page = target.page).address()
             Profile -> CommunityRoute(Section.Preferences).address()
             Search -> if (fid == null) INDEX else PageKey.Listing(fid).address()
+            MoreSearch -> changed() // The server supplies the complete address, never replay the original query.
             ByMember -> CommunityRoute(Section.Member, target.member ?: changed()).address()
             Transfer, Withdraw -> CommunityRoute(Section.Bank).address()
+            Dispute -> CommunityRoute(Section.Scores, page = target.page, selector = "4").address()
             else -> CommunityRoute(op.activity ?: changed()).address()
         }
     }
@@ -219,6 +228,7 @@ internal object WriteForms {
         val blank = Draft(target)
         val tid = target.topic?.id
         if (op.activity != null) return prepareActivity(doc, target, source)
+        if (op == Dispute) return prepareDispute(doc, target, source)
         if (op.money) {
             val transfer = op == Transfer
             val f = doc.form("hack.php") { it.closest(".k_bank_card") != null && it.attr("name") == if (transfer) "form3" else "form2" }
@@ -357,17 +367,12 @@ internal object WriteForms {
     }
 
     /** An HTTP 200, a redirect or an echoed message is never enough evidence of a successful write. */
-    fun receipt(op: Operation, html: String, uid: Long, destination: (String) -> Unit = {}): Receipt {
+    fun receipt(op: Operation, html: String, uid: Long, page: Int = 1, previous: String? = null,
+                issue: (Int, String) -> SearchCursor = { n, _ -> SearchCursor(n) }, destination: (String) -> Unit = {}): Receipt {
         val doc = Ksoup.parse(html)
         if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
         if (doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
-        if (op.search && doc.selectFirst(".k_thlist") != null && ForumParser.owner(doc) == uid) {
-            val rows = doc.select(".k_thlist a.k_tt[href]").mapNotNull { a ->
-                val ref = a.attr("href").route("read.php")?.topicRef() ?: return@mapNotNull null
-                Entry(a.text(), topic = Topic(ref, a.text()))
-            }
-            if (rows.isNotEmpty()) return Receipt.Results(CommunityPage(rows = rows.distinctBy { it.topic?.ref?.id }))
-        }
+        if (op.search && ForumParser.owner(doc) == uid) searchResults(doc, page, previous, issue)?.let { return it }
         val box = doc.select(".k_msgbox .k_msgbox_txt").singleOrNull()
         val text = (box?.text() ?: doc.text()).trim()
         if (text.length > 400) return Receipt.Unknown

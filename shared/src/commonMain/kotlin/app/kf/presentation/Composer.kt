@@ -29,11 +29,15 @@ internal class Composer(
     private var saving: Job? = null
     private var changed = false
     private var generation = 0
+    private var cursor: SearchCursor? = null
 
-    fun open(target: Target) {
+    fun more(next: SearchCursor) = open(Target(Operation.MoreSearch, page = next.page), next)
+
+    fun open(target: Target, next: SearchCursor? = null) {
         if (current.value != null) return
         if (client?.viewer == null) { warn(Problem.UnknownOwner); return }
         changed = false
+        cursor = next
         current.value = Editing(Draft(target))
         prepare()
     }
@@ -64,7 +68,7 @@ internal class Composer(
                     changed = stored != null
                     current.value = Editing(stored?.copy(target = target) ?: active.draft, restored = true, loading = true, saved = stored != null)
                 }
-                val form = client?.prepare(target) ?: throw ForumFailure(Problem.UnknownOwner)
+                val form = client?.prepare(target, cursor) ?: throw ForumFailure(Problem.UnknownOwner)
                 if (token != generation) return@launch
                 val now = current.value ?: return@launch
                 val draft = when {
@@ -150,6 +154,7 @@ internal class Composer(
         scope.launch {
             val draft = active.draft.copy(pending = false)
             if (save(draft, remove = !draft.target.operation.writing, resolve = true)) {
+                if (draft.target.operation == Operation.MoreSearch) { current.value = null; return@launch }
                 current.value = Editing(if (draft.target.operation.writing) draft else Draft(draft.target),
                     restored = true, saved = draft.target.operation.writing)
                 changed = draft.target.operation.writing

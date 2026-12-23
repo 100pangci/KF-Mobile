@@ -48,7 +48,9 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
     LaunchedEffect(results) {
         if (results != null) {
             composer.close()
-            reader.show(CommunityRoute(Section.Results), results.result)
+            val panel = reader.navigation.value.panel
+            if (op == MoreSearch && panel?.route?.section == Section.Results) panel.append(results.result)
+            else reader.show(CommunityRoute(Section.Results), results.result)
         }
     }
     fun close() { if (preview) preview = false else composer.close() }
@@ -132,7 +134,8 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     if (form != null && form.categories.isNotEmpty()) ChoiceRow("分类", form.categories, draft.category, !locked) {
                         composer.edit(draft.copy(category = it))
                     }
-                    if (op.writing || op == Folder || op == Search) {
+                    if (op == Dispute) Text("只看详情可直接返回。提交异议将进入人工审核。站点用网址参数接收理由，请勿填写个人隐私。")
+                    if (op.post || op == Mail || op == Folder || op == Search) {
                         Field(when (op) { Folder -> "分类名"; Search -> "标题关键词"; else -> if (resource == null) "标题" else "资源名称" }, draft.title, !locked) {
                             composer.edit(draft.copy(title = it))
                         }
@@ -181,6 +184,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     op == Withdraw -> "从${if (extras.accountType == "2") "定期" else "活期"}账户提取 ${extras.amount} KFB。提前动用定期存款可能失去利息。"
                     op == Promote || op == Recommend || op == Rate -> "此操作可能立即改变站内记录或积分，扣费、奖励与撤销规则尚未核实。"
                     op == Mail -> "发给 ${draft.recipient}，发送后对方将能看到内容。"
+                    op == Dispute -> "将提交评分异议，进入站点人工审核。提交后可能无法撤回。\n理由 · ${draft.body}"
                     op == DeleteMail || op == Unfavorite -> "将从论坛移除选定记录，可能无法撤销。本机收藏不受影响。"
                     op == Allocate -> "本次会消耗一次配点机会。请核对更改的属性。"
                     op == Smelt || op == OpenBox -> "物品会被消耗，操作可能无法撤销。请核对以下物品。"
@@ -276,7 +280,7 @@ private fun BodyInput(value: String, op: Operation, enabled: Boolean, update: (S
         }
     }
     OutlinedTextField(actual, ::change, Modifier.fillMaxWidth(), enabled = enabled, minLines = if (op == Profile) 2 else 6,
-        label = { Text(when (op) { Block -> "屏蔽名单"; Profile -> "个性签名"; else -> "正文" }) },
+        label = { Text(when (op) { Block -> "屏蔽名单"; Profile -> "个性签名"; Dispute -> "异议理由"; else -> "正文" }) },
         supportingText = { Text("${if (op.post) value.forumLength() else value.encodeToByteArray().size} 字节") })
 }
 

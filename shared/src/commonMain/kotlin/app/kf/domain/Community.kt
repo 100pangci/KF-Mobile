@@ -32,7 +32,11 @@ internal class CommunityPage(
     val next: CommunityRoute? = null, val previous: CommunityRoute? = null,
     val recipient: MemberRef? = null,
     val complete: Boolean = false, val activeCategory: Long? = null,
+    val searchNext: SearchCursor? = null,
 )
+
+/** Opaque, non-serializable. Only the issuing session can resolve this pagination handle. */
+internal class SearchCursor(val page: Int)
 
 internal enum class SearchArea(val label: String) { All("全部"), Title("标题"), Author("作者"), Text("已缓存正文"), Saved("收藏"), History("历史") }
 

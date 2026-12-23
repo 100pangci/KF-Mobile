@@ -8,14 +8,15 @@ internal enum class Operation(val label: String) {
     Mail("写私信"), Block("屏蔽列表"), DeleteMail("删除站内消息"),
     Favorite("加入站内收藏"), Unfavorite("移出站内收藏"), Folder("新建收藏分类"), Move("移动站内收藏"),
     Profile("修改站内资料"), Promote("推帖"), Recommend("提交优秀"),
-    Search("论坛搜索"), ByMember("用户主题"),
+    Search("论坛搜索"), ByMember("用户主题"), MoreSearch("继续论坛搜索"),
     Transfer("贡献转账"), Withdraw("提取 KFB"), Rate("进入评分"), Buy("购买付费内容"),
     Claim("领取神秘奖励"), NameColor("修改等级颜色"), Allocate("修改点数分配"), Battle("战斗一次"),
     OpenBox("打开盒子"), Equip("装备"), Smelt("熔炼"), BuyItem("购买物品"), Aura("随机战力光环"),
+    Dispute("评分详情与异议"),
     ;
     val post get() = this == New || this == Reply || this == Quote || this == Edit
-    val writing get() = post || this == Mail
-    val search get() = this == Search || this == ByMember
+    val writing get() = post || this == Mail || this == Dispute
+    val search get() = this == Search || this == ByMember || this == MoreSearch
     val money get() = this == Transfer || this == Withdraw
     val activity get() = when (this) {
         Claim, NameColor -> Section.Growth
@@ -25,7 +26,7 @@ internal enum class Operation(val label: String) {
         Aura -> Section.Auras
         else -> null
     }
-    val needsConsent get() = money || search || this == Rate || this == Promote || this == Recommend || this == Buy || activity != null
+    val needsConsent get() = money || search || this == Rate || this == Promote || this == Recommend || this == Buy || this == Dispute || activity != null
 }
 
 @Serializable

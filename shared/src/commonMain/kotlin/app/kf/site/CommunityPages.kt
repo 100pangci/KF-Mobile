@@ -28,7 +28,8 @@ internal fun CommunityRoute.address(): String {
         }
         Rank -> "kf_no1.php" + if (selector.isEmpty()) "" else "?no1=${selector.also { require(it in ranks) }}"
         Help -> "faq.php" + (id?.let { "?id=$it" } ?: "")
-        Scores -> "kf_fw_1wkfb.php" + if (selector.isEmpty()) "" else "?ping=${selector.also { require(it in scores) }}"
+        Scores -> "kf_fw_1wkfb.php" + if (selector.isEmpty()) "" else "?ping=${selector.also { require(it in scores) }}" +
+            if (page == 1) "" else "&page=$page"
         Favorites -> "profile.php?action=favor" + (id?.let { "&type=$it" } ?: "")
         Inbox, Outbox, Tracking -> "message.php?action=${mailboxes.getValue(section)}" + if (page == 1) "" else "&page=$page"
         Banned -> "message.php?action=banned"
@@ -237,7 +238,7 @@ internal object CommunityPages {
                 route.section == Shared && url.only("ti", "new") && arg["ti"]?.matches(shareType) != false &&
                     arg["new"] in listOf(null, "1") -> route.copy(selector = arg["ti"].orEmpty(), newOnly = arg["new"] != null)
                 route.section == Scores && url.only("ping") && (arg["ping"] == null || arg["ping"] in scores) ->
-                    route.copy(selector = arg["ping"].orEmpty())
+                    route.copy(selector = arg["ping"].orEmpty(), page = 1)
                 else -> return@mapNotNull null
             }
             val prefix = if (to.newOnly) a.closest(".kshs_item")?.selectFirst("a")?.text().orEmpty() + " · " else ""
@@ -253,10 +254,11 @@ internal object CommunityPages {
         }
         val rank = route.section == Rank
         val root = (if (rank) doc.select("table.kf_no11").lastOrNull() else doc.selectFirst(".k_pf")) ?: ForumParser.fail(doc)
+        if (!rank) return scoreRecords(doc, root, route, tabs)
         val rows = root.select("tr").mapNotNull { tr ->
             val cells = tr.select("td").map { it.text() }
             if (cells.isEmpty() || cells.first() == "名次") return@mapNotNull null
-            if (rank && cells.size == 7) Entry("${cells[0]}   ${cells[1]}",
+            if (cells.size == 7) Entry("${cells[0]}   ${cells[1]}",
                 listOf("神秘系数", "贡献属性", "KFB", "本月发帖", "综合等级").zip(cells.drop(2))
                     .joinToString(" · ") { "${it.first} ${it.second}" })
             else Entry(cells.joinToString(" · "))

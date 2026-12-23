@@ -117,7 +117,8 @@ internal class Reader(
                 }
             Operation.Transfer, Operation.Withdraw -> show(Section.Ledger)
             Operation.Rate, Operation.Recommend -> show(Section.Scores)
-            Operation.Search, Operation.ByMember -> show(Section.Bank)
+            Operation.Dispute -> show(CommunityRoute(Section.Scores, selector = "8"))
+            Operation.Search, Operation.ByMember, Operation.MoreSearch -> show(Section.Bank)
             Operation.Block -> show(Section.Banned)
             else -> if (route.value.topic?.ref?.id == target.topic?.id) reading.refresh()
                 else target.topic?.let { open(Topic(it, draft.title.ifBlank { "查看原主题" })) }

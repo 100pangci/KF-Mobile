@@ -1,0 +1,169 @@
+package app.kf.site
+
+import app.kf.domain.*
+import app.kf.domain.Target
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.*
+import io.ktor.client.request.forms.FormDataContent
+import io.ktor.http.*
+import kotlinx.coroutines.test.runTest
+import kotlin.test.*
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+
+internal const val completedScores = viewerMenu + """<div class=k_pf><div class=k_pf_tabs>
+    <a class=k_pf_tab_on href='kf_fw_1wkfb.php?ping=4'>已完成的评分记录</a></div>
+    <table class=k_pf_tbl><tr class=k_pf_pg><td><a href='kf_fw_1wkfb.php?ping=4&page=2'>下页</a></td></tr>
+    <tr><td>今天</td><td><a href='read.php?tid=2&sf=abc'>星空</a></td><td>示例记录</td>
+    <td><a class=k_pf_act_red href='kf_fw_1wkfb.php?do=2&safeid=sample&id=7'>查看详细</a></td></tr></table></div>"""
+internal const val scoreOpinion = viewerMenu + """<div class=k_pf><form method=get action=kf_fw_1wkfb.php>
+    <input type=hidden name=safeid value=example><input type=hidden name=pfid value=7><input type=hidden name=do value=3>
+    <table class=k_pf_tbl><tr><td>帖子</td><td><a href='read.php?tid=2&sf=abc'>星空</a></td></tr>
+    <tr><td>是否提出异议</td><td><select name=pohno><option value=1 selected></option>无<option value=2></option>我有异议</select>
+    <span class=k_pf_hint>异议将进入人工审核</span></td></tr><tr><td>说明</td><td><textarea name=ptext></textarea></td></tr>
+    <tr><td><input type=submit name=submit value=确认提交></td></tr></table></form></div>"""
+internal const val searchExample = viewerMenu + """<form action=search.php method=post><input type=hidden name=step value=2>
+    <input type=hidden name=f_fid value=all><input name=keyword><input name=pwuser></form>"""
+internal const val resultExample = viewerMenu + """<table class=k_thlist><tr><td><a class=k_tt href='read.php?tid=2&sf=abc'>星空</a></td>
+    <td><a class=bl href='profile.php?action=show&uid=82'>小川</a></td></tr></table>
+    <div class=pages><a href='search.php?searchid=sample&page=2'>下一页</a></div>"""
+
+class VerificationTest {
+    private fun client(engine: MockEngine) = ForumClient(Session(), {}, HttpClient(engine) { followRedirects = false }).apply { bindOwner(71) }
+    private val topic = TopicRef(2, "abc")
+    private val draft = Draft(Target(Operation.New, board = 1), "星空", "山顶的星星非常亮", category = "2")
+
+    @Test fun onlyTheSameViewerBoardAndOriginalCanConfirmANewPostAfterRedirect() = runTest {
+        val page = viewerMenu + """<h1 class=k_head_title>星空</h1><div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pidtpc><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>山顶的星星非常亮</div></div>"""
+        for (body in listOf(page, page.replace("fid=1", "fid=3"), page.replace("非常亮", "一般"),
+            page.replace("uid=71'>甲", "uid=87'>甲"), page.replace("pidtpc", "pid9"))) {
+            val engine = MockEngine { request ->
+                when {
+                    request.method == HttpMethod.Post -> respond("", HttpStatusCode.SeeOther,
+                        headersOf(HttpHeaders.Location, "read.php?tid=2&sf=abc"))
+                    request.url.encodedPath == "/post.php" -> respond(newExample)
+                    request.url.encodedPath == "/read.php" -> respond(body)
+                    else -> fail()
+                }
+            }
+            client(engine).use { api ->
+                val result = api.submit(api.prepare(draft.target), draft, Extras())
+                assertEquals(if (body == page) Receipt.Confirmed else Receipt.Unknown, result)
+                assertEquals(listOf(HttpMethod.Get, HttpMethod.Post, HttpMethod.Get), engine.requestHistory.map { it.method })
+            }
+        }
+    }
+
+    @Test fun replyLocationsNeverFollowForeignAnchorsOrDifferentTopics() = runTest {
+        val good = "read.php?tid=2&sf=abc&page=3#42"
+        val reply = draft.copy(target = Target(Operation.Reply, 1, topic))
+        assertEquals(PostId.Reply(42), good.writeDestination(reply)?.post)
+        for (bad in listOf(good.replace("tid=2", "tid=8"), "https://example.org/$good", good + "#x",
+            good.replace("page=3", "page=2&page=3"), good.replace("page=3", "action=delete"))) assertNull(bad.writeDestination(reply))
+        for (dest in listOf(good, good.replace("#42", "#78"), good.replace("abc", "xyz"), "https://example.org/$good")) {
+            val engine = MockEngine { respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, dest)) }
+            client(engine).use { api ->
+                if (dest == good) assertEquals(PageKey.Read(topic, 3), api.resolveReply(topic, PostId.Reply(42)))
+                else assertFailsWith<ForumFailure> { api.resolveReply(topic, PostId.Reply(42)) }
+                assertEquals(1, engine.requestHistory.size)
+            }
+        }
+    }
+
+    @Test fun capabilitiesAreBoundToTheIssuingSessionAndRefreshWithANewTicket() = runTest {
+        val engine = MockEngine { request ->
+            if (request.method == HttpMethod.Post) {
+                val bytes = request.body.toByteArray().decodeToString()
+                assertTrue("replacement" in bytes && "obsolete" !in bytes)
+                respond("操作频繁")
+            } else respond(newExample.replace("ephemeral", "replacement"))
+        }
+        client(engine).use { api ->
+            val expired = Prepared(WriteForms.prepare(draft.target, newExample, 71).defaults, WriteForms.source(draft.target),
+                ROOT + "post.php", mapOf("verify" to "obsolete"), multipart = true, issued = TimeSource.Monotonic.markNow() - 121.seconds).bind(api)
+            client(MockEngine { fail() }).use { second ->
+                assertFailsWith<ForumFailure> { second.submit(expired, draft, Extras()) }
+            }
+            api.bindOwner(77)
+            assertFailsWith<ForumFailure> { api.submit(expired, draft, Extras()) }
+            api.bindOwner(71)
+            assertIs<Receipt.Rejected>(api.submit(expired, draft, Extras()))
+            assertFailsWith<ForumFailure> { api.submit(expired, draft, Extras()) }
+        }
+        assertEquals(2, engine.requestHistory.size)
+    }
+
+    @Test fun searchRedirectsAndNextPagesRequireExplicitSingleUseApproval() = runTest {
+        val engine = MockEngine { request ->
+            when {
+                request.url.encodedPath == "/index.php" -> respond(searchExample)
+                request.method == HttpMethod.Post -> {
+                    assertEquals("星空", parseQueryString((request.body as FormDataContent).bytes().decodeToString())["keyword"])
+                    respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "search.php?searchid=sample"))
+                }
+                else -> respond(resultExample)
+            }
+        }
+        client(engine).use { api ->
+            val search = Target(Operation.Search)
+            val first = api.submit(api.prepare(search), Draft(search, title = "星空"), Extras(accepted = true)) as Receipt.Results
+            val cursor = assertNotNull(first.result.searchNext)
+            val target = Target(Operation.MoreSearch, page = 1)
+            assertFailsWith<ForumFailure> { api.prepare(target, SearchCursor(1)) }
+            assertFailsWith<ForumFailure> { api.prepare(target.copy(page = 2), cursor) }
+            assertFailsWith<ForumFailure> { api.submit(api.prepare(target, cursor), Draft(target), Extras()) }
+            assertEquals(2, engine.requestHistory.size)
+            val next = api.submit(api.prepare(target, cursor), Draft(target), Extras(accepted = true)) as Receipt.Results
+            assertEquals(82L, next.result.rows.single().topic?.member?.uid)
+            assertEquals(2, next.result.searchNext?.page)
+            assertFailsWith<ForumFailure> { api.prepare(target, cursor) }
+            api.bindOwner(72)
+            assertFailsWith<ForumFailure> { api.prepare(target.copy(page = 2), next.result.searchNext) }
+            assertEquals(3, engine.requestHistory.size)
+        }
+    }
+
+    @Test fun searchRejectsMismatchedResultIdsAndIgnoresQuotedPagination() {
+        val source = "search.php?searchid=sample"
+        for (bad in listOf("$source&page=2&page=2", "$source&page=2&extra=1", "https://outside.invalid/$source&page=2",
+            "search.php?searchid=other&page=2", "$source&page=3", "$source&page=2#x")) assertNull(bad.resultAddress(2, source))
+        val hidden = resultExample.replace("<div class=pages>", "<div class=rightboxa><div class=pages>")
+        assertNull((WriteForms.receipt(Operation.Search, hidden, 71) as Receipt.Results).result.searchNext)
+        assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Search, resultExample.removePrefix(viewerMenu), 71))
+        assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Search, resultExample.replace("read.php", "job.php"), 71))
+    }
+
+    @Test fun disputeRequiresTheCompletedRecordItsOwnTopicAndTheCurrentForm() = runTest {
+        val route = CommunityRoute(Section.Scores, selector = "4")
+        val page = CommunityPages.parse(route, completedScores, 71)
+        assertEquals("${ROOT}kf_fw_1wkfb.php?ping=4&page=2", page.next?.address())
+        val target = page.rows.single().actions.single()
+        assertEquals(Target(Operation.Dispute, topic = topic, item = 7), target)
+        for (bad in listOf(scoreOpinion.replace("value=7", "value=8"), scoreOpinion.replace("tid=2", "tid=3"),
+            scoreOpinion.replace("我有异议", "别的操作"), scoreOpinion.replace("method=get", "method=post"))) {
+            assertFailsWith<ForumFailure> { WriteForms.prepare(target, bad, 71) }
+        }
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            when (request.url.parameters["do"]) {
+                null -> respond(completedScores)
+                "2" -> respond(scoreOpinion)
+                "3" -> {
+                    assertEquals("2", request.url.parameters["pohno"])
+                    assertEquals("核查 + &", request.url.parameters["ptext"])
+                    assertEquals("7", request.url.parameters["pfid"])
+                    respond("已收到")
+                }
+                else -> fail()
+            }
+        }
+        client(engine).use { api ->
+            val form = api.prepare(target)
+            assertEquals(2, engine.requestHistory.size)
+            assertEquals(Receipt.Unknown, api.submit(form, Draft(target, body = "核查 + &"), Extras(accepted = true)))
+            assertEquals(listOf(null, "2", null, "2", "3"), engine.requestHistory.map { it.url.parameters["do"] })
+        }
+    }
+}

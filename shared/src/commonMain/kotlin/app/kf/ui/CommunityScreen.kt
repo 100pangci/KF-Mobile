@@ -165,10 +165,16 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                 }
             }
             page.previous?.let { item { MenuRow("上一页") { reader.show(it) } } }
-            if (page.rows.isEmpty()) item { Hint(if (route.section == Section.Local) "本机没有匹配的主题" else "暂无记录") }
+            if (page.rows.isEmpty() && page.searchNext == null) item { Hint(if (route.section == Section.Local) "本机没有匹配的主题" else "暂无记录") }
             val rows = if (route.section in listOf(Section.Local, Section.Results, Section.GameRank, Section.Auras)) page.rows.take(state.limit) else page.rows
             items(rows) { entry ->
                 when {
+                    route.section == Section.Scores && entry.topic != null -> {
+                        MenuRow(entry.title) { reader.open(entry.topic) }
+                        entry.actions.singleOrNull()?.let { action ->
+                            TextButton({ reader.composer.open(action) }, Modifier.padding(start = 12.dp)) { Text("查看评分详情") }
+                        }
+                    }
                     entry.actions.isNotEmpty() -> {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -218,6 +224,7 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                 }
             }
             if (rows.size < page.rows.size) item { MenuRow("加载更多 · ${rows.size} / ${page.rows.size}", click = frame::more) }
+            else page.searchNext?.let { next -> item { MenuRow("论坛结果 · 第 ${next.page} 页", "可能继续计费，点击核对") { reader.composer.more(next) } } }
             page.next?.let { item { MenuRow("下一页") { reader.show(it) } } }
         }
     }

@@ -29,6 +29,12 @@ internal class CommunityFrame(
     var firstIndex = 0
     var firstOffset = 0
     fun results(page: CommunityPage) { current.value = CommunityState(page = page) }
+    fun append(page: CommunityPage) {
+        val old = current.value
+        val rows = (old.page?.rows.orEmpty() + page.rows).distinctBy { it.topic?.ref?.id to it.reply }
+        current.value = old.copy(page = CommunityPage(rows = rows, detail = page.detail, searchNext = page.searchNext),
+            issue = null, limit = old.limit + 25)
+    }
     fun more() { current.value = current.value.let { it.copy(limit = it.limit + 25) } }
 
     fun resolve(topic: Topic, reply: PostId.Reply, open: (PageKey.Read) -> Unit) {
