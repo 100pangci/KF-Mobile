@@ -233,7 +233,7 @@ class CommunityDeviceTest {
             ui.onNodeWithText("我的").assertIsSelected()
         }
         ui.onNodeWithText("草稿箱").performClick()
-        ui.onNodeWithText("没有保存的草稿或待核对操作").assertIsDisplayed()
+        ui.onNodeWithText("还没有草稿").assertIsDisplayed()
         ui.onNodeWithContentDescription("返回").performClick()
         ui.onNodeWithText("设置").performClick()
         ui.onNodeWithText("阅读预览").assertIsDisplayed()
@@ -451,7 +451,10 @@ class CommunityDeviceTest {
         ui.runOnIdle { forum.model.onConnected(); reader.composer.close() }
         ui.onNodeWithText("贡献转账").performClick()
         ui.waitUntil(8_000) { reader.composer.state.value?.draft?.pending == true }
-        ui.onNodeWithText("结束检查").assertExists()
+        ui.onNodeWithText("查看交易记录").assertExists()
+        ui.onNodeWithText("结束检查").assertDoesNotExist()
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+        assertEquals(1, reader.library.data.value.attempts.size)
         assertEquals(1, forum.submissions.get())
     }
 

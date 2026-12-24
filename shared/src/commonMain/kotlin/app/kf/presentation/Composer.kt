@@ -1,6 +1,8 @@
 package app.kf.presentation
 
 import app.kf.data.ForumRepository
+import app.kf.data.Attempt
+import kotlin.uuid.Uuid
 import app.kf.domain.*
 import app.kf.domain.Target
 import app.kf.site.ForumClient
@@ -15,6 +17,7 @@ internal data class Editing(
     val receipt: Receipt? = null, val saved: Boolean = false,
     val restored: Boolean = false, val closing: Boolean = false, val saveIssue: Boolean = false,
     val checkCurrent: Boolean = false,
+    val attempt: Attempt? = null,
 )
 
 /** One editor per account. No callback from network recovery enters this controller. */
@@ -33,6 +36,7 @@ internal class Composer(
     private var saving: Job? = null
     private var changed = false
     private var generation = 0
+    private val checked = mutableSetOf<String>()
 
     suspend fun emoticons(): Map<Int, String> {
         val folder = current.value?.defaults?.smileRoot ?: throw ForumFailure(Problem.FormChanged)
@@ -47,7 +51,18 @@ internal class Composer(
         prepare()
     }
 
-    fun prepare() {
+    fun recover(attempt: Attempt) {
+        if (current.value != null || attempt !in library.data.value.attempts) return
+        changed = false
+        val locked = (attempt.creation ?: Draft(attempt.target)).copy(pending = true)
+        current.value = Editing(locked, receipt = if (attempt.paid) Receipt.Paid else Receipt.Unknown,
+            saved = true, restored = true, attempt = attempt)
+        if (attempt.target.operation == Operation.Buy && checked.add(attempt.id)) checkPurchase()
+    }
+
+    fun prepare() = prepare(false)
+
+    private fun prepare(separate: Boolean) {
         val active = current.value ?: return
         if (active.sending || active.closing || active.loading || active.draft.pending || active.receipt == Receipt.Confirmed) return
         val token = ++generation
@@ -65,9 +80,10 @@ internal class Composer(
                     library.problem.value?.let { throw ForumFailure(it) }
                 }
                 val stored = library.data.value.drafts.firstOrNull { it.target.key == target.key }
-                if (stored?.pending == true) {
-                    current.value = Editing(stored, receipt = Receipt.Unknown, saved = true, restored = true)
-                    if (target.operation == Operation.Buy) checkPurchase()
+                val previous = library.data.value.attempts.firstOrNull { it.covers(target) }
+                if (previous != null && !separate && (stored == null || previous.blocks(stored))) {
+                    current.value = null
+                    recover(previous)
                     return@launch
                 }
                 if (!active.restored) {
@@ -113,8 +129,8 @@ internal class Composer(
         if (draft.target.operation.writing) saving = scope.launch { delay(550); save(draft) }
     }
 
-    private suspend fun save(draft: Draft, remove: Boolean = false, resolve: Boolean = false): Boolean = try {
-        library.saveDraft(draft, remove, resolve)
+    private suspend fun save(draft: Draft, remove: Boolean = false): Boolean = try {
+        library.saveDraft(draft, remove)
         current.value?.takeIf { it.draft === draft }?.let { current.value = it.copy(saved = !remove, saveIssue = false) }
         true
     } catch (e: Exception) {
@@ -168,20 +184,24 @@ internal class Composer(
     fun checkPurchase() {
         val active = current.value ?: return
         val target = active.draft.target
+        val attempt = active.attempt ?: return
         if (target.operation != Operation.Buy || !active.draft.pending || active.sending || active.loading || client == null) return
+        if (target.topic == null || target.post == null || target.floor == null || target.page < 1) {
+            current.value = active.copy(issue = Problem.FormChanged)
+            return
+        }
         current.value = active.copy(loading = true, issue = null)
         val token = ++generation
         loading = scope.launch {
             try {
-                val unlocked = client.checkPurchase(target)
+                val unlocked = client.checkPurchase(target, attempt.price)
                 if (token != generation) return@launch
                 if (unlocked == null) { current.value = active.copy(loading = false); return@launch }
                 current.value = active.copy(sending = true)
                 try { repository.invalidate(target, unlocked) } catch (e: Exception) { warn(e.problem()) }
-                if (save(active.draft, remove = true, resolve = true)) {
-                    current.value = null
-                    confirmed(target, null, unlocked)
-                } else current.value = active.copy(issue = Problem.Storage)
+                try { library.finish(attempt) } catch (e: Exception) { warn(e.problem()) }
+                current.value = null
+                confirmed(target, null, unlocked)
             } catch (e: Exception) {
                 val issue = e.problem()
                 if (token != generation) return@launch
@@ -191,20 +211,13 @@ internal class Composer(
         }
     }
 
-    /** An uncertain submission can only be unlocked after a separate manual review. */
-    fun reviewed() {
+    /** A different message or contribution can be written without clearing the old guard. */
+    fun newCreation() {
         val active = current.value ?: return
-        if (active.sending || active.loading || !active.draft.pending) return
-        current.value = active.copy(sending = true)
-        scope.launch {
-            val draft = active.draft.copy(pending = false)
-            if (save(draft, remove = !draft.target.operation.writing, resolve = true)) {
-                current.value = Editing(if (draft.target.operation.writing) draft else Draft(draft.target),
-                    restored = true, saved = draft.target.operation.writing)
-                changed = draft.target.operation.writing
-                prepare()
-            } else current.value = active.copy(issue = Problem.Storage)
-        }
+        if (active.sending || active.loading || active.attempt?.packet != false ||
+            active.draft.target.operation !in setOf(Operation.New, Operation.Mail, Operation.Reply, Operation.Quote)) return
+        current.value = Editing(Draft(active.draft.target))
+        prepare(true)
     }
 
     fun send(accepted: Boolean = false) {
@@ -214,36 +227,51 @@ internal class Composer(
         val api = client ?: return
         val target = active.draft.target
         if (active.draft.requiresConfirmation(active.extras) && !accepted) return
+        val previous = library.data.value.attempts.firstOrNull { it.blocks(active.draft) }
+        if (previous != null) {
+            feedback.value = "上次发送的结果还不确定，请勿重复发送相同内容"
+            return
+        }
         prepared = null
         saving?.cancel()
         current.value = active.copy(sending = true, issue = null)
         scope.launch {
-            // Persist the intent before the network boundary. On process death the account sees a review prompt.
-            val marker = (if (target.operation.writing) active.draft else Draft(target)).copy(pending = true)
-            if (!save(marker)) {
-                current.value = active.copy(issue = Problem.Storage, defaults = null)
-                return@launch
-            }
+            val attempt = Attempt(Uuid.random().toString(), target, active.draft.takeIf { target.operation.writing },
+                price = form.defaults.price, packet = active.extras.packet.isNotBlank())
             val outcome = try {
                 val extras = active.extras.copy(accepted = accepted)
-                api.submit(form, active.draft, extras)
+                api.submit(form, active.draft, extras) { library.begin(attempt, active.draft) }
             } catch (e: Exception) {
-                when (val issue = e.problem()) {
-                    Problem.Expired -> { expired(); return@launch }
-                    Problem.FormChanged -> Receipt.Rejected(issue)
-                    else -> Receipt.Unknown
+                val issue = e.problem()
+                if (issue == Problem.Expired) { expired(); return@launch }
+                if (!form.dispatched && issue == Problem.Storage) {
+                    current.value = active.copy(issue = issue, defaults = null)
+                    return@launch
+                }
+                if (form.dispatched) Receipt.Unknown else Receipt.Rejected(issue)
+            }
+            if (outcome !is Receipt.Rejected && (target.operation.post || target.operation in setOf(Operation.Profile, Operation.Buy))) {
+                try { repository.invalidate(target, form.verifiedPage) } catch (e: Exception) {
+                    warn(e.problem())
+                    if (form.verifiedPage != null) feedback.value = "操作已完成，本机未能缓存最新内容"
                 }
             }
-            if (outcome !is Receipt.Rejected) {
-                try { repository.invalidate(target, form.verifiedPage) } catch (e: Exception) { warn(e.problem()) }
-            }
             val complete = outcome == Receipt.Confirmed || outcome == Receipt.Accepted || outcome == Receipt.Moderated
-            val pending = outcome == Receipt.Unknown || !save(active.draft,
-                remove = complete || !target.operation.writing, resolve = true)
-            current.value = active.copy(receipt = if (pending) Receipt.Unknown else outcome,
+            val pending = outcome == Receipt.Unknown || outcome == Receipt.Paid
+            var saved = false
+            try {
+                if (form.dispatched && outcome != Receipt.Unknown) library.finish(attempt,
+                    active.draft.takeIf { outcome is Receipt.Rejected }, paid = outcome == Receipt.Paid)
+                if (outcome is Receipt.Rejected && target.operation.writing) {
+                    if (!form.dispatched) library.saveDraft(active.draft)
+                    saved = true
+                }
+            } catch (e: Exception) { warn(e.problem()) }
+            current.value = active.copy(receipt = outcome,
                 extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,
-                draft = active.draft.copy(pending = pending), saved = pending || target.operation.writing && outcome != Receipt.Confirmed, saveIssue = false)
-            if (!pending && complete) {
+                draft = active.draft.copy(pending = pending), saved = pending || saved, saveIssue = false,
+                attempt = if (pending) attempt.copy(paid = outcome == Receipt.Paid) else null)
+            if (complete) {
                 changed = false
                 if (outcome == Receipt.Moderated) feedback.value = "已提交，等待版主审核"
                 if (target.operation == Operation.Mail) feedback.value = if (outcome == Receipt.Accepted)

@@ -28,6 +28,7 @@ internal class Prepared internal constructor(
     var verifiedPage: ForumPage.Reading? = null
     var partial: String? = null
     var attachmentIds: List<Long> = emptyList()
+    var dispatched = false
     var verifiedFavorites: CommunityPage? = null
     fun bind(client: ForumClient): Prepared {
         checkForm(issuer == null && client.viewer != null)
@@ -428,6 +429,7 @@ internal object WriteForms {
         if (box != null && ForumParser.owner(doc) == uid && doc.select(".k_msgbox").size == 1) {
             val notice = text.trimEnd('。', '！', '!')
             if (op == Mail && notice in setOf("短消息发送成功", "消息发送成功", "私信发送成功", "短消息已发送")) return Receipt.Accepted
+            if (op == Buy && notice in setOf("购买成功", "购买帖子成功")) return Receipt.Paid
             if (op.post && notice in setOf("帖子已提交，等待审核", "回复已提交，等待审核", "发帖成功，请等待审核")) return Receipt.Moderated
         }
         if (op.post && box != null && ForumParser.owner(doc) == uid &&

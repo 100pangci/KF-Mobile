@@ -64,6 +64,10 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     val previewTitle = if (resource != null && form?.resourceDate != null) resource.title(form.resourceDate, draft.title, true) else draft.title
     val topicTitle = currentTopic?.takeIf { it.ref.id == draft.target.topic?.id }?.title
     val floorLabel = draft.target.floor?.let { if (it == 0) "首楼" else "第 $it 楼" }
+    if (op == Buy) {
+        PurchaseSheet(reader, edit, topicTitle, floorLabel)
+        return
+    }
     var confirm by remember { mutableStateOf(false) }
     val risky = draft.requiresConfirmation(extras)
     var preview by remember { mutableStateOf(false) }
@@ -95,7 +99,6 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         (edit.loading && (op == Edit || op == Block || op == Profile || op == Quote))
     val issue = edit.validation()
     val action = when {
-        draft.pending -> "结束检查"
         op == Transfer -> "转出 ${extras.amount} 贡献"
         op == Withdraw -> "提取 ${extras.amount} KFB"
         form?.cost != null -> "支付 ${form.cost.value} ${form.cost.unit}"
@@ -159,7 +162,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                 HorizontalDivider(thickness = .5.dp)
                 if (edit.loading || edit.sending || edit.closing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val failure = edit.issue
-                if (failure != null) Failure(failure, if (op == Buy && draft.pending) composer::checkPurchase else composer::prepare)
+                if (failure != null) Failure(failure, composer::prepare)
                 if (edit.saveIssue) Text("草稿保存失败，内容仍在编辑器中。请检查本机空间后重试。", Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
                 val scroll = rememberScrollState()
                 LaunchedEffect(edit.receipt, edit.checkCurrent, compact) { scroll.scrollTo(0) }
@@ -171,13 +174,18 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                     when (receipt) {
                         Receipt.Unknown -> {
                             RiskLine("暂时无法确认${op.label}结果")
-                            Text("请先查看站内记录，避免重复${if (op.writing) "发送" else "操作"}。可在「我的」继续检查。")
-                            if (op == Mail && !draft.saveCopy) Text("发送时没有选择保存副本，发件箱中可能没有对应记录。")
-                            Button({ reader.review(draft) }) { Text("查看站内记录") }
-                            if (op == Buy) Button(composer::checkPurchase, enabled = !edit.loading && !edit.sending) { Text("重新检查解锁状态") }
-                            OutlinedButton({ confirm = true }, enabled = !edit.loading && !edit.sending) { Text(action) }
+                            Text(if (op == Mail && !draft.saveCopy) "未保存发件副本，暂时无法确认是否送达。请勿重复发送。" else
+                                "论坛可能已收到这次操作。请勿重复提交，稍后可在「我的」查看。")
+                            Button({ reader.review(draft) }) { Text(when {
+                                op.post -> "查看帖子"
+                                op == Mail -> if (draft.saveCopy) "打开发件箱" else "查看消息跟踪"
+                                op.money -> "查看交易记录"
+                                else -> "查看相关页面"
+                            }) }
+                            if (edit.attempt?.packet == false && op in setOf(New, Reply, Quote, Mail))
+                                TextButton(composer::newCreation) { Text("另写一篇") }
                         }
-                        Receipt.Accepted, Receipt.Moderated -> Unit
+                        Receipt.Accepted, Receipt.Moderated, Receipt.Paid -> Unit
                         Receipt.Confirmed -> Row(verticalAlignment = Alignment.CenterVertically) {
                             Glyph(Symbol.Check, size = 20, tint = colors.success)
                             Text("已完成", Modifier.padding(start = 8.dp), color = colors.success)
@@ -197,13 +205,6 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                         CurrentVersion(form) { composer.compared(form) }
                     }
                     if (draft.pending && !op.writing) return@Column
-                    form?.price?.let { price ->
-                        Text("本次支付 $price KFB", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.error)
-                        Text("确认后将核实余额和最新售价，价格变动会取消提交。购买名单可能公开，付款后可能无法退款。")
-                        if (!locked && edit.receipt == null && !edit.loading && edit.issue == null) {
-                            Button({ composer.send(accepted = true) }, Modifier.fillMaxWidth()) { Text("支付 $price KFB") }
-                        }
-                    }
                     if (op == Promote || op == Recommend) Text("站点尚未说明此次操作的费用和间隔，请核实后再提交。")
                     if (op.activity != null && !draft.pending) {
                         form?.cost?.let { cost -> Text("本次消耗 ${cost.value} ${cost.unit}", color = MaterialTheme.colorScheme.error,
@@ -316,12 +317,11 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
             }
         }
         }
-        if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text(if (draft.pending) action else op.label + "？") },
-            icon = { Glyph(if (risky || draft.pending) Symbol.Warning else Symbol.Shield, tint = if (risky || draft.pending) colors.warning else colors.primary) },
+        if (confirm && !draft.pending) AlertDialog(onDismissRequest = { confirm = false }, title = { Text(op.label + "？") },
+            icon = { Glyph(if (risky) Symbol.Warning else Symbol.Shield, tint = if (risky) colors.warning else colors.primary) },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text(when {
-                    draft.pending -> "已查过站内记录？结束检查后可以再次操作，本次不会重发。"
-                    op == Transfer -> "向 ${draft.recipient} 转出 ${extras.amount} 贡献。当前表单显示免手续费，转账可能无法撤回。"
+                    op == Transfer -> "向 ${draft.recipient} 转出 ${extras.amount} 贡献。目前免手续费，转账可能无法撤回。"
                     op == Withdraw -> "从${if (extras.accountType == "2") "定期" else "活期"}账户提取 ${extras.amount} KFB。提前动用定期存款可能失去利息。"
                     op == Promote || op == Recommend || op == Rate -> "${op.label}可能立即改变站内记录或积分。"
                     op == Dispute -> "将提交评分异议，进入站点人工审核。提交后可能无法撤回。\n理由 · ${draft.body}"
@@ -365,8 +365,47 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                 if (!draft.pending && extras.packet.isNotBlank()) Text("一次扣除 ${extras.packet} 贡献，共 ${extras.count} 个红包，未领不退。", color = MaterialTheme.colorScheme.error)
                 if (!draft.pending && draft.files > 0) Text("将上传 ${draft.files} 个文件，可能包含位置等元数据。")
             } },
-            confirmButton = { Button({ confirm = false; if (draft.pending) composer.reviewed() else composer.send(accepted = true) }) { Text(action) } },
+            confirmButton = { Button({ confirm = false; composer.send(accepted = true) }) { Text(action) } },
             dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PurchaseSheet(reader: Reader, edit: Editing, title: String?, floor: String?) {
+    val composer = reader.composer
+    val busy = edit.loading || edit.sending
+    val price = edit.defaults?.price ?: edit.attempt?.price
+    val heading = edit.defaults?.notice?.substringBefore('\n') ?: listOfNotNull(title, floor).joinToString(" · ")
+    ModalBottomSheet(onDismissRequest = composer::close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !edit.sending || it != SheetValue.Hidden })) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(heading.ifBlank { "购买付费内容" }, style = MaterialTheme.typography.titleLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            when {
+                edit.draft.pending -> {
+                    Text(when {
+                        edit.issue == Problem.FormChanged -> "旧记录缺少主题或楼层信息，暂时无法确认付款。请勿重复购买。"
+                        edit.receipt == Receipt.Paid -> "已付款，正文暂时无法显示。重新加载不会再次扣款。"
+                        else -> "还不能确认付款结果。可以继续阅读，稍后再加载本楼。"
+                    })
+                    if (edit.issue != Problem.FormChanged) Button(composer::checkPurchase, Modifier.fillMaxWidth(), enabled = !busy) { Text("重新加载本楼") }
+                }
+                edit.receipt is Receipt.Rejected || edit.issue != null -> {
+                    val rejected = edit.receipt as? Receipt.Rejected
+                    Text(rejected?.reason ?: (edit.issue ?: rejected?.problem ?: Problem.Changed).message, color = MaterialTheme.colorScheme.error)
+                    OutlinedButton(composer::prepare, enabled = !busy) { Text("重新查看价格") }
+                }
+                price != null -> {
+                    Text("付款后可阅读本楼。购买名单可能公开，付款后可能无法退款。", style = MaterialTheme.typography.bodyMedium)
+                    Button({ composer.send(accepted = true) }, Modifier.fillMaxWidth(), enabled = !busy && edit.restored) {
+                        Text(if (edit.sending) "正在付款…" else "支付 $price KFB")
+                    }
+                }
+                else -> Text("正在获取价格…")
+            }
+        }
     }
 }
 

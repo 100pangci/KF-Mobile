@@ -302,7 +302,8 @@ internal class ForumClient(
         return if (last != null && last.page > 1) readForWrite(last, uid) else first
     }
 
-    suspend fun submit(prepared: Prepared, draft: Draft, extras: Extras): Receipt = withContext(Dispatchers.Default) {
+    suspend fun submit(prepared: Prepared, draft: Draft, extras: Extras,
+                       beforeSend: suspend () -> Unit = {}): Receipt = withContext(Dispatchers.Default) {
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             prepared.checkIssuer(this@ForumClient)
@@ -328,7 +329,7 @@ internal class ForumClient(
                     prepared.replaceWith(fresh)
                 } catch (e: ForumFailure) {
                     if (e.problem == Problem.Expired) throw e
-                    return@withLock Receipt.Rejected(e.problem, "提交前复核失败，未发出操作。请重新读取表单。")
+                    return@withLock Receipt.Rejected(e.problem, if (op == Operation.Buy) "价格或购买条件已变化，未付款。" else "条件已变化，操作未发出。")
                 }
             } else prepared
             // Only a saved sent copy can be independently verified. Never open received messages here.
@@ -349,6 +350,12 @@ internal class ForumClient(
                 return@withLock Receipt.Rejected(e.problem, "无法核实原主题，回复尚未发送。")
             } else null
             val send = form.consume(draft, extras)
+            session.awaitRequestSlot()
+            currentCoroutineContext().ensureActive()
+            if (owner != uid) throw ForumFailure(Problem.Expired)
+            beforeSend()
+            currentCoroutineContext().ensureActive()
+            prepared.dispatched = true
             var returned: PostLink? = null
             var invalidDestination = false
             fun destination(location: String) {
@@ -358,7 +365,7 @@ internal class ForumClient(
                 returned = next
             }
             val result = try {
-                request(send.address, send.body, prepared.source, mutation = true, redirect = { location ->
+                request(send.address, send.body, prepared.source, mutation = true, reserved = true, redirect = { location ->
                     destination(location)
                     Receipt.Unknown
                 }) { html ->
@@ -372,7 +379,7 @@ internal class ForumClient(
                 }
             }
             if (invalidDestination || returned != null && result is Receipt.Rejected) return@withLock Receipt.Unknown
-            if (result != Receipt.Unknown) return@withLock result
+            if (result != Receipt.Unknown && result != Receipt.Paid) return@withLock result
             // After crossing the network boundary even a malformed verification page means unknown.
             try {
                 val verified = confirmState(draft, extras, uid, returned, sentBefore, before, prepared)
@@ -382,10 +389,10 @@ internal class ForumClient(
                         prepared.partial = "操作已完成，本机登录状态未能保存"
                     }
                     Receipt.Confirmed
-                } else Receipt.Unknown
+                } else result
             } catch (e: ForumFailure) {
                 if (e.problem == Problem.Expired) throw e
-                Receipt.Unknown
+                result
             }
         }
     }
@@ -483,8 +490,9 @@ internal class ForumClient(
     }
 
     private suspend fun <T> request(address: String, body: OutgoingContent? = null, referer: String = ROOT,
-                                    mutation: Boolean = false, redirect: ((String) -> T?)? = null, parse: (String) -> T): T {
-        session.awaitRequestSlot()
+                                    mutation: Boolean = false, reserved: Boolean = false, redirect: ((String) -> T?)? = null, parse: (String) -> T): T {
+        if (!reserved) session.awaitRequestSlot()
+        else session.markDispatch()
         val response = try {
             http.request(address) {
                 header(HttpHeaders.Accept, "text/html")

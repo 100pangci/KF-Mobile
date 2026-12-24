@@ -64,9 +64,12 @@ internal fun AccountScreen(reader: Reader, settings: () -> Unit) {
                 Shortcut(Symbol.Edit, "草稿箱") { reader.show(Section.Drafts) }
                 Shortcut(Symbol.Settings, "设置", settings)
             }
-            val pending = data.drafts.count { it.pending }
-            if (pending > 0) MenuRow("$pending 项操作待核对", "已锁定，可在草稿箱查看", icon = Symbol.Warning) {
-                reader.show(Section.Drafts)
+        }
+        if (data.attempts.isNotEmpty()) {
+            item { SectionTitle("最近未完成的操作") }
+            items(data.attempts, key = { it.id }) { attempt ->
+                MenuRow(attempt.target.operation.label, if (attempt.paid) "已付款，点此加载正文" else "结果暂时不明，已防止重复提交",
+                    icon = Symbol.Warning) { reader.composer.recover(attempt) }
             }
         }
         val groups = listOf("论坛" to listOf(Section.Shared to Symbol.Share,
@@ -410,18 +413,17 @@ private fun DraftScreen(reader: Reader) {
     val data by reader.library.data.collectAsStateWithLifecycle()
     var remove by remember { mutableStateOf<Draft?>(null) }
     LazyColumn {
-        if (data.drafts.isEmpty()) item { EmptyState(Symbol.Edit, "没有保存的草稿或待核对操作") }
+        if (data.drafts.isEmpty()) item { EmptyState(Symbol.Edit, "还没有草稿") }
         items(data.drafts, key = { it.target.key }) { draft ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
-                    MenuRow((if (draft.pending) "待核对 · " else "") + draft.target.operation.label,
+                    MenuRow(draft.target.operation.label,
                         remember(draft) { draft.excerpt() }, icon = when {
-                            draft.pending -> Symbol.Lock
                             draft.target.operation == Operation.Mail -> Symbol.Mail
                             else -> Symbol.Edit
                         }) { reader.composer.open(draft.target) }
                 }
-                if (!draft.pending) IconButton({ remove = draft }) { Glyph(Symbol.Close, "删除草稿") }
+                IconButton({ remove = draft }) { Glyph(Symbol.Close, "删除草稿") }
             }
         }
     }

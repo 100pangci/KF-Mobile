@@ -173,6 +173,7 @@ internal sealed interface Receipt {
     /** Acceptance is weaker than delivery or publication. Never offer another send. */
     data object Accepted : Receipt
     data object Moderated : Receipt
+    data object Paid : Receipt
     data class Rejected(val problem: Problem, val reason: String? = null) : Receipt
     data object Confirmed : Receipt
 }

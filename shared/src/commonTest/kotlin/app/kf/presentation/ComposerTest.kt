@@ -202,7 +202,7 @@ class ComposerTest {
         }
     }
 
-    @Test fun timeoutAndDoubleTapLeaveOneDurableLockUntilExplicitReview() = runTest {
+    @Test fun timeoutAndDoubleTapLeaveOneDurableLockEvenWhenWritingAnotherMessage() = runTest {
         val store = Store()
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -219,23 +219,26 @@ class ComposerTest {
             val editor = backgroundScope.editor(store, client)
             editor.open(target); editor.ready(); editor.edit(note); editor.send(); editor.send()
             entered.await()
-            assertEquals(note.copy(pending = true), store.records.drafts.single())
+            assertEquals(note, store.records.attempts.single().creation)
+            assertTrue(store.records.drafts.isEmpty())
             editor.close(); editor.edit(note.copy(body = "重复")); editor.flush()
             assertTrue(editor.state.value!!.sending)
             release.complete(Unit)
             assertEquals(Receipt.Unknown, editor.ready().receipt)
-            assertEquals(1, store.invalidations)
+            assertEquals(0, store.invalidations)
             editor.close()
             val restored = backgroundScope.editor(store, client)
             restored.open(target); val lock = restored.ready().draft
             assertTrue(lock.pending)
             restored.send(); restored.prepare(); restored.close(); restored.remove(lock.copy(pending = false))
-            assertTrue(store.records.drafts.single().pending)
+            assertEquals(note, store.records.attempts.single().creation)
             assertEquals(1, posted)
-            restored.open(target); restored.ready(); restored.reviewed()
-            assertEquals(note, restored.ready().draft)
+            restored.open(target); restored.ready(); restored.newCreation()
+            assertTrue(restored.ready().draft.body.isEmpty())
+            restored.edit(note); restored.send()
             assertEquals(1, posted)
-            restored.close(); restored.remove(note)
+            restored.close(); restored.remove(note); restored.state.first { it == null }
+            assertEquals(note, store.records.attempts.single().creation)
             assertTrue(store.records.drafts.isEmpty())
         }
     }
@@ -256,7 +259,8 @@ class ComposerTest {
             editor.send(); assertEquals(1, posted)
             editor.prepare(); editor.ready(); editor.send(); expired.await()
             assertEquals(2, posted)
-            assertEquals(note.copy(pending = true), store.records.drafts.single())
+            assertEquals(note, store.records.attempts.single().creation)
+            assertTrue(store.records.drafts.isEmpty())
             assertEquals(0, store.invalidations)
         }
     }
@@ -273,8 +277,45 @@ class ComposerTest {
             assertTrue(store.records.drafts.isEmpty()); assertEquals(1, engine.requestHistory.size)
             editor.send(accepted = true)
             assertEquals(Receipt.Unknown, editor.ready().receipt)
-            assertEquals(listOf(Draft(transfer, pending = true)), store.records.drafts)
+            assertTrue(store.records.drafts.isEmpty())
+            assertNull(store.records.attempts.single().creation)
+            assertEquals(transfer, store.records.attempts.single().target)
             assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
+        }
+    }
+
+    @Test fun legacyLocksDoNotDisplaceEditableTextOrUnlockMissingPurchaseData() {
+        val buy = Target(Operation.Buy, topic = TopicRef(2, "abc"))
+        val old = AccountData(1, drafts = listOf(note, note.copy(pending = true, files = 2), Draft(buy, pending = true),
+            Draft(Target(Operation.Search), pending = true), Draft(Target(Operation.Profile))))
+        val data = old.migrateDrafts()
+        assertEquals(data, data.migrateDrafts())
+        assertEquals(listOf(note), data.drafts)
+        assertEquals(2, data.attempts.size)
+        assertEquals(2, data.attempts.first().creation?.files)
+        assertTrue(data.attempts.last().blocks(Draft(buy.copy(floor = 2, post = PostId.Reply(42)))))
+        assertFalse(data.attempts.last().covers(buy.copy(topic = TopicRef(5, "abc"))))
+        assertNull(data.attempts.last().price)
+    }
+
+    @Test fun acceptedMessageWithDiskFailureNeverTurnsIntoARetry() = runTest {
+        val store = Store()
+        var sent = 0
+        val engine = MockEngine { req ->
+            if (req.method == HttpMethod.Get) respond(mailExample) else {
+                sent++; store.full = true
+                respond(viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功</div></div>")
+            }
+        }
+        api(engine).use { client ->
+            val editor = backgroundScope.editor(store, client)
+            editor.open(target); editor.ready(); editor.edit(note); editor.send()
+            editor.state.first { it == null }
+            assertTrue(editor.message.value.orEmpty().contains("受理"))
+            assertTrue(store.records.drafts.isEmpty())
+            store.full = false
+            editor.open(target); assertTrue(editor.ready().draft.pending); editor.send()
+            assertEquals(1, sent)
         }
     }
 }

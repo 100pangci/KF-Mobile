@@ -176,7 +176,7 @@ internal class Reader(
         target.operation.activity?.let { show(if (target.operation == Operation.BuyItem) Section.Inventory else it); return }
         when (target.operation) {
             Operation.Favorite, Operation.Unfavorite, Operation.Folder, Operation.Move -> favoriteSync.refresh()
-            Operation.Mail -> show(Section.Outbox)
+            Operation.Mail -> show(if (draft.saveCopy) Section.Outbox else Section.Tracking)
             Operation.DeleteMail -> show(CommunityRoute(target.box ?: Section.Inbox, page = target.page))
             Operation.Profile -> viewer?.let { show(CommunityRoute(Section.Member, app.kf.domain.MemberRef(it))) }
             Operation.New -> if (route.value.board?.id == target.board && route.value.panel == null && route.value.topic == null &&

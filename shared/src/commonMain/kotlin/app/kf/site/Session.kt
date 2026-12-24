@@ -19,8 +19,10 @@ internal class Session(private val clock: Clock = Clock.System, private val paus
     // Authentication, browsing and cache replacement may use different clients in one session.
     suspend fun awaitRequestSlot() {
         lastRequest?.let { pause((900L - it.elapsedNow().inWholeMilliseconds).coerceAtLeast(0)) }
-        lastRequest = TimeSource.Monotonic.markNow()
+        markDispatch()
     }
+
+    fun markDispatch() { lastRequest = TimeSource.Monotonic.markNow() }
 
     fun receive(headers: List<String>) {
         for (line in headers) {
