@@ -407,7 +407,7 @@ private fun DraftScreen(reader: Reader) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     MenuRow((if (draft.pending) "待核对 · " else "") + draft.target.operation.label,
-                        draft.title.ifBlank { draft.body }.take(66), icon = when {
+                        remember(draft) { draft.excerpt() }, icon = when {
                             draft.pending -> Symbol.Lock
                             draft.target.operation == Operation.Mail -> Symbol.Mail
                             else -> Symbol.Edit

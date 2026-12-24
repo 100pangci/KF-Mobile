@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import app.kf.data.ImagePolicy
+import app.kf.domain.Draft
 import app.kf.presentation.Reader
 import app.kf.presentation.problem
 import app.kf.site.https
@@ -107,6 +108,21 @@ private fun FaceGrid(reader: Reader, choose: (Int) -> Unit) {
 }
 
 private val tags = Regex("""\[(/?)(b|i|u|s|strike|quote|url|img|code|sell|hide|align|list|li|size|color|backcolor|hr)(?:=([^\[\]\n]{1,512}))?]""", RegexOption.IGNORE_CASE)
+private val faceTag = Regex("""\[s:\d+]""", RegexOption.IGNORE_CASE)
+private val excerptSpaces = Regex("[\\s\u3000]+")
+
+/** Keep list excerpts short even for a long, formatted draft. Never change the editing buffer. */
+internal fun Draft.excerpt(): String {
+    val prefix = body.take(if (body.getOrNull(511)?.isHighSurrogate() == true) 511 else 512)
+    val raw = when {
+        title.isNotBlank() -> title
+        target.operation.post -> previewText(prefix).text.replace(faceTag, "[表情]")
+        else -> prefix
+    }.replace(excerptSpaces, " ").trim()
+    if (raw.length <= 66) return raw
+    return raw.take(if (raw[65].isHighSurrogate()) 65 else 66) + "…"
+}
+
 private fun String.rgb() = if (matches(Regex("#[0-9A-Fa-f]{6}"))) Color(0xff000000 or drop(1).toLong(16)) else Color.Unspecified
 
 /** Bounded nesting with literal code blocks. Preview never follows a link or fetches a resource. */
