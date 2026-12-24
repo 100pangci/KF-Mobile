@@ -19,11 +19,19 @@ private fun Element.topic(): Topic? = select("a[href]").mapNotNull { a ->
     Topic(url.topicRef() ?: return@mapNotNull null, a.text())
 }.singleOrNull()
 
+private fun Element.activeScoreTab(): Url? = select(".k_pf_tab_on").singleOrNull()?.attr("href")
+    ?.route(path)?.takeIf { it.only("ping", "page") }
+
 internal fun scoreRecords(doc: Document, root: Element, route: CommunityRoute, tabs: List<Pair<String, CommunityRoute>>): CommunityPage {
-    val current = root.select(".k_pf_tab_on[href]").singleOrNull()?.attr("href")?.route(path)?.parameters?.get("ping")
-    if (route.selector.isNotEmpty() && current != route.selector) ForumParser.fail(doc)
+    val active = root.activeScoreTab()
+    val current = active?.parameters?.get("ping")
+    // The default tab omits ping entirely. An empty, repeated or unrelated query is not its next page.
+    val expected = route.selector.takeIf { it.isNotEmpty() }
+    if (expected != null && current != expected) ForumParser.fail(doc)
     val pages = root.select(".k_pf_pg a[href]").mapNotNull { a ->
-        a.attr("href").route(path)?.takeIf { it.only("ping", "page") && it.parameters["ping"] == route.selector }
+        a.attr("href").route(path)?.takeIf {
+            active != null && current == expected && it.only("ping", "page") && it.parameters["ping"] == expected
+        }
             ?.number("page")?.takeIf { it <= Int.MAX_VALUE }?.toInt()
     }
     val rows = root.select("tr").filterNot { it.hasClass("k_pf_pg") }.mapNotNull { row ->
@@ -31,7 +39,7 @@ internal fun scoreRecords(doc: Document, root: Element, route: CommunityRoute, t
         if (cells.isEmpty()) return@mapNotNull null
         val topic = row.topic()
         val id = row.detailLink()?.number("id")
-        val actions = if (current == "4" && topic != null && id != null)
+        val actions = if (expected == "4" && current == "4" && topic != null && id != null)
             listOf(Target(Operation.Dispute, topic = topic.ref, item = id, page = route.page)) else emptyList()
         val label = cells.filter { it.selectFirst("a.k_pf_act_red") == null }.joinToString(" · ") { it.text() }
         Entry(label, topic = topic, actions = actions)
@@ -41,7 +49,7 @@ internal fun scoreRecords(doc: Document, root: Element, route: CommunityRoute, t
 }
 
 internal fun scoreDetailAddress(doc: Document, target: Target): String {
-    val active = doc.select(".k_pf .k_pf_tab_on[href]").singleOrNull()?.attr("href")?.route(path)
+    val active = doc.select(".k_pf").singleOrNull()?.activeScoreTab()
     if (active?.parameters?.get("ping") != "4" || target.item == null || target.topic == null) ForumParser.fail(doc)
     return doc.select(".k_pf .k_pf_tbl tr").filter { it.topic()?.ref == target.topic }
         .mapNotNull { it.detailLink() }.singleOrNull { it.number("id") == target.item }?.toString() ?: ForumParser.fail(doc)

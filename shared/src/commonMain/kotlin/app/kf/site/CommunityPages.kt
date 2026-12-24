@@ -28,8 +28,11 @@ internal fun CommunityRoute.address(): String {
         }
         Rank -> "kf_no1.php" + if (selector.isEmpty()) "" else "?no1=${selector.also { require(it in ranks) }}"
         Help -> "faq.php" + (id?.let { "?id=$it" } ?: "")
-        Scores -> "kf_fw_1wkfb.php" + if (selector.isEmpty()) "" else "?ping=${selector.also { require(it in scores) }}" +
-            if (page == 1) "" else "&page=$page"
+        Scores -> {
+            require(selector.isEmpty() || selector in scores)
+            val args = listOfNotNull(selector.takeIf { it.isNotEmpty() }?.let { "ping=$it" }, "page=$page".takeIf { page > 1 })
+            "kf_fw_1wkfb.php" + if (args.isEmpty()) "" else args.joinToString("&", "?")
+        }
         Favorites -> "profile.php?action=favor" + (id?.let { "&type=$it" } ?: "")
         Inbox, Outbox, Tracking -> "message.php?action=${mailboxes.getValue(section)}" + if (page == 1) "" else "&page=$page"
         Banned -> "message.php?action=banned"

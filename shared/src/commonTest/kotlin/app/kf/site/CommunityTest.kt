@@ -1,6 +1,10 @@
 package app.kf.site
 
 import app.kf.domain.*
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.*
+import io.ktor.http.HttpMethod
+import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 internal const val viewerMenu = "<div class=topmenuo><a href='profile.php?action=show&uid=71'>我的资料</a></div>"
@@ -69,5 +73,68 @@ class CommunityTest {
         assertEquals(9, page.rows.single().topic?.ref?.id)
         val fav = share.replace("kshs_wrap", "k_fav").replace("kshs_row", "k_fav_r").replace("kshs_l", "k_fav_title")
         assertEquals(9, CommunityPages.parse(CommunityRoute(Section.Favorites), fav, 71).rows.single().topic?.ref?.id)
+    }
+
+    @Test fun trackingNeverUsesReceivedMessageLinksOrItsReadState() {
+        val html = viewerMenu + """<a class=k_msg_tab_on href='message.php?action=scout'>跟踪</a>
+            <table class=k_msg_tbl><tr><td></td><td class=tl><a href='message.php?action=readscout&mid=4'>看星星</a></td>
+            <td>甲</td><td>乙</td><td>今天</td><td>否</td></tr></table>
+            <div class=k_msg_pages><a href='message.php?action=scout&page=1'>上一页</a>
+            <a href='message.php?action=receivebox&page=3'>收件箱</a></div>"""
+        val route = CommunityRoute(Section.Tracking, page = 2)
+        assertEquals("${ROOT}message.php?action=scout&page=2", route.address())
+        val page = CommunityPages.parse(route, html, 71)
+        val row = page.rows.single()
+        assertEquals("乙", row.correspondent)
+        assertFalse(row.confirmRead)
+        assertTrue(row.actions.isEmpty())
+        assertEquals("${ROOT}message.php?action=readscout&mid=4", row.target?.address())
+        assertEquals(1, page.previous?.page)
+        assertNull(page.next)
+        for (other in listOf("read", "readsnd", "del")) {
+            assertFailsWith<ForumFailure> { CommunityPages.parse(route, html.replace("readscout", other), 71) }
+        }
+    }
+
+    @Test fun mentionsUseTheCurrentAccountMenuAndKeepReplyLocationsOutOfTheRequestQueue() = runTest {
+        val menu = viewerMenu + """<div class=topmenuo><a href='guanjianci.php?gjc=example'>被@记录</a></div>"""
+        val page = viewerMenu + """<div class=k_gjc_body><table><tr class=k_gjc_r><td>今天</td><td>摄影</td>
+            <td class=k_gjc_title><a href='read.php?tid=6&sf=sample&spid=23'>星空</a></td><td>乙</td></tr></table></div>"""
+        val route = CommunityRoute(Section.Mentions)
+        for (source in listOf(menu, menu.replace("?gjc", "?do=clear&gjc"), menu.replace("guanjianci", "https://other.invalid/guanjianci"))) {
+            val engine = MockEngine { request ->
+                assertEquals(HttpMethod.Get, request.method)
+                when (request.url.encodedPath) {
+                    "/index.php" -> respond(source)
+                    "/guanjianci.php" -> {
+                        assertEquals("example", request.url.parameters["gjc"])
+                        respond(page)
+                    }
+                    else -> fail("Resolving a reply needs a separate tap")
+                }
+            }
+            ForumClient(Session(), {}, HttpClient(engine) { followRedirects = false }).use { api ->
+                api.bindOwner(71)
+                if (source == menu) {
+                    val row = api.community(route).rows.single()
+                    assertEquals(TopicRef(6, "sample"), row.topic?.ref)
+                    assertEquals(PostId.Reply(23), row.reply)
+                    assertEquals(2, engine.requestHistory.size)
+                } else {
+                    assertFailsWith<ForumFailure> { api.community(route) }
+                    assertEquals(1, engine.requestHistory.size)
+                }
+            }
+        }
+    }
+
+    @Test fun forumHelpUsesOnlyVerifiedTabsAndVisibleInstructions() {
+        val html = viewerMenu + """<div class=kfaq_nav><a href='faq.php?id=5'>发帖</a>
+            <a href='faq.php?id=3&do=other'>忽略</a><a href='https://other.invalid/faq.php?id=8'>外部</a></div>
+            <div class=kfaq_body>说明<br>注意事项<script>忽略</script></div><div>无关内容</div>"""
+        val page = CommunityPages.parse(CommunityRoute(Section.Help), html, 71)
+        assertEquals(listOf("说明", "注意事项"), page.rows.map { it.title })
+        assertEquals("${ROOT}faq.php?id=5", page.tabs.single().second.address())
+        assertTrue(page.rows.all { it.actions.isEmpty() })
     }
 }

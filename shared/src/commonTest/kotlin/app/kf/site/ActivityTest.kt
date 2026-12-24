@@ -80,6 +80,7 @@ class ActivityTest {
 
     @Test fun rewardPriceAndColorControlsRejectInjectedOrChangedTerms() {
         val rewards = CommunityPages.parse(CommunityRoute(Section.Growth), growthExample, 71)
+        assertEquals(listOf(Operation.Claim, Operation.NameColor), rewards.rows.flatMap { it.actions }.map { it.operation })
         assertEquals(0x1188cc, rewards.rows.last().color)
         for (op in rewards.rows.flatMap { it.actions }) {
             assertFailsWith<ForumFailure> { prepare(op, growthExample).consume(Draft(op), Extras()) }
@@ -93,5 +94,18 @@ class ActivityTest {
         assertFailsWith<ForumFailure> { prepare(buy, shopExample).replaceWith(prepare(buy, shopExample.replace("2个", "3个"))) }
         assertFailsWith<ForumFailure> { prepare(aura, auraExample.replace("do=buy", "do=sell")) }
         assertFailsWith<ForumFailure> { prepare(buy, shopExample.replace("2个普通盒子", "未知费用")) }
+    }
+
+    @Test fun shopAuraRankAndHelpShowOnlyTheirOwnControls() {
+        fun parse(section: Section, html: String) = CommunityPages.parse(CommunityRoute(section), html, 71)
+        val shop = parse(Section.Shop, shopExample)
+        assertEquals(listOf(Target(Operation.BuyItem, item = 9)), shop.rows.flatMap { it.actions })
+        val auras = parse(Section.Auras, auraExample)
+        assertEquals(listOf(Target(Operation.Aura, item = 11)), auras.rows.flatMap { it.actions })
+        assertTrue(parse(Section.GameRank, shopExample).rows.all { it.actions.isEmpty() })
+        val help = gameMenu + "<table class=kf_fw_ig1><tr><td>帮助<br>战斗说明</td></tr></table>"
+        assertEquals(listOf("帮助", "战斗说明"), parse(Section.GameHelp, help).rows.map { it.title })
+        assertEquals("${ROOT}kf_fw_ig_readme.php?safeid=example", gameHelpLink(verifiedDocument(gameMenu, 71)))
+        assertFailsWith<ForumFailure> { gameHelpLink(verifiedDocument(gameMenu.replace("?safeid", "?do=buy&safeid"), 71)) }
     }
 }

@@ -135,12 +135,39 @@ class VerificationTest {
         assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Search, resultExample.replace("read.php", "job.php"), 71))
     }
 
+    @Test fun defaultScorePagesFollowOnlyAdjacentLinksWithoutASelector() {
+        val first = CommunityRoute(Section.Scores)
+        val base = "kf_fw_1wkfb.php"
+        val html = completedScores.replace("?ping=4&page=2", "?page=2").replace("?ping=4", "")
+        val page = CommunityPages.parse(first, html, 71)
+        assertEquals(ROOT + base, first.address())
+        val second = assertNotNull(page.next)
+        assertEquals("$ROOT$base?page=2", second.address())
+        assertNull(page.previous)
+        assertTrue(page.rows.single().actions.isEmpty())
+        assertEquals(first, CommunityPages.parse(second, html.replace("?page=2", "?page=1"), 71).previous)
+        for (link in listOf("?ping=4&page=2", "?ping=&page=2", "?page=2&page=2", "?page=3", "?page=2&do=2", "?page=2#x")) {
+            assertNull(CommunityPages.parse(first, html.replace("?page=2", link), 71).next)
+        }
+        for (other in listOf(completedScores, html.replace("k_pf_tab_on", "inactive"),
+            html.replace("$base'", "$base?do=2'"), html.replace("$base'", "$base?ping=4&ping=4'"))) {
+            val unverified = CommunityPages.parse(first, other, 71)
+            assertNull(unverified.next)
+            assertTrue(unverified.rows.single().actions.isEmpty())
+        }
+    }
+
     @Test fun disputeRequiresTheCompletedRecordItsOwnTopicAndTheCurrentForm() = runTest {
         val route = CommunityRoute(Section.Scores, selector = "4")
         val page = CommunityPages.parse(route, completedScores, 71)
         assertEquals("${ROOT}kf_fw_1wkfb.php?ping=4&page=2", page.next?.address())
         val target = page.rows.single().actions.single()
         assertEquals(Target(Operation.Dispute, topic = topic, item = 7), target)
+        for (tab in listOf("ping=4&ping=4", "ping=4&do=2", "ping=4#other", "ping=5")) {
+            val wrong = completedScores.replace("ping=4'", "$tab'")
+            assertFailsWith<ForumFailure> { CommunityPages.parse(route, wrong, 71) }
+            assertFailsWith<ForumFailure> { scoreDetailAddress(verifiedDocument(wrong, 71), target) }
+        }
         for (bad in listOf(scoreOpinion.replace("value=7", "value=8"), scoreOpinion.replace("tid=2", "tid=3"),
             scoreOpinion.replace("我有异议", "别的操作"), scoreOpinion.replace("method=get", "method=post"))) {
             assertFailsWith<ForumFailure> { WriteForms.prepare(target, bad, 71) }
