@@ -1,6 +1,6 @@
 # KF-Mobile 验证记录
 
-当前开发版见 [0.3.0-dev 验证与授权范围](PHASE_3G.md)、[功能矩阵](FEATURE_MATRIX.md)和[模拟器截图](PHASE_3F.md)。[持续集成](PHASE_3A.md)说明如何定位构建和设备报告。v0.2 尚未完成真机基准与七天试用。
+当前开发版见 [0.4.0-dev 验证](PHASE_4I.md)和[模拟器对照](PHASE_4H.md)。站内操作仍遵循 [0.3 记录中的授权范围](PHASE_3G.md)和[功能矩阵](FEATURE_MATRIX.md)。[持续集成](PHASE_3A.md)说明如何定位构建和设备报告。v0.2 尚未完成真机基准与七天试用。
 
 ## Phase 1 历史记录
 
