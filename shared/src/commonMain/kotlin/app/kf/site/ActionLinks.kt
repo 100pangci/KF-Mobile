@@ -23,7 +23,7 @@ internal fun Element.sale(topic: TopicRef, pid: PostId): Pair<Int, Url>? {
     } ?: return null
     val legend = button.parent() ?: return null
     val box = legend.parent() ?: return null
-    if (box.selectFirst("b")?.text() != "购买后可见本内容" || box.parents().any { it.hasAttr("hidden") }) return null
+    if (box.selectFirst("b")?.text() != "购买后可见本内容" || button.invisible() || button.parents().any { it.invisible() }) return null
     val price = legend.priceLabel() ?: return null
     val href = setLocation.matchEntire(button.attr("onclick"))?.groupValues?.get(1) ?: return null
     val url = href.route("job.php")?.takeIf {

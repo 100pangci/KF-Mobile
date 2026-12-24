@@ -157,6 +157,13 @@ class WritingTest {
         assertEquals(10, result.posts.single().controls.price)
         val page = Json.encodeToString(result)
         for (private in listOf("受限段落", "verify", "job.php", "once")) assertFalse(private in page)
+        for (hidden in listOf("hidden", "aria-hidden=true", "style='display:none'")) {
+            val html = buyExample.replace("<legend>", "<legend $hidden>")
+            val reading = ForumParser.parse(PageKey.Read(topic), html) as ForumPage.Reading
+            assertFalse("受限段落" in Json.encodeToString(reading))
+            assertNull(reading.posts.single().controls.price)
+            assertFailsWith<ForumFailure> { WriteForms.prepare(buy, html, 71) }
+        }
         for (bogus in listOf(buyExample.replace("tid=2", "tid=3"), buyExample.replace("job.php", "https://example.org/job.php"),
             buyExample.replace("location.href", "execute();location.href"), buyExample.replace("10 KFB", "-1 KFB"),
             buyExample.replace("pid=tpc", "pid=4"), buyExample.replace("amp;verify", "amp;x=1&amp;verify"))) {
@@ -169,6 +176,9 @@ class WritingTest {
         val visible = locked.substringBefore("<input type=button") + "</legend><br>已解锁的示例<br></fieldset></div></div>"
         assertEquals(10, WriteForms.prepare(buy, locked, 71).defaults.price)
         assertTrue(unlocked(visible, 71, buy, 10))
+        val wrongTopic = "<div class=k_head_acts><a href='post.php?action=reply&tid=3&fid=1'>回复</a></div>"
+        assertFalse(unlocked(visible + wrongTopic, 71, buy, 10))
+        assertFalse(unlocked(visible.replace("<legend>", "<legend hidden>"), 71, buy, 10))
         for (page in listOf(locked, visible.replace("已解锁的示例", "购买后可见本内容"), visible.replace("已解锁的示例", ""),
             visible.replace("data-no=0", "data-no=1"), visible.replace("10 KFB", "11 KFB"))) assertFalse(unlocked(page, 71, buy, 10))
         val text = (ForumParser.parse(PageKey.Read(topic), visible) as ForumPage.Reading).posts.single().content.plainText()
@@ -198,10 +208,14 @@ class WritingTest {
         val receiptTag = "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;sf=abc&amp;page=1#a'>"
         val other = receiptTag.replace("tid=2", "tid=3")
         for ((addition, redirect) in listOf(row to receiptTag, "" to receiptTag, row.replace("uid=71", "uid=15") to receiptTag,
-            (row + row.replace("pid23", "pid24")) to receiptTag, row to other, row to other + receiptTag, row to receiptTag.replace("url=", "unexpected="))) {
+            (row + row.replace("pid23", "pid24")) to receiptTag, row to other, row to other + receiptTag,
+            row to receiptTag.replace("url=", "unexpected="), row to "missing location")) {
             var posted = false
             val engine = MockEngine { request -> when {
-                request.method == HttpMethod.Post -> { posted = true; respond(redirect + "发帖完成") }
+                request.method == HttpMethod.Post -> {
+                    posted = true
+                    if (redirect == "missing location") respond("", HttpStatusCode.Found) else respond(redirect + "发帖完成")
+                }
                 request.url.encodedPath == "/post.php" -> respond(form)
                 else -> respond(before + if (posted) addition else "")
             } }
@@ -226,6 +240,7 @@ class WritingTest {
         val post = Post(9, "甲", null, listOf(quoted, text))
         assertTrue(post.matchesBody(draft, table))
         assertFalse(post.matchesBody(draft, emptyMap()))
+        assertFalse(post.copy(content = listOf(quoted.copy(target = null), text)).matchesBody(draft, table))
         assertFalse(post.copy(content = listOf(text)).matchesBody(draft, table))
         assertFalse(post.copy(content = listOf(quoted, text.copy(emoticons = text.emoticons.reversed()))).matchesBody(draft, table))
         assertFalse(post.matchesBody(draft.copy(target = quote.copy(post = PostId.Reply(7))), table))

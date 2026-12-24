@@ -424,9 +424,11 @@ internal class ForumClient(
             429 -> throw ForumFailure(Problem.Busy, response.headers[HttpHeaders.RetryAfter]?.toIntOrNull()?.takeIf { it in 1..86400 })
             in 500..599 -> throw ForumFailure(if (mutation) Problem.Unexpected else Problem.Busy)
             in 300..399 -> {
-                val location = response.headers.getAll(HttpHeaders.Location)?.singleOrNull() ?: throw ForumFailure(Problem.Changed)
-                if (location.route("login.php") != null) throw ForumFailure(Problem.Expired)
-                if (response.status.value == 302 || response.status.value == 303) redirect?.invoke(location)?.let { return it }
+                val location = response.headers.getAll(HttpHeaders.Location)?.singleOrNull()
+                if (location?.route("login.php") != null) throw ForumFailure(Problem.Expired)
+                if (location != null && response.status.value in 302..303) redirect?.invoke(location)?.let { return it }
+                // Distinguish an invalid redirect from a lost response. Do not verify a different post by guessing.
+                if (mutation) redirect?.invoke("")?.let { return it }
                 throw ForumFailure(Problem.Changed)
             }
             else -> throw ForumFailure(Problem.Changed)

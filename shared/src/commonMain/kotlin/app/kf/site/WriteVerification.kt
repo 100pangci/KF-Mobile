@@ -16,7 +16,11 @@ internal fun unlocked(html: String, uid: Long, target: Target, price: Int?): Boo
     val doc = verifiedDocument(html, uid)
     val floor = doc.select(".k_flr").singleOrNull { it.attr("id").postId() == target.post } ?: return false
     val topic = target.topic ?: return false
-    if (!floor.matchesPurchase(target) || target.board != null && doc.topicControls(topic).replyBoard != target.board) return false
+    if (!floor.matchesPurchase(target)) return false
+    val replyLinks = doc.select(".k_head_acts a[href]").filter { it.closest(".k_flr") == null }
+        .mapNotNull { it.attr("href").route("post.php") }.filter { it.parameters["action"] == "reply" }
+    if (replyLinks.any { it.number("tid") != topic.id } ||
+        target.board != null && doc.topicControls(topic).replyBoard != target.board) return false
     val area = floor.select(".k_flr_body > fieldset").singleOrNull { it.selectFirst("legend")?.priceLabel() != null } ?: return false
     val observed = area.unlockedPrice() ?: return false
     return price == null || price == observed
@@ -33,8 +37,9 @@ internal fun Post.matchesBody(draft: Draft, faces: Map<Int, String>): Boolean {
     val quoted = draft.target.operation == Operation.Quote
     if (quoted) {
         val quote = content.firstOrNull() as? Block.Quote ?: return false
-        if (quote.target?.post != null && quote.target.post != draft.target.post) return false
-        if (quote.target?.page != null && quote.target.page.topic.id != draft.target.topic?.id) return false
+        val link = quote.target ?: return false
+        if (link.post == null || link.post != draft.target.post) return false
+        if (link.page != null && link.page.topic.id != draft.target.topic?.id) return false
     }
     val raw = if (quoted) draft.body.substringAfterLast("[/quote]", "") else draft.body
     val parts = if (quoted) content.drop(1) else content
