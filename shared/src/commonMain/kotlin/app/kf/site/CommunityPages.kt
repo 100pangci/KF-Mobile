@@ -166,7 +166,7 @@ internal object CommunityPages {
             Entry(title.text().ifBlank { "无标题" }, label, target = target,
                 correspondent = correspondent?.text(), unread = route.section == Inbox && status in setOf("否", "未读"),
                 member = correspondent?.selectFirst("a[href]")?.attr("href")?.memberRef(),
-                confirmRead = route.section == Inbox && status != "是" && status != "已读")
+                refreshOnReturn = route.section == Inbox && status != "是" && status != "已读")
         }
         if (rows.isEmpty() && table.selectFirst("td.tl") != null) ForumParser.fail(doc)
         val pages = doc.select(".k_msg_pages a[href]").mapNotNull { a ->

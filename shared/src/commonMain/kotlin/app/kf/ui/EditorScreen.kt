@@ -66,8 +66,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     val topicTitle = currentTopic?.takeIf { it.ref.id == draft.target.topic?.id }?.title
     val floorLabel = draft.target.floor?.let { if (it == 0) "首楼" else "第 $it 楼" }
     var confirm by remember { mutableStateOf(false) }
-    var accepted by remember(confirm) { mutableStateOf(false) }
-    val risky = !draft.pending && (op.needsConsent || extras.packet.isNotBlank())
+    val risky = draft.requiresConfirmation(extras)
     var preview by remember { mutableStateOf(false) }
     val reply = op == Reply || op == Quote
     var full by rememberSaveable { mutableStateOf(!reply) }
@@ -96,15 +95,13 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     val locked = edit.sending || edit.closing || !edit.restored || draft.pending || edit.receipt == Receipt.Confirmed ||
         (edit.loading && (op == Edit || op == Block || op == Profile || op == Quote))
     val issue = edit.validation()
-    val action = if (draft.pending) "已核对，解除锁定" else if (op.search) "提交查询" else "确认提交"
-    val results = edit.receipt as? Receipt.Results
-    LaunchedEffect(results) {
-        if (results != null) {
-            composer.close()
-            val panel = reader.navigation.value.panel
-            if (op == MoreSearch && panel?.route?.section == Section.Results) panel.append(results.result)
-            else reader.show(CommunityRoute(Section.Results), results.result)
-        }
+    val action = when {
+        draft.pending -> "结束检查"
+        op == Transfer -> "转出 ${extras.amount} 贡献"
+        op == Withdraw -> "提取 ${extras.amount} KFB"
+        form?.cost != null -> "支付 ${form.cost.value} ${form.cost.unit}"
+        op == DeleteMail -> "删除私信"
+        else -> "确认提交"
     }
     fun close() { if (preview) preview = false else composer.close() }
     EditorWindow(compact, ::close) {
@@ -153,10 +150,10 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                         if (large) Glyph(if (preview) Symbol.Edit else Symbol.Eye, if (preview) "继续编辑" else "预览", 20)
                         else Text(if (preview) "继续编辑" else "预览")
                     }
-                    if (!locked && edit.receipt !is Receipt.Results && edit.receipt !is Receipt.Rejected) {
-                        Button({ preview = false; confirm = true }, shape = MaterialTheme.shapes.medium,
+                    if (!locked && edit.receipt !is Receipt.Rejected) {
+                        Button({ preview = false; if (risky) confirm = true else composer.send() }, shape = MaterialTheme.shapes.medium,
                             enabled = !edit.loading && !edit.checkCurrent && form != null && issue == null && edit.issue == null) {
-                            Text(if (op.search) "查询" else "提交")
+                            Text(when (op) { New -> "发表"; Reply, Quote, Mail -> "发送"; else -> "提交" })
                         }
                     }
                 }
@@ -170,18 +167,14 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                 if (preview) EditorPreview(previewTitle, edit, Modifier.weight(1f))
                 else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = if (compact || inlineTools) 8.dp else 16.dp),
                     verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)) {
-                    if (edit.waitingForSearch) {
-                        Text("查询已经开始，停止等待后仍可能计费。请先核对站内结果。")
-                        OutlinedButton(composer::stopWaiting) { Text("停止等待") }
-                    } else if (edit.sending) Text("正在提交，请勿重复操作")
+                    if (edit.sending) Text(if (op.writing) "正在发送…" else "正在提交…")
                     val receipt = edit.receipt
                     when (receipt) {
                         Receipt.Unknown -> {
-                            RiskLine("结果尚未确认")
-                            Text("请求可能已送达。请先核对站内记录，避免重复发送或扣费。此操作已锁定，可在草稿箱找回。")
-                            if (op.search) Text("可先查看余额变化。本站未提供已核实的查询历史入口，不能据此判断查询是否完成。")
+                            RiskLine("暂时无法确认${op.label}结果")
+                            Text("请先查看站内记录，避免重复${if (op.writing) "发送" else "操作"}。可在「我的」继续检查。")
                             if (op == Mail && !draft.saveCopy) Text("发送时没有选择保存副本，发件箱中可能没有对应记录。")
-                            Button({ reader.review(draft) }) { Text("去核对结果") }
+                            Button({ reader.review(draft) }) { Text("查看站内记录") }
                             OutlinedButton({ confirm = true }) { Text(action) }
                         }
                         Receipt.Confirmed -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -192,7 +185,6 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                             Text(receipt.reason ?: receipt.problem.message, color = MaterialTheme.colorScheme.error)
                             OutlinedButton(composer::prepare) { Text("重新读取表单") }
                         }
-                        is Receipt.Results -> return@Column
                         null -> Unit
                     }
                     if (reply && topicTitle != null) {
@@ -220,7 +212,6 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                             }
                         }
                     }
-                    if (op.search) RiskLine("论坛搜索可能消耗积分。扣费、配额和间隔尚未确认，请先核对站内规则。每次确认只发送一次。")
                     if (op.money && !draft.pending) {
                         if (op == Withdraw) {
                             ChoiceRow("取款类型", mapOf("1" to "活期", "2" to "定期"), extras.accountType, !locked) {
@@ -233,15 +224,15 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                         if (op == Transfer) Field("附言（选填）", draft.body, !locked) { composer.edit(draft.copy(body = it)) }
                         Text("交易金额与附言不会保存在草稿箱。请先核实对方、余额及利息条件。", style = MaterialTheme.typography.bodySmall)
                     }
-                    if (op == Mail || op == Search) Field(if (op == Mail) "收件人" else "用户名", draft.recipient, !locked) {
+                    if (op == Mail) Field("收件人", draft.recipient, !locked) {
                         composer.edit(draft.copy(recipient = it))
                     }
                     if (form != null && form.categories.isNotEmpty()) ChoiceRow("分类", form.categories, draft.category, !locked) {
                         composer.edit(draft.copy(category = it))
                     }
                     if (op == Dispute) Text("只看详情可直接返回。提交异议将进入人工审核。站点用网址参数接收理由，请勿填写个人隐私。")
-                    if (!compact && (op.post || op == Mail || op == Folder || op == Search)) {
-                        Field(when (op) { Folder -> "分类名"; Search -> "标题关键词"; else -> if (resource == null) "标题" else "资源名称" }, draft.title, !locked) {
+                    if (!compact && (op.post || op == Mail || op == Folder)) {
+                        Field(when (op) { Folder -> "分类名"; else -> if (resource == null) "标题" else "资源名称" }, draft.title, !locked) {
                             composer.edit(draft.copy(title = it))
                         }
                     }
@@ -308,7 +299,6 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                         }
                     }
                     if (op == Profile || op == Block) Text("此处修改论坛账号设置。离开后不会保存密码或所选文件。")
-                    if (!locked && !op.writing && !op.search && op != Profile && op != Block) Text("此操作将更改站内记录，请核对目标后再提交。")
                     if (!locked && issue != null) Text(issue, color = if (draft == form?.draft && extras == form.extras)
                         MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -328,22 +318,19 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
             icon = { Glyph(if (risky || draft.pending) Symbol.Warning else Symbol.Shield, tint = if (risky || draft.pending) colors.warning else colors.primary) },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text(when {
-                    draft.pending -> "请确认已检查站内结果。解除锁定只允许手动编辑，不会自动重发。"
-                    op.search -> "费用和间隔未知。只有已核实并接受可能的积分或配额消耗，才可确认。"
-                    op == Buy -> "支付 ${form?.price} KFB 购买下方内容。可能无法退款，支付结果不明时请先核对。"
+                    draft.pending -> "已查过站内记录？结束检查后可以再次操作，本次不会重发。"
                     op == Transfer -> "向 ${draft.recipient} 转出 ${extras.amount} 贡献。当前表单显示免手续费，转账可能无法撤回。"
                     op == Withdraw -> "从${if (extras.accountType == "2") "定期" else "活期"}账户提取 ${extras.amount} KFB。提前动用定期存款可能失去利息。"
-                    op == Promote || op == Recommend || op == Rate -> "此操作可能立即改变站内记录或积分，扣费、奖励与撤销规则尚未核实。"
-                    op == Mail -> "发给 ${draft.recipient}，发送后对方将能看到内容。"
+                    op == Promote || op == Recommend || op == Rate -> "${op.label}可能立即改变站内记录或积分。"
                     op == Dispute -> "将提交评分异议，进入站点人工审核。提交后可能无法撤回。\n理由 · ${draft.body}"
-                    op == DeleteMail || op == Unfavorite -> "将从论坛移除选定记录，可能无法撤销。本机收藏不受影响。"
+                    op == DeleteMail -> "将从论坛删除这封私信，删除后可能无法恢复。"
                     op == Allocate -> "本次会消耗一次配点机会。请核对更改的属性。"
                     op == Smelt || op == OpenBox -> "物品会被消耗，操作可能无法撤销。请核对以下物品。"
                     op == Aura || op == BuyItem -> "将消耗 ${form?.cost?.value} ${form?.cost?.unit}，可能无法退款。"
                     op.activity != null -> "此操作可能立即改变奖励、次数或账号状态，请先核对站内规则。"
                     op == Profile -> "将更新论坛资料和偏好。修改密码可能导致当前会话失效。"
                     op.post -> "内容将提交到论坛，其他有权限的用户可以看到。"
-                    else -> "只提交一次。如果结果不明，请到论坛记录中核对。"
+                    else -> "${op.label}后立即生效。"
                 })
                 if (previewTitle.isNotBlank()) Text(previewTitle, fontWeight = FontWeight.SemiBold)
                 if (op.post && !draft.pending) {
@@ -368,21 +355,15 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                         if (extras.newPassword.isNotEmpty()) Text("将修改登录密码，请确认已记住新密码。", color = MaterialTheme.colorScheme.error)
                     }
                     if (op == Block) Text(if (draft.body.isBlank()) "将清空屏蔽名单" else "更新后的屏蔽名单\n${draft.body}")
-                    if (op == Mail) Text(if (draft.saveCopy) "保留站内副本" else "不保留站内副本，发送后需自行核对。")
                 }
                 if (op == Allocate && !draft.pending && form != null) for ((id, label) in form.pointLabels) {
                     if (extras.points[id] != form.extras.points[id]) Text("$label   ${form.extras.points[id]} → ${extras.points[id]}")
                 }
                 if (!draft.pending && op == Transfer && draft.body.isNotEmpty()) Text("附言 · ${draft.body}")
-                if (!draft.pending && op == Search) {
-                    Text(draft.target.board?.let { "版块 $it" } ?: "全站搜索")
-                    if (draft.recipient.isNotBlank()) Text("用户名 · ${draft.recipient}")
-                }
                 if (!draft.pending && extras.packet.isNotBlank()) Text("一次扣除 ${extras.packet} 贡献，共 ${extras.count} 个红包，未领不退。", color = MaterialTheme.colorScheme.error)
                 if (!draft.pending && draft.files > 0) Text("将上传 ${draft.files} 个文件，可能包含位置等元数据。")
-                if (risky) CheckRow("已核对目标并接受本次操作的费用和影响", accepted) { accepted = it }
             } },
-            confirmButton = { Button({ confirm = false; if (draft.pending) composer.reviewed() else composer.send(accepted) }, enabled = !risky || accepted) { Text(action) } },
+            confirmButton = { Button({ confirm = false; if (draft.pending) composer.reviewed() else composer.send(accepted = true) }) { Text(action) } },
             dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
     }
 }
@@ -439,7 +420,6 @@ private fun Editing.validation(): String? {
         }) -> "请检查关键词长度和个数"
         defaults.categories.isNotEmpty() && draft.category !in defaults.categories -> "请选择分类"
         draft.files != extras.uploads.size -> "请重新选择草稿中的附件或移除附件记录"
-        op == Search && draft.title.isBlank() && draft.recipient.isBlank() -> "请填写关键词或用户名"
         op == Profile && (extras.email.isBlank() || extras.email.length > 75) -> "请检查邮箱，最多 75 个字符"
         op == Profile && ((extras.width.isNotEmpty() && extras.width.toIntOrNull() !in 1..140) ||
             (extras.height.isNotEmpty() && extras.height.toIntOrNull() !in 1..200)) -> "头像宽度需在 1 至 140，高度需在 1 至 200 之间"

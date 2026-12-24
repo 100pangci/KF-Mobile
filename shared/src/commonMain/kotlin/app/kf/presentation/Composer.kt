@@ -14,7 +14,7 @@ internal data class Editing(
     val loading: Boolean = false, val sending: Boolean = false, val issue: Problem? = null,
     val receipt: Receipt? = null, val saved: Boolean = false,
     val restored: Boolean = false, val closing: Boolean = false, val saveIssue: Boolean = false,
-    val waitingForSearch: Boolean = false, val checkCurrent: Boolean = false,
+    val checkCurrent: Boolean = false,
 )
 
 /** One editor per account. No callback from network recovery enters this controller. */
@@ -30,23 +30,16 @@ internal class Composer(
     private var saving: Job? = null
     private var changed = false
     private var generation = 0
-    private var cursor: SearchCursor? = null
-    private var search: Deferred<Receipt>? = null
-
-    fun stopWaiting() { search?.cancel() }
-
-    fun more(next: SearchCursor) = open(Target(Operation.MoreSearch, page = next.page), next)
 
     suspend fun emoticons(): Map<Int, String> {
         val folder = current.value?.defaults?.smileRoot ?: throw ForumFailure(Problem.FormChanged)
         return client?.emoticons(folder) ?: throw ForumFailure(Problem.UnknownOwner)
     }
 
-    fun open(target: Target, next: SearchCursor? = null) {
-        if (current.value != null) return
+    fun open(target: Target) {
+        if (current.value != null || target.operation.search) return
         if (client?.viewer == null) { warn(Problem.UnknownOwner); return }
         changed = false
-        cursor = next
         current.value = Editing(Draft(target))
         prepare()
     }
@@ -77,7 +70,7 @@ internal class Composer(
                     changed = stored != null
                     current.value = Editing(stored?.copy(target = target) ?: active.draft, restored = true, loading = true, saved = stored != null)
                 }
-                val form = client?.prepare(target, cursor) ?: throw ForumFailure(Problem.UnknownOwner)
+                val form = client?.prepare(target) ?: throw ForumFailure(Problem.UnknownOwner)
                 if (token != generation) return@launch
                 val now = current.value ?: return@launch
                 val draft = when {
@@ -176,7 +169,6 @@ internal class Composer(
         scope.launch {
             val draft = active.draft.copy(pending = false)
             if (save(draft, remove = !draft.target.operation.writing, resolve = true)) {
-                if (draft.target.operation == Operation.MoreSearch) { current.value = null; return@launch }
                 current.value = Editing(if (draft.target.operation.writing) draft else Draft(draft.target),
                     restored = true, saved = draft.target.operation.writing)
                 changed = draft.target.operation.writing
@@ -204,15 +196,7 @@ internal class Composer(
             }
             val outcome = try {
                 val extras = active.extras.copy(accepted = accepted)
-                if (target.operation.search) supervisorScope {
-                    val task = async { api.submit(form, active.draft, extras) }
-                    search = task
-                    current.value = current.value?.copy(waitingForSearch = true)
-                    try { task.await() } catch (e: CancellationException) {
-                        currentCoroutineContext().ensureActive()
-                        Receipt.Unknown
-                    } finally { search = null }
-                } else api.submit(form, active.draft, extras)
+                api.submit(form, active.draft, extras)
             } catch (e: Exception) {
                 when (val issue = e.problem()) {
                     Problem.Expired -> { expired(); return@launch }
@@ -220,7 +204,7 @@ internal class Composer(
                     else -> Receipt.Unknown
                 }
             }
-            if (outcome !is Receipt.Rejected && !target.operation.search) {
+            if (outcome !is Receipt.Rejected) {
                 try { repository.invalidate(target) } catch (e: Exception) { warn(e.problem()) }
             }
             val pending = outcome == Receipt.Unknown || !save(active.draft,

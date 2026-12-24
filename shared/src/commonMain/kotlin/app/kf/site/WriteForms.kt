@@ -329,6 +329,8 @@ internal object WriteForms {
         }
         if (op == Search) {
             val f = doc.form("search.php") { if (target.board == null) it.closest(".k_thhead_search") == null else it.closest(".k_thhead_search") != null }
+            f.requireFreeSearch()
+            f.closest(".k_thhead_search")?.requireFreeSearch()
             val fields = f.preserved(setOf("step", "method", "sch_area", "s_type", "f_fid", "orderway", "asc", "submit"))
             checkForm(fields["step"] == "2" && fields["f_fid"] == (target.board?.toString() ?: "all"))
             f.field("keyword"); f.field("pwuser")
@@ -338,6 +340,7 @@ internal object WriteForms {
             val member = target.member ?: changed()
             val profile = CommunityPages.member(doc, member)
             checkForm(profile.searchableMember == member)
+            (doc.select(".k_prf_ops a[href]").singleOrNull { it.attr("href").route("search.php")?.number("authorid") == member.uid } ?: changed()).requireFreeSearch()
             val url = doc.select(".k_prf_ops a[href]").mapNotNull { it.attr("href").route("search.php") }.singleOrNull {
                 it.only("authorid") && it.number("authorid") == member.uid
             } ?: changed()
@@ -382,12 +385,10 @@ internal object WriteForms {
     }
 
     /** An HTTP 200, a redirect or an echoed message is never enough evidence of a successful write. */
-    fun receipt(op: Operation, html: String, uid: Long, page: Int = 1, previous: String? = null,
-                issue: (Int, String) -> SearchCursor = { n, _ -> SearchCursor(n) }, destination: (String) -> Unit = {}): Receipt {
+    fun receipt(op: Operation, html: String, uid: Long, destination: (String) -> Unit = {}): Receipt {
         val doc = Ksoup.parse(html)
         if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
         if (doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
-        if (op.search && ForumParser.owner(doc) == uid) searchResults(doc, page, previous, issue)?.let { return it }
         val box = doc.select(".k_msgbox .k_msgbox_txt").singleOrNull()
         val text = (box?.text() ?: doc.text()).trim()
         if (text.length > 400 || (box == null && doc.body().children().isNotEmpty())) return Receipt.Unknown
@@ -404,7 +405,6 @@ internal object WriteForms {
             "积分不足", "贡献不足", "余额不足", "KFB不足", "KFB 不足" -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
             "标题不能为空", "内容过短", "没有选择主题分类" -> Receipt.Rejected(Problem.FormChanged, "站点拒绝了标题、分类或正文，请核对表单。")
             "用户不存在", "收件人不存在" -> Receipt.Rejected(Problem.Denied, "站点未找到目标用户。")
-            "没有符合条件的主题", "未找到相关主题" -> if (op.search && ForumParser.owner(doc) == uid) Receipt.Results(CommunityPage()) else Receipt.Unknown
             else -> Receipt.Unknown
         }
     }

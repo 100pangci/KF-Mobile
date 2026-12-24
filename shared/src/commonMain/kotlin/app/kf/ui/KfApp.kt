@@ -255,7 +255,7 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             if (page?.canPost == true) IconButton({ reader.composer.open(Target(Operation.New, board = nav.board.id)) }) {
                 Glyph(Symbol.Write, "发表主题", 22, colors.primary)
             }
-            IconButton({ reader.composer.open(Target(Operation.Search, board = nav.board.id)) }) { Glyph(Symbol.Search, "版内搜索") }
+            IconButton({ reader.show(app.kf.domain.CommunityRoute(Section.Local, id = nav.board.id)) }) { Glyph(Symbol.Search, "版内搜索") }
         }
         if (nav.topic != null) {
             val haptic = LocalHapticFeedback.current

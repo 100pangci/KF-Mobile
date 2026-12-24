@@ -16,6 +16,7 @@ import app.kf.domain.Section
 import app.kf.domain.Draft
 import app.kf.domain.Operation
 import app.kf.domain.CommunityPage
+import app.kf.domain.ForumQuery
 import app.kf.domain.PostId
 import app.kf.site.ForumClient
 import kotlinx.coroutines.CoroutineScope
@@ -95,9 +96,21 @@ internal class Reader(
     }
     private val mailboxes = mutableMapOf<Section, CommunityFrame>()
     private var selectedBox = Section.Inbox
-    private var lastResults: CommunityPage? = null
+    private class SavedResults(val state: CommunityState, val index: Int, val offset: Int)
+    private var lastResults: SavedResults? = null
     val hasResults get() = lastResults != null
-    fun reopenResults() { lastResults?.let { show(CommunityRoute(Section.Results), it) } }
+    fun reopenResults() { lastResults?.let {
+        show(CommunityRoute(Section.Results), it.state.page)
+        route.value.panel?.takeIf { frame -> frame.route.section == Section.Results }?.restore(it.state, it.index, it.offset)
+    } }
+    fun searchForum(query: ForumQuery, fresh: Boolean = false) {
+        if (viewer == null || route.value.panel?.route?.section == Section.Results) return
+        if (!fresh && lastResults?.state?.remote == query && lastResults?.state?.issue == null) return reopenResults()
+        library.rememberSearch(query.keyword)
+        show(Section.Results)
+        route.value.panel?.remote(query)
+    }
+    fun forgetSearches() { library.clearSearches(); lastResults = null }
     val journey = ReadingJourney(scope, repository, reading, library, expired, ::warn) { topic ->
         route.value = route.value.copy(topic = topic, step = ++sequence)
     }
@@ -166,7 +179,7 @@ internal class Reader(
             Operation.Transfer, Operation.Withdraw -> show(Section.Ledger)
             Operation.Rate, Operation.Recommend -> show(Section.Scores)
             Operation.Dispute -> show(CommunityRoute(Section.Scores, selector = "8"))
-            Operation.Search, Operation.ByMember, Operation.MoreSearch -> show(Section.Bank)
+            Operation.Search, Operation.ByMember, Operation.MoreSearch -> show(Section.Local)
             Operation.Block -> show(Section.Banned)
             else -> target.topic?.let { ref ->
                 val current = route.value.topic
@@ -257,7 +270,9 @@ internal class Reader(
             current.messageRoot -> select(Tab.Feed)
             current.panel != null -> {
                 val frame = current.panel
-                if (frame.route.section == Section.Results) lastResults = frame.state.value.page
+                if (frame.route.section == Section.Results && frame.state.value.page != null) {
+                    lastResults = SavedResults(frame.state.value, frame.firstIndex, frame.firstOffset)
+                }
                 frame.cancel()
                 val origin = frame.origin
                 route.value = origin.copy(topic = null)
@@ -266,7 +281,7 @@ internal class Reader(
                 // A cancelled or interrupted detail request may already have marked the message read.
                 else if (frame.route.section == Section.Message &&
                     origin.panel?.route?.section == Section.Inbox && origin.panel.state.value.page?.rows?.any {
-                        it.target == frame.route && it.confirmRead
+                        it.target == frame.route && it.refreshOnReturn
                     } == true) origin.panel.load()
                 else if (origin.panel == null) resumeParent(origin)
             }

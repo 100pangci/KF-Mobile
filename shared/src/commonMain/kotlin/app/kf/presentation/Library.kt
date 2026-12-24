@@ -55,6 +55,15 @@ internal class Library(
         store.update { it.copy(preferences = it.preferences.copy(images = policy)) }
     }
 
+    fun rememberSearch(term: String) {
+        if (term.isBlank()) return
+        write { store.update { data ->
+            if (!data.preferences.recordHistory) data else data.copy(searches = (listOf(term) + data.searches).distinct().take(12))
+        } }
+    }
+
+    fun clearSearches() = write { store.update { it.copy(searches = emptyList()) } }
+
     fun visit(board: Board) = write { store.update { it.visit(board) } }
     fun pin(board: Board, pinned: Boolean) = write { store.update { it.pin(board, pinned) } }
     fun moveBoard(id: Long, direction: Int) = write { store.update { it.moveBoard(id, direction) } }

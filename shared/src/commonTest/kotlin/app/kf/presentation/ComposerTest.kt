@@ -77,23 +77,24 @@ class ComposerTest {
         }
     }
 
-    @Test fun stoppingASearchKeepsTheLockWithoutPersistingKeywordsOrReplaying() = runTest {
+    @Test fun stoppingASearchNeverOpensAnEditorLocksOrReplays() = runTest {
         val store = Store()
         val gate = CompletableDeferred<Unit>()
+        var submissions = 0
         val engine = MockEngine { request ->
-            if (request.method == HttpMethod.Post) { gate.complete(Unit); awaitCancellation() }
+            if (request.method == HttpMethod.Post) { submissions++; gate.complete(Unit); awaitCancellation() }
             respond(searchExample)
         }
         api(engine).use { client ->
             val editor = backgroundScope.editor(store, client)
             val query = Target(Operation.Search)
-            editor.open(query); editor.ready(); editor.edit(Draft(query, title = "敏感检索")); editor.send(accepted = true)
-            gate.await(); assertTrue(editor.state.value!!.waitingForSearch)
-            editor.stopWaiting()
-            assertEquals(Receipt.Unknown, editor.ready().receipt)
-            assertEquals(Draft(query, pending = true), store.records.drafts.single())
-            editor.send(accepted = true); editor.close()
-            editor.open(query); assertTrue(editor.ready().draft.pending)
+            editor.open(query)
+            assertNull(editor.state.value)
+            val request = backgroundScope.launch { client.search(ForumQuery("检索")) }
+            gate.await()
+            request.cancelAndJoin()
+            assertTrue(store.records.drafts.isEmpty())
+            assertEquals(1, submissions)
             assertEquals(0, store.invalidations)
         }
     }

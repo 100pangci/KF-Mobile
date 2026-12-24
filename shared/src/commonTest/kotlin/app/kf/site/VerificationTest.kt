@@ -95,7 +95,7 @@ class VerificationTest {
         assertEquals(2, engine.requestHistory.size)
     }
 
-    @Test fun searchRedirectsAndNextPagesRequireExplicitSingleUseApproval() = runTest {
+    @Test fun searchRedirectAndContinuationUseOnlyServerLinksAndStayInTheSameSession() = runTest {
         val engine = MockEngine { request ->
             when {
                 request.url.encodedPath == "/index.php" -> respond(searchExample)
@@ -107,21 +107,20 @@ class VerificationTest {
             }
         }
         client(engine).use { api ->
-            val search = Target(Operation.Search)
-            val first = api.submit(api.prepare(search), Draft(search, title = "星空"), Extras(accepted = true)) as Receipt.Results
-            val cursor = assertNotNull(first.result.searchNext)
-            val target = Target(Operation.MoreSearch, page = 1)
-            assertFailsWith<ForumFailure> { api.prepare(target, SearchCursor(1)) }
-            assertFailsWith<ForumFailure> { api.prepare(target.copy(page = 2), cursor) }
-            assertFailsWith<ForumFailure> { api.submit(api.prepare(target, cursor), Draft(target), Extras()) }
-            assertEquals(2, engine.requestHistory.size)
-            val next = api.submit(api.prepare(target, cursor), Draft(target), Extras(accepted = true)) as Receipt.Results
-            assertEquals(82L, next.result.rows.single().topic?.member?.uid)
-            assertEquals(2, next.result.searchNext?.page)
-            assertFailsWith<ForumFailure> { api.prepare(target, cursor) }
-            api.bindOwner(72)
-            assertFailsWith<ForumFailure> { api.prepare(target.copy(page = 2), next.result.searchNext) }
+            val query = ForumQuery("星空")
+            val first = api.search(query)
+            val cursor = assertNotNull(first.searchNext)
+            assertEquals(82L, first.rows.single().topic?.member?.uid)
+            assertEquals(2, cursor.page)
+            assertFailsWith<ForumFailure> { api.search(query, SearchCursor(2)) }
+            assertFailsWith<ForumFailure> { api.search(query.copy(board = 1), cursor) }
             assertEquals(3, engine.requestHistory.size)
+            api.search(query, cursor)
+            assertFailsWith<ForumFailure> { api.search(query, cursor) }
+            val other = assertNotNull(api.search(query).searchNext)
+            api.bindOwner(72)
+            assertFailsWith<ForumFailure> { api.search(query, other) }
+            assertEquals(7, engine.requestHistory.size)
         }
     }
 
@@ -130,9 +129,34 @@ class VerificationTest {
         for (bad in listOf("$source&page=2&page=2", "$source&page=2&extra=1", "https://outside.invalid/$source&page=2",
             "search.php?searchid=other&page=2", "$source&page=3", "$source&page=2#x")) assertNull(bad.resultAddress(2, source))
         val hidden = resultExample.replace("<div class=pages>", "<div class=rightboxa><div class=pages>")
-        assertNull((WriteForms.receipt(Operation.Search, hidden, 71) as Receipt.Results).result.searchNext)
-        assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Search, resultExample.removePrefix(viewerMenu), 71))
-        assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Search, resultExample.replace("read.php", "job.php"), 71))
+        fun parse(html: String) = searchResults(verifiedDocument(html, 71), 1, null) { n, _ -> SearchCursor(n) }
+        assertNull(parse(hidden)?.searchNext)
+        assertFailsWith<ForumFailure> { parse(resultExample.removePrefix(viewerMenu)) }
+        assertNull(parse(resultExample.replace("read.php", "job.php")))
+    }
+
+    @Test fun forumTableEmptyMessageCooldownAndChargeChangesAreDistinct() = runTest {
+        val path = "search.php?step=2&sid=43&seekfid=all&keyword=night&page=2"
+        val page = viewerMenu + """<table class=thread1><tr><td><div class=pages><a href='$path'>2</a></div></td></tr>
+            <tr><td><a href='read.php?tid=2&sf=abc&keyword=night'>夜景</a></td><td>摄影</td><td><a href='profile.php?action=show&uid=82'>作者</a></td></tr></table>
+            <div class=rightboxa>$resultExample</div>"""
+        val engine = MockEngine { if (it.method == HttpMethod.Post) respond(page) else respond(searchExample) }
+        client(engine).use { api ->
+            val first = api.search(ForumQuery("night"))
+            assertEquals("夜景", first.rows.single().title)
+            assertEquals("摄影", first.rows.single().topic?.category)
+            assertTrue(assertNotNull(first.searchNext).continuous)
+        }
+        for (bad in listOf("$path&sid=43",path.replace("all", "3"), path.replace("night", "day"),path.replace("43", "44"))) {
+            assertNull(bad.resultAddress(2, path))
+        }
+        fun notice(message: String) = searchResults(verifiedDocument(viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>$message</div></div>", 71), 1, null) { _, _ -> fail() }
+        assertTrue(assertNotNull(notice("没有匹配的内容")).rows.isEmpty())
+        assertEquals(9, assertFailsWith<ForumFailure> { notice("查询频繁，请等待9秒") }.waitSeconds)
+        assertEquals(Problem.SearchExpired, assertFailsWith<ForumFailure> { notice("搜索已过期") }.problem)
+        val charged = MockEngine { respond(searchExample.replace("</form>", "每次搜索扣除 3 KFB</form>")) }
+        client(charged).use { api -> assertEquals(Problem.SearchFee, assertFailsWith<ForumFailure> { api.search(ForumQuery("night")) }.problem) }
+        assertEquals(1, charged.requestHistory.size)
     }
 
     @Test fun defaultScorePagesFollowOnlyAdjacentLinksWithoutASelector() {
