@@ -278,6 +278,25 @@ class CommunityDeviceTest {
         assertEquals(0, forum.submissions.get())
     }
 
+    @Test fun addingAndRemovingAnImageUsesOnlyTheSelectedBytes() {
+        val png = fixturePng("/dusk.png")
+        val reader = open { avatar, receive ->
+            assertFalse(avatar)
+            receive(Upload("png", png))
+        }
+        ui.runOnIdle { reader.composer.open(Target(Operation.New, board = 1)) }; editor(reader)
+        ui.onNodeWithText("添加附件").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("附件 1 预览").performScrollTo().assertIsDisplayed()
+        assertSame(png, reader.composer.state.value!!.extras.uploads.single().bytes)
+        assertEquals(1, reader.composer.state.value!!.draft.files)
+        ui.onNodeWithContentDescription("移除附件 1").performClick()
+        ui.onNodeWithContentDescription("附件 1 预览").assertDoesNotExist()
+        assertEquals(0, reader.composer.state.value!!.draft.files)
+        assertTrue(reader.composer.state.value!!.extras.uploads.isEmpty())
+        assertTrue(images.paths.isEmpty())
+        assertEquals(0, forum.submissions.get())
+    }
+
     @Test fun restoringTwoAttachmentsRequiresBothSelectionsOrExplicitRemoval() {
         val reader = open { avatar, receive ->
             assertFalse(avatar)

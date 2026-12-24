@@ -166,6 +166,15 @@ internal fun fixturePage(topicId: Long, page: Int, revised: Boolean) = buildStri
     if (topicId >= 5L) {
         val topic = discussions[(topicId - 5).toInt()]
         append("<h1 class=k_head_title>${topic.title}</h1>")
+        if (topicId == 7L) {
+            append("""<div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><a class=k_flr_name>小川</a>
+                <div class=k_flr_body>下雨时在巷子里找到了一间旧书店。夹在书页里的地图上，老车站还在河边。</div></div>
+                <div class=k_flr id=pid58><div class=k_flr_no data-no=1></div>
+                <div class=k_flr_body>我记得那条街。以前从教室就能听见火车的汽笛声。</div></div>
+                <div class=k_flr id=pid59><div class=k_flr_no data-no=2></div><a class=k_flr_name>半夏</a>
+                <div class=k_flr_body><fieldset><legend>权限不足</legend>不可见</fieldset></div></div>""")
+            return@buildString
+        }
         append("<div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><a class=k_flr_name>${topic.author}</a>")
         append("<span class=k_flr_time>${topic.time}</span><div class=k_flr_body>")
         if (topicId == 5L) append("""<p>三月的时候，我第一次背着相机走到北山顶。天还没黑，山下的路灯已经亮了。我在观景台上等了三个小时，带回来的照片只有一片雾。</p>

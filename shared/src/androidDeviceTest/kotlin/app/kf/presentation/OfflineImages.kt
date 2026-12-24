@@ -24,13 +24,13 @@ internal class OfflineImages {
                 path == "/retry.png" && paths.count { it == path } == 1 -> respond("", HttpStatusCode.ServiceUnavailable)
                 path == "/redirect.png" -> respond("", HttpStatusCode.Found,
                     headersOf(HttpHeaders.Location, "https://example.org/unrequested.png"))
-                else -> respond(png(path), headers = headersOf(HttpHeaders.ContentType, "image/png"))
+                else -> respond(fixturePng(path), headers = headersOf(HttpHeaders.ContentType, "image/png"))
             }
         }) { mediaDefaults() }
     }
 }
 
-private fun png(path: String): ByteArray {
+internal fun fixturePng(path: String): ByteArray {
     val icon = path.startsWith("/000/post/") || path.startsWith("/0000000000/post/smile/")
     val dusk = path.endsWith("dusk.png")
     val tall = path == "/panorama.png"

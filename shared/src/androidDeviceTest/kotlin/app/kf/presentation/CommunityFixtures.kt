@@ -78,8 +78,10 @@ internal fun communityFixture(url: Url): String = when (url.encodedPath) {
     "/kf_lv200.php" -> viewerMenu + """<div class=k_lv2_wrap><div class=k_lv2_score>进度 10</div>
         <div class=k_lv2_rec><a href='read.php?tid=4&sf=media'>山间的傍晚</a></div></div>"""
     "/kf_fw_1wkfb.php" -> completedScores
-    "/kf_share.php" -> viewerMenu + """<div class=kshs_wrap><div class=kshs_nav></div>
-        <div class=kshs_row><a class=kshs_l href='read.php?tid=4&sf=media'>山间的傍晚</a></div></div>"""
+    "/kf_share.php" -> viewerMenu + """<div class=kshs_wrap><div class=kshs_nav></div><table>
+        <tr class=kshs_row><td>昨天</td><td>摄影</td><td class=kshs_l><a href='read.php?tid=4&sf=media'>山间的傍晚</a></td><td>远山</td></tr>
+        <tr class=kshs_row><td>周六</td><td>日常</td><td class=kshs_l><a href='read.php?tid=7&sf=abc'>雨天的旧书店和一张手绘地图</a></td><td>小川</td></tr>
+        </table></div>"""
     "/kf_no1.php" -> viewerMenu + """<table class=kf_no11><tr><td>1</td><td><a href='profile.php?action=show&uid=82'>小川</a></td></tr>
         <tr><td>2</td><td>远山</td></tr><tr><td>3</td><td>半夏</td></tr></table>"""
     "/faq.php" -> viewerMenu + """<div class=kfaq_body><p>摄影交流版规</p><p>分享自己的作品时，欢迎附上拍摄参数。转载前请征得作者同意。</p></div>"""
