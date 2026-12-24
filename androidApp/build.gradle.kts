@@ -3,6 +3,19 @@ plugins {
     alias(libs.plugins.composeCompiler)
 }
 
+// CI archives include the count because git history is absent after extraction.
+val archivedCount = rootProject.file("version-code.txt")
+val hasGit = rootProject.file(".git").exists()
+fun gitRevision(vararg options: String) = providers.exec {
+    workingDir(rootProject.projectDir)
+    commandLine("git", *options)
+}.standardOutput.asText.get().trim()
+val commitCount = when {
+    hasGit && gitRevision("rev-parse", "--is-shallow-repository") == "false" -> gitRevision("rev-list", "--count", "HEAD").toInt()
+    !hasGit && archivedCount.isFile -> archivedCount.readText().trim().toInt()
+    else -> null
+}
+
 android {
     namespace = "app.kf.mobile"
     compileSdk {
@@ -14,14 +27,27 @@ android {
         applicationId = "app.kf.mobile"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.compileSdk.get().toInt()
-        versionCode = 5
-        versionName = "1.0.0"
+        versionCode = commitCount ?: 1
+        versionName = "1.1.0"
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
     }
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+// A shallow development checkout may run Debug but must not create a misleading Release.
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    val count = commitCount
+    doFirst { check(count != null && count > 5) { "Release requires full Git history or version-code.txt from the source archive" } }
 }
 
 dependencies {

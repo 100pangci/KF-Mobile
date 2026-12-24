@@ -25,6 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/build-tools
       - name: Build unsigned Release and matching source
@@ -35,7 +36,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir staging
           cp androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk staging/unsigned.apk
-          git archive --format=zip -o staging/source.zip HEAD
+          git archive --format=zip --add-virtual-file="version-code.txt:$(git rev-list --count HEAD)" -o staging/source.zip HEAD
           cd staging
           sha256sum unsigned.apk source.zip > SHA256SUMS.txt
           echo "bundle=unsigned-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
