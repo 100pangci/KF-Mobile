@@ -399,9 +399,18 @@ internal object WriteForms {
                 destination(refreshUrl.matchEntire(refresh.attr("content").trim())?.groupValues?.get(1).orEmpty())
             }
         }
-        val box = doc.select(".k_msgbox .k_msgbox_txt").singleOrNull()
+        val boxes = doc.select(".k_msgbox .k_msgbox_txt")
+        if (boxes.size > 1) return Receipt.Unknown
+        val box = boxes.singleOrNull()
+        if (box != null && (box.closest(".k_flr,.rightboxa,.k_msg_read,blockquote,form,.signature") != null ||
+                box.invisible() || box.parents().any { it.invisible() })) return Receipt.Unknown
         val text = (box?.text() ?: doc.text()).trim()
         if (text.length > 400 || (box == null && doc.body().children().isNotEmpty())) return Receipt.Unknown
+        if (box != null && ForumParser.owner(doc) == uid && doc.select(".k_msgbox").size == 1) {
+            val notice = text.trimEnd('。', '！', '!')
+            if (op == Mail && notice in setOf("短消息发送成功", "消息发送成功", "私信发送成功", "短消息已发送")) return Receipt.Accepted
+            if (op.post && notice in setOf("帖子已提交，等待审核", "回复已提交，等待审核", "发帖成功，请等待审核")) return Receipt.Moderated
+        }
         if (op.post && box != null && ForumParser.owner(doc) == uid &&
             text in setOf("发帖成功", "回复成功", "编辑成功", "发表成功", "修改成功")) {
             doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
@@ -413,7 +422,7 @@ internal object WriteForms {
             "无权操作", "权限不足", "没有权限", "无权访问" -> Receipt.Rejected(Problem.Denied)
             "操作过于频繁", "访问过于频繁", "操作频繁", "操作过于频繁，请稍后再试" -> Receipt.Rejected(Problem.Busy)
             "积分不足", "贡献不足", "余额不足", "KFB不足", "KFB 不足" -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
-            "标题不能为空", "内容过短", "没有选择主题分类" -> Receipt.Rejected(Problem.FormChanged, "站点拒绝了标题、分类或正文，请核对表单。")
+            "标题不能为空", "内容过短", "没有选择主题分类", "附件过大", "附件格式不允许" -> Receipt.Rejected(Problem.FormChanged, text)
             "用户不存在", "收件人不存在" -> Receipt.Rejected(Problem.Denied, "站点未找到目标用户。")
             else -> Receipt.Unknown
         }

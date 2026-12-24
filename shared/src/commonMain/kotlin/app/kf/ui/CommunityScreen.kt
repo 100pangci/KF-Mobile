@@ -201,7 +201,7 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
             if (page.recipient != null || page.searchableMember != null) item {
                 FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (page.recipient != null) FilledTonalButton({ reader.composer.open(Target(Operation.Mail, member = page.recipient)) }) {
-                        Glyph(Symbol.Mail, size = 18); Spacer(Modifier.width(7.dp)); Text("写私信")
+                        Glyph(Symbol.Mail, size = 18); Spacer(Modifier.width(7.dp)); Text(if (route.section == Section.Message) "回复私信" else "写私信")
                     }
                     if (page.searchableMember != null) OutlinedButton({ reader.searchForum(ForumQuery(member = page.searchableMember)) }) {
                         Glyph(Symbol.Search, size = 18); Spacer(Modifier.width(7.dp)); Text("用户主题")
@@ -366,6 +366,9 @@ private fun CommunityHeader(section: Section, page: CommunityPage) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (member) { Avatar(page.title, 58); Spacer(Modifier.width(14.dp)) }
+            if (section == Section.Message && page.detail.isNotBlank()) {
+                Avatar(page.detail, 42); Spacer(Modifier.width(12.dp))
+            }
             if (bank || section in setOf(Section.Growth, Section.Progress, Section.Account)) {
                 Glyph(if (bank) Symbol.Bank else Symbol.Trophy, size = 26, tint = if (bank) c.success else c.warning)
                 Spacer(Modifier.width(12.dp))

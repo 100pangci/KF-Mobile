@@ -17,6 +17,17 @@ internal const val sentBox = viewerMenu + """<a class=k_msg_tab_on href='message
     <td>远山</td><td><a href='profile.php?action=show&uid=82'>小川</a></td><td>周六</td><td>否</td></tr></table></form>"""
 
 class AccountActionsTest {
+    @Test fun onlyOneVisibleAccountScopedMailNoticeProvesAcceptanceAndNeverDelivery() {
+        val notice = "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功！</div></div>"
+        assertEquals(Receipt.Accepted, WriteForms.receipt(Operation.Mail, viewerMenu + notice, 71))
+        for (html in listOf(notice, viewerMenu + notice + notice, viewerMenu + "<blockquote>$notice</blockquote>",
+            viewerMenu + "<div hidden>$notice</div>", viewerMenu + notice.replace("成功", "成功但出错"),
+            viewerMenu + "<div class=k_msg_read_body>$notice</div>")) {
+            assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Mail, html, 71))
+        }
+        assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Transfer, viewerMenu + notice, 71))
+        assertEquals(Receipt.Moderated, WriteForms.receipt(Operation.Reply, viewerMenu + notice.replace("短消息发送成功", "回复已提交，等待审核"), 71))
+    }
     private fun api(engine: MockEngine) = ForumClient(Session(), {}, HttpClient(engine) { followRedirects = false }).apply { bindOwner(71) }
 
     @Test fun favoritesNeedTheIntendedTopicAndCategoryOrAnEntireListForRemoval() = runTest {

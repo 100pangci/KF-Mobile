@@ -25,6 +25,9 @@ internal class Composer(
 ) {
     private val current = MutableStateFlow<Editing?>(null)
     val state = current.asStateFlow()
+    private val feedback = MutableStateFlow<String?>(null)
+    val message = feedback.asStateFlow()
+    fun dismissMessage() { feedback.value = null }
     private var prepared: Prepared? = null
     private var loading: Job? = null
     private var saving: Job? = null
@@ -234,13 +237,18 @@ internal class Composer(
             if (outcome !is Receipt.Rejected) {
                 try { repository.invalidate(target) } catch (e: Exception) { warn(e.problem()) }
             }
+            val complete = outcome == Receipt.Confirmed || outcome == Receipt.Accepted || outcome == Receipt.Moderated
             val pending = outcome == Receipt.Unknown || !save(active.draft,
-                remove = outcome == Receipt.Confirmed || !target.operation.writing, resolve = true)
+                remove = complete || !target.operation.writing, resolve = true)
             current.value = active.copy(receipt = if (pending) Receipt.Unknown else outcome,
                 extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,
                 draft = active.draft.copy(pending = pending), saved = pending || target.operation.writing && outcome != Receipt.Confirmed, saveIssue = false)
-            if (!pending && outcome == Receipt.Confirmed) {
-                if (target.operation == Operation.Buy || form.verifiedPost != null) close()
+            if (!pending && complete) {
+                changed = false
+                if (outcome == Receipt.Moderated) feedback.value = "已提交，等待版主审核"
+                if (target.operation == Operation.Mail) feedback.value = if (outcome == Receipt.Accepted)
+                    "论坛已受理私信，暂时无法确认送达" else "已发送，副本已保存到发件箱"
+                if (target.operation == Operation.Buy || target.operation.writing || form.verifiedPost != null) close()
                 confirmed(target, form.verifiedPost)
             }
         }

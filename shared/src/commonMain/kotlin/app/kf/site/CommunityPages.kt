@@ -189,7 +189,7 @@ internal object CommunityPages {
     private fun message(doc: Document): CommunityPage {
         val item = doc.select(".k_msg_read").singleOrNull() ?: ForumParser.fail(doc)
         val body = item.selectFirst(".k_msg_read_body") ?: ForumParser.fail(doc)
-        val contact = item.select(".k_msg_read_ops a[href]").mapNotNull { a ->
+        val contact = item.select(".k_msg_read_ops a[href]").filter { it.closest(".k_msg_read_body,blockquote,[hidden]") == null }.mapNotNull { a ->
             a.attr("href").route("message.php")?.takeIf { it.only("action", "touid") && it.parameters["action"] == "write" }
                 ?.number("touid")?.let { MemberRef(it) }
         }.singleOrNull()

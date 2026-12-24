@@ -177,13 +177,14 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                             if (op == Buy) Button(composer::checkPurchase, enabled = !edit.loading && !edit.sending) { Text("重新检查解锁状态") }
                             OutlinedButton({ confirm = true }, enabled = !edit.loading && !edit.sending) { Text(action) }
                         }
+                        Receipt.Accepted, Receipt.Moderated -> Unit
                         Receipt.Confirmed -> Row(verticalAlignment = Alignment.CenterVertically) {
                             Glyph(Symbol.Check, size = 20, tint = colors.success)
-                            Text("已重新读取并核对站内状态", Modifier.padding(start = 8.dp), color = colors.success)
+                            Text("已完成", Modifier.padding(start = 8.dp), color = colors.success)
                         }
                         is Receipt.Rejected -> {
                             Text(receipt.reason ?: receipt.problem.message, color = MaterialTheme.colorScheme.error)
-                            OutlinedButton(composer::prepare) { Text("重新读取表单") }
+                            OutlinedButton(composer::prepare) { Text("继续修改") }
                         }
                         null -> Unit
                     }
@@ -267,8 +268,6 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                     if (op == Mail) CheckRow("保存到站内发件箱", draft.saveCopy, !locked) {
                         composer.edit(draft.copy(saveCopy = it))
                     }
-                    if (op == Mail && !locked) Text(if (draft.saveCopy) "发送前后会读取发件箱，并核对新增的已发送副本。" else
-                        "不保留副本时，发送后需要自行核对结果。", style = MaterialTheme.typography.bodySmall)
                     if (op.post && !compact) {
                         val show = advanced
                         Row(Modifier.fillMaxWidth().clickable { advanced = !show }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
