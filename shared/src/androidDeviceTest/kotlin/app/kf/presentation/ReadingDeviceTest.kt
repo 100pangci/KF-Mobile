@@ -34,10 +34,12 @@ class ReadingDeviceTest {
         ui.waitUntil(12_000) { 2L in reader.library.data.value.confirmedBookmarks && !reader.favoriteSync.state.value.busy }
         assertEquals(1, forum.bookmarkWrites.get())
         assertNull(reader.composer.state.value)
+        val added = forum.inventoryReads.get()
         ui.onNodeWithContentDescription("取消收藏").performClick()
         ui.waitUntil(12_000) { reader.favorites.value.isEmpty() && !reader.favoriteSync.state.value.busy }
         assertEquals(2, forum.bookmarkWrites.get())
         assertTrue(forum.saved.isEmpty())
+        assertEquals(2, forum.inventoryReads.get() - added, "removal must share one inventory and its action, then verify once")
     }
 
     @Test fun logoutAndDeleteRequireSeparateConfirmationsAndHideTopicTitles() {

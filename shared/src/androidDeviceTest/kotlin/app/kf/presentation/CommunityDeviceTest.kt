@@ -122,6 +122,65 @@ class CommunityDeviceTest {
         assertEquals(0, forum.submissions.get())
     }
 
+    private fun writeMessage(reader: Reader, copy: Boolean) {
+        ui.onNodeWithContentDescription("写私信").performClick(); editor(reader)
+        ui.onNodeWithText("收件人").performTextReplacement("小川")
+        ui.onNodeWithText("标题").performTextInput("星空")
+        ui.onNodeWithText("正文").performTextInput("周末一起出发")
+        if (copy) ui.onNode(isToggleable()).performScrollTo().performClick()
+        ui.onNodeWithText("发送").performClick()
+        ui.onNodeWithText("确认提交").assertDoesNotExist()
+    }
+
+    @Test fun defaultMailLeavesEditorOnScopedAcceptanceWithoutSavingOrOpeningMessages() {
+        val actions = java.util.concurrent.CopyOnWriteArrayList<String>()
+        forum.mailboxFixture = { action ->
+            actions += action ?: "submit"
+            when (action) {
+                "write" -> app.kf.site.mailExample.replace("value=小川", "")
+                null -> app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功！</div></div>"
+                else -> null
+            }
+        }
+        val reader = open()
+        ui.onNodeWithText("消息").performClick(); panel(reader, Section.Inbox)
+        writeMessage(reader, copy = false)
+        ui.waitUntil(12_000) { reader.composer.state.value?.sending != true }
+        assertEquals(listOf(false), forum.copyChoices.toList())
+        assertEquals(listOf("receivebox", "write", "submit"), actions.toList())
+        assertEquals(0, forum.detailReads.get())
+        assertFalse(reader.composer.state.value?.draft?.pending == true, "default mail remained pending after one accepted POST")
+        assertNull(reader.composer.state.value)
+        ui.onNodeWithText("周六观星的集合时间").assertIsDisplayed()
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+    }
+
+    @Test fun imageReplyFindsNewPostAndDoesNotDownloadVerifiedBodyAgain() {
+        val first = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+            <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山路上的风景</div></div>"""
+        val reply = """<div class=k_flr id=pid43><div class=k_flr_no data-no=1></div>
+            <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
+            <div class=k_flr_body>山间的日落<img src='attachment/2026/43.png' data-aid='73'></div></div>"""
+        forum.customPage = { _, _ -> if (forum.submissions.get() == 0) first else first + reply }
+        val reader = open { _, receive -> receive(Upload("png", fixturePng("/dusk.png"))) }
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
+        ui.onNodeWithText("正文").performTextInput("山间的日落")
+        ui.onNodeWithContentDescription("完整编辑").performClick()
+        ui.onNodeWithText("添加附件").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("附件 1 预览").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("发送").performClick()
+        ui.waitUntil(20_000) { reader.composer.state.value?.sending != true && !reader.reading.state.value.busy }
+        assertEquals(1, forum.submissions.get())
+        assertEquals(PostId.Reply(43), reader.journey.session?.destination?.position?.post)
+        ui.onNodeWithText("山间的日落").assertIsDisplayed()
+        assertEquals(3, forum.readRequests.size)
+        assertNull(reader.composer.state.value)
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+    }
+
     @Test fun confirmedMailUpdatesTrackingAndRefreshesTheSameOutboxOnlyWhenVisible() {
         val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
         forum.mailboxFixture = { action ->
@@ -140,15 +199,11 @@ class CommunityDeviceTest {
         val outbox = checkNotNull(reader.navigation.value.panel)
         ui.onNodeWithText("跟踪").performClick(); panel(reader, Section.Tracking)
         val tracking = checkNotNull(reader.navigation.value.panel)
-        ui.onNodeWithContentDescription("写私信").performClick(); editor(reader)
-        ui.runOnIdle {
-            val draft = checkNotNull(reader.composer.state.value).draft
-            reader.composer.edit(draft.copy(title = "星空", body = "周末一起出发", recipient = "小川", saveCopy = true))
-            reader.composer.send(accepted = true)
-        }
+        writeMessage(reader, copy = true)
         ui.waitUntil(12_000) { tracking.state.value.version == 2 }
         assertEquals(1, outbox.state.value.version)
-        ui.runOnIdle { reader.composer.close() }
+        assertNull(reader.composer.state.value)
+        assertEquals(listOf(true), forum.copyChoices.toList())
         ui.onNodeWithText("发件箱").performClick()
         ui.waitUntil(12_000) { outbox.state.value.version == 2 }
         assertSame(outbox, reader.navigation.value.panel)
