@@ -37,8 +37,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/** Offline measurements receive only phase durations, never routes or account data. */
+internal enum class RequestPhase { Queue, Throttle, Network, Parse, Persist }
 
 internal class ForumClient(
     private val session: Session,
@@ -50,8 +52,23 @@ internal class ForumClient(
             requestTimeoutMillis = 25_000
         }
     },
+    private val observe: ((RequestPhase, Long) -> Unit)? = null,
 ) : AutoCloseable {
-    private val access = Mutex()
+    private inline fun <T> measure(phase: RequestPhase, work: () -> T): T {
+        val report = observe ?: return work()
+        val start = TimeSource.Monotonic.markNow()
+        try { return work() } finally { report(phase, start.elapsedNow().inWholeNanoseconds) }
+    }
+
+    private inner class Queue {
+        private val mutex = Mutex()
+        suspend inline fun <T> withLock(block: () -> T): T {
+            measure(RequestPhase.Queue) { mutex.lock() }
+            try { return block() } finally { mutex.unlock() }
+        }
+    }
+    private val access = Queue()
+    private suspend fun saveSession() = measure(RequestPhase.Persist) { persist(session.encode()) }
     private var owner: Long? = null
     private class ResultLink(val query: ForumQuery, val address: String)
     private val searches = linkedMapOf<SearchCursor, ResultLink>()
@@ -110,7 +127,7 @@ internal class ForumClient(
                 currentCoroutineContext().ensureActive()
                 if (owner != uid) throw ForumFailure(Problem.Expired)
                 if (cursor != null) searches.remove(cursor)
-                persist(session.encode())
+                saveSession()
                 loaded
             } catch (e: ForumFailure) { throttled(e) }
         }
@@ -177,7 +194,7 @@ internal class ForumClient(
                 }
             } else route.address()
             val result = request(address) { CommunityPages.parse(route, it, uid) }
-            persist(session.encode())
+            saveSession()
             result
         }
     }
@@ -228,7 +245,7 @@ internal class ForumClient(
                     verifiedOwner = observed
                 }
             }
-            persist(session.encode())
+            saveSession()
             if (key is PageKey.Read && page is ForumPage.Reading && !page.title.isNullOrBlank() && verifiedOwner != null && verifiedOwner == owner) {
                 for (post in page.posts) {
                     val amount = post.controls.price ?: continue
@@ -249,7 +266,7 @@ internal class ForumClient(
             if (target.operation == Operation.Edit && target.member?.uid != uid) throw ForumFailure(Problem.Denied)
             if (target.operation == Operation.Buy) prices.remove(target)?.takeUnless { it.refreshNeeded() }?.let { return@withLock it }
             val ready = fetchForm(target, uid)
-            persist(session.encode())
+            saveSession()
             ready.bind(this@ForumClient)
         }
     }
@@ -276,7 +293,7 @@ internal class ForumClient(
                     .mapValues { it.value.bind(this@ForumClient) }
                 Inventory(page, actions)
             }
-            persist(session.encode())
+            saveSession()
             snapshot
         }
     }
@@ -379,10 +396,10 @@ internal class ForumClient(
                 return@withLock Receipt.Rejected(e.problem, "无法核实原主题，回复尚未发送。")
             } else null
             val send = form.consume(draft, extras)
-            session.awaitRequestSlot()
+            measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
             currentCoroutineContext().ensureActive()
             if (owner != uid) throw ForumFailure(Problem.Expired)
-            beforeSend()
+            measure(RequestPhase.Persist) { beforeSend() }
             currentCoroutineContext().ensureActive()
             prepared.dispatched = true
             var returned: PostLink? = null
@@ -413,7 +430,7 @@ internal class ForumClient(
             try {
                 val verified = confirmState(draft, extras, uid, returned, sentBefore, before, prepared)
                 if (verified) {
-                    try { persist(session.encode()) } catch (e: Exception) {
+                    try { saveSession() } catch (e: Exception) {
                         currentCoroutineContext().ensureActive()
                         prepared.partial = (prepared.partial ?: "操作已完成") + "。本机登录状态未能保存"
                     }
@@ -529,19 +546,21 @@ internal class ForumClient(
 
     private suspend fun <T> request(address: String, body: OutgoingContent? = null, referer: String = ROOT,
                                     mutation: Boolean = false, reserved: Boolean = false, redirect: ((String) -> T?)? = null, parse: (String) -> T): T {
-        if (!reserved) session.awaitRequestSlot()
+        if (!reserved) measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
         else session.markDispatch()
         val response = try {
-            http.request(address) {
-                header(HttpHeaders.Accept, "text/html")
-                // Keep the site representation consistent across native targets.
-                header(HttpHeaders.UserAgent, "KFReader/0.1 (Kotlin Multiplatform)")
-                header(HttpHeaders.Referrer, referer)
-                session.header().takeIf { it.isNotEmpty() }?.let { header(HttpHeaders.Cookie, it) }
-                if (body != null) {
-                    method = HttpMethod.Post
-                    header(HttpHeaders.Origin, ROOT.dropLast(1))
-                    setBody(body)
+            measure(RequestPhase.Network) {
+                http.request(address) {
+                    header(HttpHeaders.Accept, "text/html")
+                    // Keep the site representation consistent across native targets.
+                    header(HttpHeaders.UserAgent, "KFReader/0.1 (Kotlin Multiplatform)")
+                    header(HttpHeaders.Referrer, referer)
+                    session.header().takeIf { it.isNotEmpty() }?.let { header(HttpHeaders.Cookie, it) }
+                    if (body != null) {
+                        method = HttpMethod.Post
+                        header(HttpHeaders.Origin, ROOT.dropLast(1))
+                        setBody(body)
+                    }
                 }
             }
         } catch (e: IOException) {
@@ -565,11 +584,11 @@ internal class ForumClient(
             else -> throw ForumFailure(Problem.Changed)
         }
         // A rejected page must not mutate even the in-memory credentials used by the next request.
-        val html = try { response.bodyAsText() } catch (e: IOException) {
+        val html = try { measure(RequestPhase.Network) { response.bodyAsText() } } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
             throw ForumFailure(Problem.Offline)
         }
-        val result = parse(html)
+        val result = measure(RequestPhase.Parse) { parse(html) }
         currentCoroutineContext().ensureActive()
         if (!mutation || result == Receipt.Confirmed) {
             session.receive(response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
