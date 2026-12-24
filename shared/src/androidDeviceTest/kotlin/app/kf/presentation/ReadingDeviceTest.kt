@@ -221,6 +221,26 @@ class ReadingDeviceTest {
         assertEquals(before, floorPositions())
     }
 
+    @Test fun refreshingASinglePageReactivatesPagingWithoutMovingTheVisibleReply() {
+        forum.pageCount = 1
+        val (reader, _) = openTopic()
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(9)
+        ui.waitForIdle()
+        val y = top(9)
+        assertTrue(9 in visibleNumbers())
+        assertEquals(listOf(1), forum.readRequests.toList())
+        assertNull(reader.reading.state.value.next)
+        forum.pageCount = 2
+        refresh(reader)
+        ui.waitUntil(10_000) {
+            val state = reader.reading.state.value
+            !state.busy && state.pages.map { it.number } == listOf(1, 2)
+        }
+        assertEquals(1, reader.reading.state.value.focus)
+        assertEquals(listOf(1, 1, 2), forum.readRequests.toList())
+        assertEquals(y, top(9), 1f)
+    }
+
     @Test fun evictingAndPrependingWholePagesKeepsTheSamePixelAndHitsCache() {
         forum.pageCount = 7
         val (reader, _) = openTopic()

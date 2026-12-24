@@ -120,19 +120,30 @@ private fun TrackWindow(list: LazyListState, lines: List<Line<*>>, loader: PageL
     val anchor = remember(list) { Anchor() }
     val keys = remember(lines) { lines.map { AnchorKey(it.key, it.row?.floorKey) } }
     SideEffect { anchor.update(list, lines, keys) }
+    // A single page with no neighbors already has the only possible focus. Keep anchoring
+    // on refresh, but don't collect every scroll layout until a paging link appears.
+    if (load.pages.size == 1 && load.previous == null && load.next == null) return
     LaunchedEffect(list, lines, loader, load.loading, load.failures) {
         snapshotFlow {
             val layout = list.layoutInfo
-            val visible = layout.visibleItemsInfo
             // A layout from the previous frame can still contain the old page indices.
-            if (layout.totalItemsCount != lines.size || visible.any { lines.getOrNull(it.index)?.key != it.key }) {
-                return@snapshotFlow null
+            if (layout.totalItemsCount != lines.size) return@snapshotFlow null
+            var first = -1
+            var last = -1
+            var low = Int.MAX_VALUE
+            var high = Int.MIN_VALUE
+            for (item in layout.visibleItemsInfo) {
+                val line = lines.getOrNull(item.index) ?: return@snapshotFlow null
+                if (line.key != item.key) return@snapshotFlow null
+                if (line.kind != Kind.Row) continue
+                if (first < 0) first = item.index
+                last = item.index
+                // Expanded pinned rows need not be in page order.
+                low = minOf(low, line.page)
+                high = maxOf(high, line.page)
             }
-            val rows = visible.filter { lines[it.index].kind == Kind.Row }
-            val first = rows.firstOrNull()?.index ?: return@snapshotFlow null
-            val last = rows.last().index
-            val pages = rows.minOf { lines[it.index].page }..rows.maxOf { lines[it.index].page }
-            Viewport(lines[first].page, pages, first <= 3, last >= lines.lastIndex - 3)
+            if (first < 0) return@snapshotFlow null
+            Viewport(lines[first].page, low..high, first <= 3, last >= lines.lastIndex - 3)
         }.filterNotNull().collect { viewport ->
             loader.viewport(viewport.first, viewport.pages)
             if (viewport.nearStart && (list.lastScrolledBackward || !viewport.nearEnd)) {
