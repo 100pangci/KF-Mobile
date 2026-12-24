@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,6 +52,47 @@ internal fun ReadingNotice(reader: Reader, topic: Topic, session: ReadingSession
 private enum class Action { Page, Floor, Author, Images, Typography }
 
 @Composable
+internal fun ReadingDock(reader: Reader, topic: Topic, save: (Appearance) -> Unit) {
+    val session = reader.journey.session ?: return
+    val load by reader.reading.state.collectAsStateWithLifecycle()
+    val page = load.value ?: return
+    val board = page.controls.replyBoard?.takeIf { reader.viewer != null }
+    val floor by session.visibleFloor.collectAsStateWithLifecycle()
+    val compact by session.compactBar.collectAsStateWithLifecycle()
+    val colors = MaterialTheme.colorScheme
+    var action by remember { mutableStateOf<Action?>(null) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = .5.dp)
+        Row(Modifier.widthIn(max = 690.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Surface(onClick = {
+                if (board != null) reader.composer.open(Target(Operation.Reply, board, topic.ref)) else action = Action.Typography
+            }, color = colors.surfaceContainerLow, shape = MaterialTheme.shapes.medium, modifier = Modifier.weight(1f)) {
+                Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Glyph(if (board != null) Symbol.Edit else Symbol.Size, if (board != null) "快捷回复" else "调整排版", 19, colors.onSurfaceVariant)
+                    if (LocalDensity.current.fontScale < 1.7f) Text(if (board == null) "阅读排版" else "回复主题…",
+                        Modifier.padding(start = 9.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Row(Modifier.clickable(onClickLabel = "跳楼") { action = Action.Floor }.heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Glyph(Symbol.List, "定位楼层", 19)
+                Text(when (floor) { 0 -> "首楼"; null -> "定位"; else -> "#${floor}" }, Modifier.padding(start = 5.dp),
+                    style = MaterialTheme.typography.labelLarge)
+            }
+            if (load.focus > 1 || page.next != null || load.pages.size > 1) {
+                IconButton({ action = Action.Page }) { Glyph(Symbol.Read, "选择页码", 21) }
+            }
+            if (compact || load.focus > 1 || (floor ?: 0) > 0) {
+                IconButton({ reader.journey.page(1) }) { Glyph(Symbol.Up, "回到顶部", 21) }
+            }
+        }
+    }
+    action?.let { ReadingDialog(reader, topic, save, it) { action = null } }
+}
+
+@Composable
 internal fun ReadingActions(reader: Reader, topic: Topic, save: (Appearance) -> Unit) {
     val journey = reader.journey
     val session = journey.session ?: return
@@ -67,7 +109,7 @@ internal fun ReadingActions(reader: Reader, topic: Topic, save: (Appearance) -> 
             DropdownMenuItem({ Text("跳页") }, { expanded = false; dialog = Action.Page }, enabled = available)
             DropdownMenuItem({ Text("跳楼") }, { expanded = false; dialog = Action.Floor }, enabled = available)
             val last = load.pages.mapNotNull { it.data.last }.distinct().singleOrNull()
-            DropdownMenuItem({ Text(if (last != null && last.page >= load.pages.last().number) "直达末页" else "已加载内容末尾") },
+            DropdownMenuItem({ Text(if (last != null && last.page >= load.pages.last().number) "直达末页" else "跳到当前末楼") },
                 { expanded = false; journey.end() }, enabled = available)
             if (author != null && available) DropdownMenuItem({ Text("只看楼主 · 已加载") },
                 { expanded = false; dialog = Action.Author })
@@ -92,17 +134,24 @@ internal fun ReadingActions(reader: Reader, topic: Topic, save: (Appearance) -> 
                 { expanded = false; reader.refreshEntry(topic) })
         }
     }
-    val action = dialog ?: return
+    dialog?.let { ReadingDialog(reader, topic, save, it) { dialog = null } }
+}
+
+@Composable
+private fun ReadingDialog(reader: Reader, topic: Topic, save: (Appearance) -> Unit, action: Action, dismiss: () -> Unit) {
+    val journey = reader.journey
+    val load by reader.reading.state.collectAsStateWithLifecycle()
+    val author = journey.session?.original?.value
     if (action == Action.Images) {
-        ImageSettings(reader) { dialog = null }
+        ImageSettings(reader, dismiss)
     } else if (action == Action.Typography) {
-        AlertDialog(onDismissRequest = { dialog = null }, title = { Text("字号与行距") },
+        AlertDialog(onDismissRequest = dismiss, title = { Text("字号与行距") },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) { TypeControls(save) } },
-            confirmButton = { TextButton({ dialog = null }) { Text("完成") } })
+            confirmButton = { TextButton(dismiss) { Text("完成") } })
     } else if (action == Action.Author) {
-        if (author == null || !available) return
+        if (author == null || load.pages.isEmpty()) return
         val posts = load.pages.postRows().rows.filter { it.item.authorId == author }
-        AlertDialog(onDismissRequest = { dialog = null }, title = { Text("只看楼主 · 已加载") },
+        AlertDialog(onDismissRequest = dismiss, title = { Text("只看楼主 · 已加载") },
             text = {
                 if (posts.isEmpty()) Text("已加载的页面中暂无可确认的楼主回复。")
                 else LazyColumn(Modifier.heightIn(max = 420.dp)) {
@@ -110,7 +159,7 @@ internal fun ReadingActions(reader: Reader, topic: Topic, save: (Appearance) -> 
                         val key = load.pages.first { it.number == row.page }.key as PageKey.Read
                         val post = row.item
                         Column(Modifier.fillMaxWidth().clickable(enabled = post.id != null || post.number != null) {
-                            dialog = null
+                            dismiss()
                             if (post.id != null) journey.follow(PostLink(key, post.id), topic.title)
                             else post.number?.let(journey::floor)
                         }.padding(vertical = 12.dp)) {
@@ -120,22 +169,22 @@ internal fun ReadingActions(reader: Reader, topic: Topic, save: (Appearance) -> 
                         }
                     }
                 }
-            }, confirmButton = { TextButton({ dialog = null }) { Text("关闭") } })
+            }, confirmButton = { TextButton(dismiss) { Text("关闭") } })
     } else {
         var value by remember(action) { mutableStateOf("") }
         val page = action == Action.Page
         val known = journey.knownPages().sorted()
         val number = value.toIntOrNull()
         val valid = number != null && (!page || number in known)
-        AlertDialog(onDismissRequest = { dialog = null }, title = { Text(if (page) "跳页" else "跳楼") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        AlertDialog(onDismissRequest = dismiss, title = { Text(if (page) "跳页" else "跳楼") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(if (page) "可用页码  ${known.joinToString("、", limit = 16)}" else "只在当前主题已加载和已缓存的页面中查找。")
                 OutlinedTextField(value, { value = it.filter { c -> c in '0'..'9' }.take(10) },
                     label = { Text(if (page) "页码" else "楼号") }, singleLine = true,
                     isError = value.isNotEmpty() && !valid, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-            } }, dismissButton = { TextButton({ dialog = null }) { Text("取消") } },
-            confirmButton = { TextButton({
-                dialog = null
+            } }, dismissButton = { TextButton(dismiss) { Text("取消") } },
+            confirmButton = { Button({
+                dismiss()
                 if (number != null) { if (page) journey.page(number) else journey.floor(number) }
             }, enabled = valid) { Text("前往") } })
     }

@@ -38,6 +38,15 @@ internal fun fixtureResults(page: Int) = buildString {
 
 internal fun communityFixture(url: Url): String = when (url.encodedPath) {
     "/post.php" -> if (url.parameters["action"] == "modify") editExample else newExample.replace("fid value=1", "fid value=${url.parameters["fid"]}")
+        .let { form ->
+            val action = url.parameters["action"]
+            if (action != "reply" && action != "quote") form else {
+                val reply = form.replace("value=new", "value=$action").replace("tid value=0", "tid value=${url.parameters["tid"]}")
+                    .replace(Regex("<select name=p_type>.*?</select>"), "")
+                if (action == "reply") reply else reply.replace("</textarea>", "[quote]沿着山脊走到日落，刚好赶上！[/quote]</textarea>")
+                    .replace("</form>", "<input type=hidden name=pid value=tpc><input type=hidden name=article value=0></form>")
+            }
+        }
         .replace("</form>", "<div class=ped_facebox><div id=smiliebox></div></div></form>") +
         "<script src='data/bbscache/face.js'></script><script>var imgpath = '0000000000';</script>"
     "/data/bbscache/face.js" -> (1..12).joinToString("\n") { "face[${it + 9}]=['em/em${it.toString().padStart(2, '0')}.gif',''];" }

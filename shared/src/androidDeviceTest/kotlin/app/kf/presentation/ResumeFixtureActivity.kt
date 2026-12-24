@@ -20,6 +20,7 @@ import app.kf.domain.Section
 import app.kf.domain.Target
 import app.kf.site.ForumClient
 import app.kf.site.Samples
+import app.kf.site.viewerMenu
 import app.kf.ui.AndroidKfApp
 import app.kf.ui.LocalMediaClient
 import io.ktor.client.HttpClient
@@ -41,6 +42,7 @@ class ResumeFixtureActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        holder.offline = intent.getBooleanExtra("offlineExample", false)
         if (savedInstanceState == null && intent.getBooleanExtra("communityExamples", false)) holder.showExamples()
         setContent { CompositionLocalProvider(LocalMediaClient provides holder.images.client) {
             AndroidKfApp(holder.model, onDarkChanged = { dark ->
@@ -62,12 +64,13 @@ class ResumeFixtureActivity : ComponentActivity() {
 
 class FixtureModel(app: Application) : AndroidViewModel(app) {
     internal val images = OfflineImages()
+    @Volatile var offline = false
     private val network = app.getSystemService(ConnectivityManager::class.java)!!
     private val files = AndroidFiles(app)
     private val returning = files.hasSessionData()
     val model = ForumModel(viewModelScope, files) { session, persist ->
         val engine = MockEngine { request ->
-            if (network.activeNetwork == null) throw IOException("Offline fixture")
+            if (offline || network.activeNetwork == null) throw IOException("Offline fixture")
             if (request.url.encodedPath == "/search.php") return@MockEngine respond(fixtureResults(if (request.method == HttpMethod.Post) 1 else 2))
             if (request.method == HttpMethod.Post && request.url.encodedPath != "/login.php") return@MockEngine respond("结果待核对")
             when (request.url.encodedPath) {
@@ -76,8 +79,11 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
                     headers = headersOf(HttpHeaders.SetCookie, "sample=fixture; Secure; Max-Age=3600; Path=/"))
                 "/index.php" -> respond("<div class=topmenuo><a href='profile.php?action=show&amp;uid=71'>我的资料</a></div>" + fixtureHome + fixtureSearch)
                 "/thread.php" -> respond(fixtureControls(request.url.parameters["fid"]!!.toLong()) + fixtureListing)
-                "/read.php" -> respond(fixturePage(request.url.parameters["tid"]!!.toLong(),
-                    request.url.parameters["page"]?.toInt() ?: 1, returning))
+                "/read.php" -> {
+                    val tid = request.url.parameters["tid"]!!.toLong()
+                    val original = fixturePage(tid, request.url.parameters["page"]?.toInt() ?: 1, returning)
+                    respond(if (tid == 4L) dailyReading else original)
+                }
                 else -> respond(communityFixture(request.url))
             }
         }
@@ -104,6 +110,18 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
         reader.show(Section.Drafts)
     }
 }
+
+internal val dailyReading = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=4&fid=1'>回复</a></div>""" +
+    MEDIA_PAGE.replace("<a class=k_flr_name>远山", "<a class=k_flr_name href='profile.php?action=show&uid=82'>远山")
+        .replace("<a class=k_flr_name>云岚", "<a class=k_flr_name href='profile.php?action=show&uid=83'>云岚")
+        .replace("<div class=k_flr_body>沿着", """<div class=k_floormenu><a href='post.php?action=quote&fid=1&tid=4&pid=tpc&article=0'>引用</a></div><div class=k_flr_body>沿着""")
+        .replace("不可执行", "拍摄地点") + """
+        <div class=k_flr id=pid46><div class=k_flr_no data-no=2></div><a class=k_flr_name>小川</a>
+        <span class=k_flr_time>昨天 20:30</span><div class=k_flr_body>第一张的云层太美了。你用的是哪支镜头？</div></div>
+        <div class=k_flr id=pid47><div class=k_flr_no data-no=3></div><a class=k_flr_name href='profile.php?action=show&uid=82'>远山</a>
+        <span class=k_flr_time>昨天 21:16</span><div class=k_flr_body><fieldset><legend>Quote: <a href='#pid46'>小川</a></legend>你用的是哪支镜头？</fieldset>
+        这次只带了一支 35mm 定焦，下面是我记下的参数。<pre>ISO 200    f/5.6\n1/80 s     35 mm</pre>下山的时候天已经黑了，路边几户人家刚点起灯。回头看，山脊上还有最后一点橙色。</div></div>
+        """.replace("\\n", "\n")
 
 private data class SampleTopic(val title: String, val author: String, val board: String, val time: String)
 

@@ -66,6 +66,23 @@ class MediaDeviceTest {
 
     private fun external() = images.paths.filterNot { it.startsWith("/000/post/") }
 
+    @Test fun draggingDownAtFitClosesOnlyTheGalleryAndKeepsTheAnchor() {
+        val reader = start()
+        ui.onAllNodesWithText("加载图片")[0].performClick()
+        waitFor(hasContentDescription("预览图片"))
+        val anchor = ui.onNodeWithText("第一张 · 暮色").fetchSemanticsNode().positionInRoot.y
+        ui.onNodeWithContentDescription("预览图片").performClick()
+        val image = ui.onNodeWithContentDescription("大图")
+        image.performTouchInput { doubleClick() }
+        image.performTouchInput { swipeDown() }
+        ui.onNodeWithText("200%").assertIsDisplayed().performClick()
+        image.performTouchInput { swipeDown() }
+        ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("大图").fetchSemanticsNodes().isEmpty() }
+        assertEquals(anchor, ui.onNodeWithText("第一张 · 暮色").fetchSemanticsNode().positionInRoot.y)
+        assertEquals(listOf("/dusk.png"), external())
+        assertEquals(forum.topic.ref, reader.navigation.value.topic?.ref)
+    }
+
     @Test fun savingAnOriginalRequiresFreshConsentAndReportsTheDestinationResult() {
         var writes = 0
         start(export = { file, bytes, report ->

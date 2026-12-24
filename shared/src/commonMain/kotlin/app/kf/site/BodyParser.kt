@@ -28,7 +28,7 @@ private fun Element.invisible() = hasAttr("hidden") || attr("aria-hidden").trim(
 private fun Element.excluded() = tagName() in ignored || invisible() || classNames().any { it in excludedClasses }
 
 /** Never use Element.text() as a fallback. It also descends into hidden elements and controls. */
-private fun Element.visibleLabel(): String {
+private fun Element.visibleLabel(preformatted: Boolean = false): String {
     val nodes = ArrayDeque<Node>()
     nodes.add(this)
     return buildString {
@@ -37,7 +37,7 @@ private fun Element.visibleLabel(): String {
                 is TextNode -> append(node.getWholeText())
                 is Element -> if (!node.excluded()) {
                     when (node.tagName()) {
-                        "br" -> append(' ')
+                        "br" -> append(if (preformatted) '\n' else ' ')
                         // At the DOM limit, a caption is the only safe fallback for a container.
                         "fieldset", "details" -> node.children().firstOrNull {
                             it.tagName() == "legend" || it.tagName() == "summary"
@@ -47,10 +47,11 @@ private fun Element.visibleLabel(): String {
                 }
             }
         }
-    }.replace(whitespace, " ").trim()
+    }.let { if (preformatted) it.replace('\uFFFC', '\uFFFD').trim('\n', '\r') else it.replace(whitespace, " ").trim() }
 }
 
-private data class Format(val strike: Boolean = false, val link: BodyLink? = null)
+private data class Format(val strike: Boolean = false, val link: BodyLink? = null,
+                          val bold: Boolean = false, val italic: Boolean = false, val code: Boolean = false)
 
 private class Body(private val level: Int) {
     private val blocks = mutableListOf<Block>()
@@ -90,11 +91,12 @@ private class Body(private val level: Int) {
         breaks = 0
         val start = text.length
         text.append(part)
-        if (format.strike || format.link != null) {
+        if (format.strike || format.link != null || format.bold || format.italic || format.code) {
             val previous = spans.lastOrNull()
-            if (previous != null && previous.end == start && previous.strike == format.strike && previous.link == format.link) {
+            if (previous != null && previous.end == start && previous.strike == format.strike && previous.link == format.link &&
+                previous.bold == format.bold && previous.italic == format.italic && previous.code == format.code) {
                 spans[spans.lastIndex] = previous.copy(end = text.length)
-            } else spans.add(InlineSpan(start, text.length, format.strike, format.link))
+            } else spans.add(InlineSpan(start, text.length, format.strike, format.link, format.bold, format.italic, format.code))
         }
     }
 
@@ -106,6 +108,12 @@ private class Body(private val level: Int) {
         val tag = node.tagName()
         if (depth >= MAX_DOM_DEPTH) {
             characters(node.visibleLabel(), Format())
+            return
+        }
+        if (tag == "pre" && node.select("fieldset,details,img,a").isEmpty()) {
+            flush()
+            val code = node.visibleLabel(preformatted = true)
+            if (code.isNotBlank()) blocks.add(Block.Text(code, preformatted = true))
             return
         }
         if (tag == "br") {
@@ -131,6 +139,9 @@ private class Body(private val level: Int) {
 
         val format = when {
             tag == "a" -> parent.copy(link = node.attr("href").trim().bodyLink())
+            tag == "strong" || tag == "b" -> parent.copy(bold = true)
+            tag == "em" || tag == "i" -> parent.copy(italic = true)
+            tag == "code" -> parent.copy(code = true)
             tag == "del" || tag == "s" || tag == "strike" || strikeStyle.containsMatchIn(node.attr("style")) ->
                 parent.copy(strike = true)
             else -> parent

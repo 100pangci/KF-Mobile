@@ -1,6 +1,7 @@
 package app.kf.ui
 
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -43,7 +44,13 @@ fun AndroidKfApp(
     val palette = if (Build.VERSION.SDK_INT >= 31 && appearance.dynamic) {
         if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else null
-    WithAttachmentPicker {
-        KfApp(model, palette, appearance, { appearance = it; store.write(it) }, Build.VERSION.SDK_INT >= 31, handleBack)
+    val share: (String) -> Unit = remember(context) {
+        { text ->
+            val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+            context.startActivity(Intent.createChooser(intent, "分享本楼文字"))
+        }
     }
+    CompositionLocalProvider(LocalShare provides share) { WithAttachmentPicker {
+        KfApp(model, palette, appearance, { appearance = it; store.write(it) }, Build.VERSION.SDK_INT >= 31, handleBack)
+    } }
 }

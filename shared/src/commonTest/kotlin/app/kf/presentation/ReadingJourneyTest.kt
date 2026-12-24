@@ -331,7 +331,7 @@ class ReadingJourneyTest {
         assertEquals(listOf(first), f.calls)
         f.journey.end()
         runCurrent()
-        assertTrue(f.journey.session!!.message.value!!.contains("已加载内容末尾"))
+        assertEquals("已跳到目前能看到的最后一楼，可能还有下一页", f.journey.session!!.message.value)
         assertTrue(f.journey.session!!.destination.atEnd)
         assertEquals(1, f.state.focus)
         f.repo.store(target, page(target).copy(last = target))

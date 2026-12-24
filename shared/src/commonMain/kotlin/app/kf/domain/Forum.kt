@@ -47,6 +47,7 @@ sealed interface Block {
     /** Emoticons occupy an object replacement character at their position in the text. */
     @Serializable data class Text(
         val value: String, val emoticons: List<String> = emptyList(), val spans: List<InlineSpan> = emptyList(),
+        val preformatted: Boolean = false,
     ) : Block
     /** `value` and the two standalone link types remain readable in older page snapshots. */
     @Serializable data class Quote(
@@ -63,7 +64,8 @@ sealed interface Block {
 
 /** Sorted non-overlapping ranges in Text.value, before expanding the object placeholders. */
 @Serializable
-data class InlineSpan(val start: Int, val end: Int, val strike: Boolean = false, val link: BodyLink? = null)
+data class InlineSpan(val start: Int, val end: Int, val strike: Boolean = false, val link: BodyLink? = null,
+                      val bold: Boolean = false, val italic: Boolean = false, val code: Boolean = false)
 
 @Serializable
 sealed interface BodyLink {
