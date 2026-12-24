@@ -325,13 +325,17 @@ class ComposerTest {
         val target = Target(Operation.Buy, topic = TopicRef(2, "abc"), post = PostId.Original, floor = 0)
         val store = Store()
         var payments = 0
+        var reads = 0
         var available = false
         val engine = MockEngine { req -> when (req.url.encodedPath) {
             "/hack.php" -> respond(bankExample)
-            "/read.php" -> when {
-                payments == 0 -> respond(buyExample)
-                available -> respond(buyExample.substringBefore("<input type=button") + "</legend>路线已解锁</fieldset></div></div>")
-                else -> throw IOException("simulated interruption")
+            "/read.php" -> {
+                reads++ // MockEngine omits throwing handlers from requestHistory.
+                when {
+                    payments == 0 -> respond(buyExample)
+                    available -> respond(buyExample.substringBefore("<input type=button") + "</legend>路线已解锁</fieldset></div></div>")
+                    else -> throw IOException("simulated interruption")
+                }
             }
             "/job.php" -> {
                 payments++
@@ -345,18 +349,20 @@ class ComposerTest {
             val editor = backgroundScope.editor(store, api)
             editor.open(target); editor.ready(); editor.send(true); editor.send(true)
             assertEquals(Receipt.Paid, editor.ready().receipt)
+            assertEquals(3, reads)
             assertTrue(store.records.attempts.single().paid)
             assertTrue(store.records.drafts.isEmpty())
             editor.close()
             val next = backgroundScope.editor(store, api)
             next.open(target); assertEquals(Receipt.Paid, next.ready().receipt)
+            assertEquals(4, reads)
             next.send(true)
             available = true
             next.checkPurchase(); next.checkPurchase()
             next.state.first { it == null }
             assertEquals(1, payments)
             assertTrue(store.records.attempts.isEmpty())
-            assertEquals(5, engine.requestHistory.count { it.url.encodedPath == "/read.php" })
+            assertEquals(5, reads)
         }
     }
 }
