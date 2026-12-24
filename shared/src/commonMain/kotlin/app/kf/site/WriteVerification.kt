@@ -24,15 +24,20 @@ internal fun unlocked(html: String, uid: Long, target: Target, price: Int?): Boo
 
 private val formatting = Regex("""\[/?(?:b|i|u|s|strike|font|color|backcolor|size|url|align|center|code|quote)(?:=[^]\r\n]*)?]""", RegexOption.IGNORE_CASE)
 private val spaces = Regex("[\\s\\u00a0]+")
-private val smile = Regex("""\[s:([1-9][0-9]{0,2})]""")
+private val smile = Regex("""\[s:([1-9][0-9]{0,2})]""", RegexOption.IGNORE_CASE)
 private fun String.normal() = replace(spaces, " ").trim()
 
 /** Compare the full rendered text, including ordered emoticons. A substring or quoted text alone is insufficient. */
 internal fun Post.matchesBody(draft: Draft, faces: Map<Int, String>): Boolean {
     if (draft.files != 0 || content.isEmpty()) return false
     val quoted = draft.target.operation == Operation.Quote
+    if (quoted) {
+        val quote = content.firstOrNull() as? Block.Quote ?: return false
+        if (quote.target?.post != null && quote.target.post != draft.target.post) return false
+        if (quote.target?.page != null && quote.target.page.topic.id != draft.target.topic?.id) return false
+    }
     val raw = if (quoted) draft.body.substringAfterLast("[/quote]", "") else draft.body
-    val parts = if (quoted && content.first() is Block.Quote) content.drop(1) else content
+    val parts = if (quoted) content.drop(1) else content
     if (parts.any { it !is Block.Text }) return false
     val actual = parts.filterIsInstance<Block.Text>().joinToString("\n") { it.value }.normal()
     if (actual.isBlank()) return false

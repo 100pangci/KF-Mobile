@@ -44,6 +44,7 @@ internal class OfflineForum : AutoCloseable {
     val resultPages = java.util.concurrent.atomic.AtomicInteger()
     val saved = java.util.concurrent.CopyOnWriteArraySet<Long>()
     val bookmarkWrites = java.util.concurrent.atomic.AtomicInteger()
+    val purchases = java.util.concurrent.atomic.AtomicInteger()
     private fun savedPage() = buildString {
         append(app.kf.site.viewerMenu)
         append("<div class=k_fav><div class=k_fav_sub>收藏主题 ${saved.size} 篇</div><form method=post action='profile.php?action=favor&'>")
@@ -60,6 +61,11 @@ internal class OfflineForum : AutoCloseable {
     private fun newModel() = ForumModel(scope, files) { session, persist ->
         val engine = MockEngine { request ->
             if (request.url.encodedPath == "/login.php") loginRequests.incrementAndGet()
+            if (community && request.url.encodedPath == "/job.php") {
+                check(request.url.parameters["action"] == "buytopic" && request.url.parameters["pid"] == "tpc")
+                purchases.incrementAndGet()
+                return@MockEngine respond("操作完成")
+            }
             if (request.url.encodedPath == "/kf_tidfavor.php") {
                 bookmarkWrites.incrementAndGet()
                 saved.add(request.url.parameters["tid"]!!.toLong())

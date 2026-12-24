@@ -395,9 +395,8 @@ internal object WriteForms {
         if (op.post) {
             val refresh = doc.select("meta[http-equiv][content]").singleOrNull { it.attr("http-equiv").equals("refresh", true) }
             val link = refresh?.let { refreshUrl.matchEntire(it.attr("content").trim())?.groupValues?.get(1) }
-            if (link != null && link.route("read.php") != null) {
+            if (link != null) {
                 destination(link)
-                return Receipt.Unknown
             }
         }
         val box = doc.select(".k_msgbox .k_msgbox_txt").singleOrNull()

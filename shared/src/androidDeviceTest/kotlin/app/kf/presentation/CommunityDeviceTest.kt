@@ -33,6 +33,46 @@ class CommunityDeviceTest {
         reader.navigation.value.panel?.let { it.route.section == section && it.state.value.page != null } == true
     }
 
+    @Test fun purchaseHasOneAmountButtonAndReplacesTheGateInTheSameReadingSession() {
+        val locked = app.kf.site.buyExample
+        val unlocked = locked.substringBefore("<input type=button") + "</legend>日落观景路线</fieldset></div></div>"
+        forum.customPage = { _, _ -> if (forum.purchases.get() == 0) locked else unlocked }
+        val reader = open()
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        val session = reader.journey.session
+        ui.onNodeWithText("购买前核对 · 10 KFB").performClick(); editor(reader)
+        ui.onNodeWithText("提交").assertDoesNotExist()
+        assertEquals(0, forum.purchases.get())
+        ui.onNodeWithText("支付 10 KFB").assertIsEnabled().performClick()
+        ui.waitUntil(20_000) { reader.composer.state.value == null && reader.reading.state.value.value?.posts?.singleOrNull()?.controls?.price == null }
+        ui.onNodeWithText("日落观景路线", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("购买后可见本内容").assertDoesNotExist()
+        assertSame(session, reader.journey.session)
+        assertEquals(1, forum.purchases.get())
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+    }
+
+    @Test fun sendingOneQuickReplyLocatesTheNewFloorAfterAnAmbiguousReceipt() {
+        val start = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+            <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山路上的风景</div></div>"""
+        val response = """<div class=k_flr id=pid42><div class=k_flr_no data-no=1></div>
+            <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a><div class=k_flr_body>晚风和<b>星星</b></div></div>"""
+        forum.customPage = { _, _ -> if (forum.submissions.get() == 0) start else start + response }
+        val reader = open()
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
+        ui.onNodeWithText("正文").performTextInput("晚风和[b]星星[/b]")
+        ui.onNodeWithText("发送").performClick()
+        ui.waitUntil(20_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(42) && !reader.reading.state.value.busy }
+        ui.onNodeWithText("晚风和星星").assertIsDisplayed()
+        assertEquals(1, forum.submissions.get())
+        assertNull(reader.composer.state.value)
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+    }
+
     @Test fun keyboardSearchAndPagingHaveNoDialogOrDraftAndReturnWithoutReplaying() {
         val reader = open()
         ui.onNodeWithContentDescription("搜索").performClick()

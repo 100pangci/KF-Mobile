@@ -118,11 +118,11 @@ internal class PageLoader<T : ForumPage>(
 
     fun refresh() { keyAt(focus)?.let { request(it, force = true) } }
 
-    fun invalidate() {
+    fun invalidate(page: Int = focus) {
         invalidated = !active
         if (!active || throttled) return
-        val key = keyAt(focus) ?: return
-        cancel(focus)
+        val key = keyAt(page) ?: keyAt(focus) ?: return
+        cancel(key.page)
         request(key, force = true)
     }
     fun retry() = retry(focus)

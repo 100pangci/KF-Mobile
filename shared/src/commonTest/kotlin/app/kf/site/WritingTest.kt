@@ -212,6 +212,20 @@ class WritingTest {
         }
     }
 
+    @Test fun quotedMatchingRequiresTheIntendedFloorAndOrderedEmoticons() {
+        val quote = Target(Operation.Quote, 1, topic, post = PostId.Reply(8))
+        val draft = Draft(quote, body = "[quote]前文[/quote]\n[b]很漂亮[/b] [s:10][s:11]")
+        val table = parseEmoticons("0000000000", "face[10]=['em/em01.gif',''];\nface[11]=['em/em02.gif',''];")
+        val text = Block.Text("很漂亮 \uFFFC\uFFFC", table.values.toList())
+        val quoted = Block.Quote("前文", PostLink(null, quote.post))
+        val post = Post(9, "甲", null, listOf(quoted, text))
+        assertTrue(post.matchesBody(draft, table))
+        assertFalse(post.matchesBody(draft, emptyMap()))
+        assertFalse(post.copy(content = listOf(text)).matchesBody(draft, table))
+        assertFalse(post.copy(content = listOf(quoted, text.copy(emoticons = text.emoticons.reversed()))).matchesBody(draft, table))
+        assertFalse(post.matchesBody(draft.copy(target = quote.copy(post = PostId.Reply(7))), table))
+    }
+
     @Test fun aChangedPriceOrInsufficientBalanceStopsBeforeTheActionLink() = runTest {
         for (scenario in listOf("changed", "insufficient", "stable")) {
             var reads = 0

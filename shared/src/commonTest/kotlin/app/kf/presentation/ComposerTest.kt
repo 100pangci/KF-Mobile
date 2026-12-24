@@ -40,6 +40,32 @@ class ComposerTest {
     }
     private suspend fun Composer.ready() = state.first { it != null && !it.loading && !it.sending && it.restored }!!
 
+    @Test fun restoringAnUncertainPurchaseOnlyReadsTheOriginalFloorAndCannotReplayPayment() = runTest {
+        val buy = Target(Operation.Buy, topic = TopicRef(2, "abc"), post = PostId.Original, floor = 0)
+        val marker = Draft(buy, pending = true)
+        val store = Store().apply { records = AccountData(1, drafts = listOf(marker)) }
+        var html = buyExample
+        val engine = MockEngine { request ->
+            assertEquals("/read.php", request.url.encodedPath)
+            assertEquals(HttpMethod.Get, request.method)
+            respond(html)
+        }
+        api(engine).use { client ->
+            val editor = backgroundScope.editor(store, client)
+            editor.open(buy)
+            assertEquals(Receipt.Unknown, editor.ready().receipt)
+            editor.send(accepted = true)
+            assertEquals(listOf(marker), store.records.drafts)
+            html = buyExample.substringBefore("<input type=button") + "</legend>可读的新段落</fieldset></div></div>"
+            editor.checkPurchase()
+            editor.checkPurchase()
+            editor.state.first { it == null }
+            assertEquals(2, engine.requestHistory.size)
+            assertEquals(1, store.invalidations)
+            assertTrue(store.records.drafts.isEmpty())
+        }
+    }
+
     @Test fun aRestoredEditAndAChangedServerVersionEachRequireTheirOwnComparison() = runTest {
         val edit = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
         val draft = Draft(edit, body = "手机上改过的文字", category = "2")

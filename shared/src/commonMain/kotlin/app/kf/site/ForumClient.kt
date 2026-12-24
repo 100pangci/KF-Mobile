@@ -112,17 +112,27 @@ internal class ForumClient(
 
     internal class Login(val home: ForumPage.Home, val uid: Long?)
 
-    fun bindOwner(uid: Long?) { if (owner != uid) searches.clear(); owner = uid }
+    fun bindOwner(uid: Long?) {
+        if (owner != uid) {
+            searches.clear()
+            icons = null
+            blockedUntil = TimeSource.Monotonic.markNow()
+        }
+        owner = uid
+    }
     val viewer get() = owner
     private var icons: Pair<String, Map<Int, String>>? = null
 
     suspend fun emoticons(folder: String): Map<Int, String> = withContext(Dispatchers.Default) {
         access.withLock {
             if (owner == null) throw ForumFailure(Problem.UnknownOwner)
-            icons?.takeIf { it.first == folder }?.second ?: request(ROOT + FACE_INDEX) { parseEmoticons(folder, it) }
-                .also { icons = folder to it }
+            faceTable(folder)
         }
     }
+
+    private suspend fun faceTable(folder: String): Map<Int, String> =
+        icons?.takeIf { it.first == folder }?.second ?: request(ROOT + FACE_INDEX) { parseEmoticons(folder, it) }
+            .also { icons = folder to it }
 
     /** Resolve the site's page locator without handing redirects (or credentials) to the engine. */
     suspend fun resolveReply(topic: TopicRef, post: PostId.Reply): PageKey.Read = withContext(Dispatchers.Default) {
@@ -281,12 +291,18 @@ internal class ForumClient(
             } else null
             val send = form.consume(draft, extras)
             var returned: PostLink? = null
+            var invalidDestination = false
+            fun destination(location: String) {
+                if (!op.post) return
+                returned = location.writeDestination(draft)
+                invalidDestination = returned == null
+            }
             val result = try {
                 request(send.address, send.body, prepared.source, mutation = true, redirect = { location ->
-                    if (op.post) returned = location.writeDestination(draft)
+                    destination(location)
                     Receipt.Unknown
                 }) { html ->
-                    WriteForms.receipt(op, html, uid) { location -> returned = location.writeDestination(draft) }
+                    WriteForms.receipt(op, html, uid, ::destination)
                 }
             } catch (e: ForumFailure) {
                 when (e.problem) {
@@ -295,7 +311,7 @@ internal class ForumClient(
                     else -> Receipt.Unknown
                 }
             }
-            if (result != Receipt.Unknown) return@withLock result
+            if (result != Receipt.Unknown || invalidDestination) return@withLock result
             // After crossing the network boundary even a malformed verification page means unknown.
             try {
                 val verified = confirmState(draft, extras, uid, returned, sentBefore, before, prepared)
@@ -325,7 +341,8 @@ internal class ForumClient(
                 if (target.board == null || page.controls.replyBoard != target.board) return false
                 if (extras.packet.isNotBlank()) return false
                 val high = before?.posts?.mapNotNull { (it.id as? PostId.Reply)?.id }?.maxOrNull() ?: 0L
-                val faces = icons?.takeIf { it.first == prepared.defaults.smileRoot }?.second.orEmpty()
+                val faces = prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", ignoreCase = true) }
+                    ?.let { faceTable(it) }.orEmpty()
                 val post = page.posts.singleOrNull { candidate ->
                     candidate.authorId == uid && candidate.id != null && (returned?.post == null || returned.post == candidate.id) &&
                         (before == null || (candidate.id is PostId.Reply && candidate.id.id > high &&

@@ -17,6 +17,21 @@ class LibraryListTest {
     private val data = AccountData(1, bookmarks = listOf(a, b, c)).record(b, stop).record(a, stop)
     private val cache = CachedPages(setOf("r2:10:1", "r2:20:3", "r2:30:1"))
 
+    @Test fun onlyACompleteForumListCanRemoveAMirroredBookmarkAndItCannotRemoveLocalHistory() {
+        val old = Json.decodeFromString<AccountData>(Json.encodeToString(data))
+        val renamed = a.copy(title = "新版标题")
+        val merged = old.syncBookmarks(listOf(renamed, b, renamed), complete = true)
+        assertEquals(listOf(renamed, b, c), merged.bookmarks)
+        assertEquals(setOf(10L, 20L), merged.confirmedBookmarks)
+        val partial = merged.syncBookmarks(listOf(renamed), complete = false)
+        assertEquals(merged, partial)
+        val removed = partial.syncBookmarks(emptyList(), complete = true)
+        assertEquals(listOf(c), removed.bookmarks)
+        assertEquals(data.positions, removed.positions)
+        assertEquals(data.history, removed.history)
+        assertTrue(removed.confirmedBookmarks.isEmpty())
+    }
+
     @Test fun filterAndSortOnlyChangeTheDisplayedItems() {
         fun rows(q: String, mode: LibraryOrder = LibraryOrder.Recent, history: Boolean = false) = data.listTopics(history, q, mode, cache)
         assertEquals(listOf(a), rows(" alice "))
