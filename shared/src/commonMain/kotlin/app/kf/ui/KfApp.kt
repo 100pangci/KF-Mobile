@@ -253,6 +253,9 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             else IconButton(nav.panel::load) { Glyph(Symbol.Refresh, "刷新", 21) }
             IconButton({ reader.composer.open(Target(Operation.Mail)) }) { Glyph(Symbol.Write, "写私信", 22, colors.primary) }
         } else if (root) {
+            if (nav.tab == Tab.Account && reader.viewer != null) IconButton({ reader.composer.open(Target(Operation.Mail)) }) {
+                Glyph(Symbol.Write, "写私信", 22, colors.primary)
+            }
             if (nav.tab == Tab.Feed) IconButton({ reader.openLibrary() }) { Glyph(Symbol.Save, "收藏", 22) }
             IconButton({ reader.show(Section.Local) }, Modifier.size(48.dp)) { Glyph(Symbol.Search, "搜索", 22) }
         }

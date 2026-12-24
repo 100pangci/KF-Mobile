@@ -48,10 +48,12 @@ internal data class Attempt(val id: String, val target: Target, val creation: Dr
     }
 
     fun blocks(draft: Draft): Boolean {
-        if (!covers(draft.target)) return false
+        // Composing to the same recipient from their profile or from a blank form is one action.
+        val mail = target.operation == Operation.Mail && draft.target.operation == Operation.Mail
+        if (!covers(draft.target) && !mail) return false
         if (creation == null || packet || target.operation !in setOf(Operation.New, Operation.Mail, Operation.Reply, Operation.Quote)) return true
         return creation.body.trim() == draft.body.trim() && creation.title.trim() == draft.title.trim() &&
-            creation.recipient.trim() == draft.recipient.trim()
+            creation.recipient.trim().equals(draft.recipient.trim(), ignoreCase = true)
     }
 
     override fun toString() = "Attempt(${target.operation})"

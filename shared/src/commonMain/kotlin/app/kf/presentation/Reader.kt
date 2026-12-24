@@ -61,7 +61,7 @@ internal class Reader(
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
     val favoriteSync = FavoriteSync(scope, library, client, expired, ::warn)
-    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified, page ->
+    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified, page, outbox ->
         val current = route.value
         val profile = target.operation == Operation.Profile
         if (target.operation.post || profile) home.invalidate()
@@ -79,10 +79,12 @@ internal class Reader(
         if (target.operation == Operation.Mail || target.operation == Operation.DeleteMail) {
             val affected = if (target.operation == Operation.Mail) setOf(Section.Outbox, Section.Tracking) else setOf(target.box)
             // Keep each mailbox's page and position. A hidden list refreshes on return only.
-            mailboxes.filterKeys { it in affected }.values.forEach { it.invalidateMailbox() }
-            current.panel?.takeIf { it.route.section in affected }?.let {
-                if (it !== mailboxes[it.route.section]) it.invalidateMailbox()
-                it.load()
+            (mailboxes.values + listOfNotNull(current.panel)).distinct().filter { it.route.section in affected }.forEach { frame ->
+                if (frame.route.section == Section.Outbox && frame.route.page == 1 && outbox != null) frame.replaceMailbox(outbox)
+                else {
+                    frame.invalidateMailbox()
+                    if (frame === current.panel) frame.load()
+                }
             }
         } else if (target.operation in setOf(Operation.Move, Operation.Folder, Operation.Favorite, Operation.Unfavorite)) {
             favoriteSync.refresh()

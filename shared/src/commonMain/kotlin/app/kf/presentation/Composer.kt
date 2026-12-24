@@ -24,7 +24,7 @@ internal data class Editing(
 internal class Composer(
     private val scope: CoroutineScope, private val library: Library, private val repository: ForumRepository,
     private val client: ForumClient?, private val expired: () -> Unit, private val warn: (Problem) -> Unit,
-    private val confirmed: (Target, PostLink?, ForumPage.Reading?) -> Unit = { _, _, _ -> },
+    private val confirmed: (Target, PostLink?, ForumPage.Reading?, CommunityPage?) -> Unit = { _, _, _, _ -> },
 ) {
     private val current = MutableStateFlow<Editing?>(null)
     val state = current.asStateFlow()
@@ -201,7 +201,7 @@ internal class Composer(
                 try { repository.invalidate(target, unlocked) } catch (e: Exception) { warn(e.problem()) }
                 try { library.finish(attempt) } catch (e: Exception) { warn(e.problem()) }
                 current.value = null
-                confirmed(target, null, unlocked)
+                confirmed(target, null, unlocked, null)
             } catch (e: Exception) {
                 val issue = e.problem()
                 if (token != generation) return@launch
@@ -274,11 +274,14 @@ internal class Composer(
             if (complete) {
                 changed = false
                 if (outcome == Receipt.Moderated) feedback.value = "已提交，等待版主审核"
-                if (target.operation == Operation.Mail) feedback.value = if (outcome == Receipt.Accepted)
-                    "论坛已受理私信，暂时无法确认送达" else "已发送，副本已保存到发件箱"
+                if (target.operation == Operation.Mail) feedback.value = when {
+                    outcome == Receipt.Confirmed -> "已发送，副本已保存到发件箱"
+                    active.draft.saveCopy -> "论坛已受理私信，尚未确认发件副本"
+                    else -> "论坛已受理私信，暂时无法确认送达"
+                }
                 if (target.operation == Operation.Buy || target.operation.writing || form.verifiedPost != null) close()
                 form.partial?.let { feedback.value = it }
-                confirmed(target, form.verifiedPost, form.verifiedPage)
+                confirmed(target, form.verifiedPost, form.verifiedPage, form.verifiedOutbox)
             }
         }
     }

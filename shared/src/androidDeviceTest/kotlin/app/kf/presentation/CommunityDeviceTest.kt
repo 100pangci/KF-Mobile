@@ -158,6 +158,22 @@ class CommunityDeviceTest {
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 
+    @Test fun accountShortcutSendsExactlyOnceAndNeverOpensAMailbox() {
+        val actions = java.util.concurrent.CopyOnWriteArrayList<String>()
+        forum.mailboxFixture = { action ->
+            actions += action ?: "submit"
+            if (action == "write") app.kf.site.mailExample.replace("value=小川", "") else
+                app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功！</div></div>"
+        }
+        val reader = open()
+        ui.onNodeWithText("我的").performClick()
+        writeMessage(reader, copy = false)
+        ui.waitUntil(12_000) { reader.composer.state.value == null }
+        ui.onNodeWithText("我的社区").assertIsDisplayed()
+        assertEquals(listOf("write", "submit"), actions.toList())
+        assertEquals(listOf(false), forum.copyChoices.toList())
+    }
+
     @Test fun imageReplyFindsNewPostAndDoesNotDownloadVerifiedBodyAgain() {
         val first = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
@@ -192,7 +208,7 @@ class CommunityDeviceTest {
                 "sendbox" -> if (forum.submissions.get() == 1) app.kf.site.sentBox else app.kf.site.emptySentBox
                 "readsnd" -> app.kf.site.viewerMenu + """<div class=k_msg_read><div class=k_msg_read_tit>星空</div>
                     <div class=k_msg_read_body>周末一起出发</div></div>"""
-                null -> "已处理"
+                null -> app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功！</div></div>"
                 else -> null
             }
         }
@@ -204,13 +220,14 @@ class CommunityDeviceTest {
         val tracking = checkNotNull(reader.navigation.value.panel)
         writeMessage(reader, copy = true)
         ui.waitUntil(12_000) { tracking.state.value.version == 2 }
-        assertEquals(1, outbox.state.value.version)
+        assertEquals(2, outbox.state.value.version)
         assertNull(reader.composer.state.value)
         assertEquals(listOf(true), forum.copyChoices.toList())
         ui.onNodeWithText("发件箱").performClick()
         ui.waitUntil(12_000) { outbox.state.value.version == 2 }
         assertSame(outbox, reader.navigation.value.panel)
         ui.onNodeWithText("星空").assertIsDisplayed()
+        assertEquals(3, requests.count { it == "sendbox" }, "open, preflight and verification only")
         ui.runOnIdle { reader.composer.open(Target(Operation.DeleteMail, message = 14, box = Section.Outbox)) }
         editor(reader)
         ui.runOnIdle { reader.composer.send(accepted = true) }

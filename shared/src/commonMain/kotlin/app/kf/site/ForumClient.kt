@@ -388,7 +388,7 @@ internal class ForumClient(
                 }
             }
             if (invalidDestination || returned != null && result is Receipt.Rejected) return@withLock Receipt.Unknown
-            if (result != Receipt.Unknown && result != Receipt.Paid) return@withLock result
+            if (result != Receipt.Unknown && result != Receipt.Paid && !(result == Receipt.Accepted && draft.saveCopy)) return@withLock result
             // After crossing the network boundary even a malformed verification page means unknown.
             try {
                 val verified = confirmState(draft, extras, uid, returned, sentBefore, before, prepared)
@@ -474,13 +474,16 @@ internal class ForumClient(
             }
             Operation.Mail -> {
                 if (sentBefore == null || draft.recipient.isBlank() || draft.body.isBlank()) return false
-                val newCopy = sentCopies(uid).rows.singleOrNull { entry ->
+                val after = sentCopies(uid)
+                val newCopy = after.rows.singleOrNull { entry ->
                     entry.target?.id != null && entry.target.id !in sentBefore && entry.title == draft.title &&
                         entry.correspondent == draft.recipient && (target.member == null || target.member.uid == entry.member?.uid)
                 }?.target ?: return false
                 if (newCopy.section != Section.Message || newCopy.selector != "readsnd") return false
                 val copy = communityPage(newCopy)
-                copy.title == draft.title && copy.rows.singleOrNull()?.title?.trim() == draft.body.trim()
+                if (copy.title != draft.title || copy.rows.singleOrNull()?.title?.trim() != draft.body.trim()) return false
+                prepared.verifiedOutbox = after
+                true
             }
             Operation.DeleteMail -> {
                 val box = communityPage(CommunityRoute(target.box ?: return false))

@@ -42,6 +42,13 @@ internal class CommunityFrame(
         needsRefresh = true
     }
 
+    fun replaceMailbox(page: CommunityPage) {
+        check(route.section == Section.Outbox && route.page == 1)
+        cancel()
+        needsRefresh = false
+        current.value = CommunityState(page = page, version = current.value.version + 1)
+    }
+
     fun results(page: CommunityPage) { current.value = CommunityState(page = page) }
     fun restore(state: CommunityState, index: Int, offset: Int) {
         current.value = state.copy(loading = false, wait = 0, pagingPaused = state.pagingPaused || state.loading)
