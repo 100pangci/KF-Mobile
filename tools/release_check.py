@@ -9,6 +9,7 @@ import secrets
 import subprocess
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -77,15 +78,42 @@ def smoke(args):
     def adb(*cmd):
         return run('adb', '-s', args.serial, *cmd)
 
+    def find(label, tap=False):
+        for _ in range(6):
+            xml = adb('exec-out', 'uiautomator', 'dump', '/dev/tty')
+            if '</hierarchy>' not in xml:
+                time.sleep(1)
+                continue
+            root = ET.fromstring(xml.split('</hierarchy>', 1)[0] + '</hierarchy>')
+            for node in root.iter('node'):
+                if node.get('package') == PACKAGE and (label == node.get('content-desc') or label in node.get('text', '')):
+                    if tap:
+                        x, y, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+                        adb('shell', 'input', 'tap', str((x + right) // 2), str((y + bottom) // 2))
+                    return
+        raise ValueError('Offline fixture did not show ' + label)
+
     if adb('shell', 'getprop', 'ro.kernel.qemu') != '1' or 'package:' + PACKAGE in adb('shell', 'pm', 'list', 'packages').splitlines():
         raise ValueError('Requires an emulator without KF Mobile installed')
+    if args.seed:
+        manifest = run(TOOLS / 'aapt2', 'dump', 'badging', args.seed.resolve())
+        if not args.previous or "package: name='app.kf.mobile' versionCode='4'" not in manifest or 'android.permission.INTERNET' in manifest:
+            raise ValueError('Expected the offline upgrade fixture and previous Release')
+        if adb('shell', 'settings', 'get', 'global', 'airplane_mode_on') != '1' or adb('shell', 'settings', 'get', 'global', 'wifi_on') != '0':
+            raise ValueError('The upgrade emulator must remain offline with Wi-Fi off')
+    if args.previous:
+        previous = run(TOOLS / 'aapt2', 'dump', 'badging', args.previous.resolve())
+        if "package: name='app.kf.mobile' versionCode='5' versionName='1.0.0'" not in previous:
+            raise ValueError('Expected v1.0.0 as the upgrade source')
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
         key = Path(folder) / 'temporary.jks'
         env = dict(os.environ, KF_TEMP_PASS=secrets.token_hex(20))
         run('keytool', '-genkeypair', '-keystore', key, '-storepass:env', 'KF_TEMP_PASS', '-keypass:env', 'KF_TEMP_PASS',
             '-alias', 'localtest', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '2', '-dname', 'CN=Disposable KF Test', env=env)
-        for label, source in ([('previous', args.previous)] if args.previous else []) + [('release', APK)]:
+        for label, source in [('seed', args.seed), ('previous', args.previous), ('release', APK)]:
+            if not source:
+                continue
             signed = Path(folder) / (label + '.apk')
             run(SIGNER, 'sign', '--ks', key, '--ks-pass', 'env:KF_TEMP_PASS', '--out', signed, source.resolve(), env=env)
             run(SIGNER, 'verify', signed)
@@ -93,24 +121,37 @@ def smoke(args):
                 validate(signed)
             if 'Success' not in adb('install', '-r', signed):
                 raise ValueError('Installation failed')
+            if label == 'seed':
+                adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/app.kf.bench.BenchActivity')
+                find('山间游记 1', tap=True)
+                find('旅途记录 1 · 段落 0')
+                find('收藏到本机', tap=True)
+                find('取消收藏')
+                adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+                time.sleep(2)
+                continue
             for launch in range(2):
                 adb('shell', 'am', 'force-stop', PACKAGE)
                 result = adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/.MainActivity')
                 if 'Status: ok' not in result:
                     raise ValueError('Startup failed')
-                for _ in range(8):
-                    time.sleep(1)
-                    xml = adb('exec-out', 'uiautomator', 'dump', '/dev/tty')
-                    if '登录绯月' in xml and '用户名' in xml and PACKAGE in xml:
-                        break
+                if args.seed:
+                    find('社区动态')
+                    find('收藏', tap=True)
+                    find('我的收藏')
+                    find('山间游记 1', tap=True)
+                    find('旅途记录 1 · 段落 0')
                 else:
-                    raise ValueError('Login UI unavailable')
+                    find('登录绯月')
+                    find('用户名')
                 if not adb('shell', 'pidof', PACKAGE):
                     raise ValueError('App terminated')
                 print(label, launch + 1, re.findall('TotalTime: [0-9]+', result), flush=True)
             if label == 'release':
-                (args.out / 'release-login.png').write_bytes(subprocess.check_output(['adb', '-s', args.serial, 'exec-out', 'screencap', '-p']))
+                screen = 'release-offline.png' if args.seed else 'release-login.png'
+                (args.out / screen).write_bytes(subprocess.check_output(['adb', '-s', args.serial, 'exec-out', 'screencap', '-p']))
                 (args.out / 'smoke.json').write_text(json.dumps({'versionCode': count, 'unsigned': sha(APK),
+                    'offlineSeed': sha(args.seed) if args.seed else None,
                     'testSigned': sha(signed), 'previous': sha(args.previous) if args.previous else None,
                     'api': adb('shell', 'getprop', 'ro.build.version.sdk')}, indent=2) + '\n', encoding='utf8')
 
@@ -122,5 +163,6 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path, default=ROOT / '.local/release-check')
     parser.add_argument('--serial', default='')
     parser.add_argument('--previous', type=Path)
+    parser.add_argument('--seed', type=Path, help='Offline fixture APK built from the v1.0.0 export, requires --previous')
     options = parser.parse_args()
     (archive if options.action == 'archive' else smoke)(options)

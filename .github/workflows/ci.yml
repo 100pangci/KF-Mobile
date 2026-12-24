@@ -35,7 +35,9 @@ jobs:
           ./gradlew --continue :shared:check :shared:testAndroidHostTest
           :shared:compileCommonMainKotlinMetadata :shared:compileKotlinIosArm64
           :shared:compileKotlinIosSimulatorArm64 :shared:compileTestKotlinIosSimulatorArm64
-          :androidApp:check :androidApp:assembleDebug
+          :androidApp:check :androidApp:assembleDebug :androidApp:assembleRelease
+      - name: Verify optimized Release and index R8 diagnostics
+        run: python3 -B tools/release_check.py archive --out build/r8
       - name: Check Android host test counts
         if: ${{ !cancelled() && steps.host.outcome != 'skipped' }}
         run: python3 -B .github/scripts/test_summary.py host
@@ -70,6 +72,7 @@ jobs:
             shared/build/reports/tests/testAndroidHostTest/**
             */build/reports/lint-results*.html
             */build/reports/lint-results*.txt
+            build/r8/*.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: KF-Mobile-${{ steps.tools.outputs.id }}-debug
@@ -83,12 +86,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/build-tools
         id: tools
       # Release the compiler process before starting the accelerated VM on a two-core runner.
       - name: Build device test package
-        run: ./gradlew --no-daemon --max-workers=2 :shared:assembleAndroidDeviceTest
+        run: ./gradlew --no-daemon --max-workers=2 :shared:assembleAndroidDeviceTest :androidApp:assembleRelease
       - name: Reserve space for the API 36 system image and userdata
         if: runner.environment == 'github-hosted'
         run: |
@@ -144,6 +148,8 @@ jobs:
           timeout 120 adb shell cmd activity wait-for-broadcast-idle
           adb shell dumpsys power | grep -F 'mWakefulness=Awake'
           adb shell getprop ro.build.version.sdk | grep -w 36
+      - name: Smoke test actual R8 APK with a temporary test key on the empty AVD
+        run: python3 -B tools/release_check.py smoke --serial "$(adb get-serialno)" --out device-smoke
       - name: Run full Android device suite
         id: tests
         run: >-
@@ -160,4 +166,6 @@ jobs:
         with:
           name: device-${{ steps.tools.outputs.id }}
           retention-days: 7
-          path: shared/build/reports/androidTests/connected/**
+          path: |
+            shared/build/reports/androidTests/connected/**
+            device-smoke/smoke.json
