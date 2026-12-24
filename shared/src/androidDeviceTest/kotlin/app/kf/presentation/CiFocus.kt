@@ -6,7 +6,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-private val focusedAnr = Regex("""mCurrentFocus=Window\{[0-9a-fA-F]+ u0 Application Not Responding: ([a-zA-Z0-9._:]+)}""")
+private val focusedAnr = Regex("""mCurrentFocus=Window\{[0-9a-fA-F]+ u0 Application Not Responding: ([a-zA-Z0-9._:]+)\}""")
 
 // API 36 AppNotRespondingDialog sets this WindowManager title from the process name.
 // Seeing package "android" alone is not sufficient: Android also owns the dialog for a stalled test.
@@ -44,6 +44,8 @@ class CiFocusTest {
         assertEquals("unknown", owner(sequenceOf(window("com.android.systemui.other"))))
         assertEquals("unknown", owner(sequenceOf(system, test)))
         assertEquals("unknown", owner(sequenceOf(system.replace("u0", "u1"))))
+        assertEquals("unknown", owner(sequenceOf(system.dropLast(1))))
+        assertEquals("unknown", owner(sequenceOf(system + " unrelated")))
         assertEquals("unknown", owner(sequenceOf(system.replace("mCurrentFocus", "mLastFocus"))))
         assertEquals("unknown", owner(emptySequence()))
     }
