@@ -130,13 +130,12 @@ internal fun ScrollToTopOnReselect(list: LazyListState) {
 
 // Animate the incoming layer only. Never keep a second live viewport or media loader during a transition.
 @Composable
-internal fun Modifier.arrive(key: Any?, forward: Boolean = false): Modifier {
+internal fun Modifier.arrive(key: Any?): Modifier {
     val fraction = remember(key) { Animatable(.0f) }
-    LaunchedEffect(fraction) { fraction.animateTo(1f, tween(if (forward) 205 else 145)) }
+    LaunchedEffect(fraction) { fraction.animateTo(1f, tween(145)) }
     return graphicsLayer {
         alpha = .72f + .28f * fraction.value
-        if (forward) translationX = 22.dp.toPx() * (1f - fraction.value)
-        else translationY = 6.dp.toPx() * (1f - fraction.value)
+        translationX = 10.dp.toPx() * (1f - fraction.value)
     }
 }
 

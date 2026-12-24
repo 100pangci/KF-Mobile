@@ -52,7 +52,7 @@ internal fun FeedScreen(reader: Reader) {
     val state = states[selected]
     ScrollToTopOnReselect(state)
     FeedTabs(selected) { if (it == selected) state.requestScrollToItem(0) else selected = it }
-    LazyColumn(Modifier.fillMaxSize().arrive(selected to (stream != null)), state = state) {
+    LazyColumn(Modifier.fillMaxSize(), state = state) {
         if (shortcuts.isNotEmpty()) item("shortcuts") {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp)) {
                 for (board in shortcuts) Row(Modifier.clickable { reader.open(board) }.heightIn(min = 48.dp)

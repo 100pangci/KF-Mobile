@@ -122,13 +122,8 @@ private fun ReaderShell(
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
-            val route = when {
-                settings -> "settings"
-                nav.topic != null -> nav.step
-                nav.panel != null -> nav.panel.key
-                else -> boardKey ?: nav.tab.name
-            }
-            Column(Modifier.widthIn(max = if (nav.topic == null) 760.dp else 690.dp).fillMaxSize().arrive(route, !nav.atRoot || settings)) {
+            // Keep scroll containers in their final coordinates, including the very first frame on return.
+            Column(Modifier.widthIn(max = if (nav.topic == null) 760.dp else 690.dp).fillMaxSize()) {
                 if (!settings && (nav.topic != null || nav.panel == null && (nav.board != null || nav.tab == Tab.Feed || nav.tab == Tab.Boards))) {
                     val status = load
                     Box(Modifier.fillMaxWidth().height(2.dp)) {
@@ -224,7 +219,7 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
         val retry = !nav.atRoot && load.value != null && load.problem != null
         val paged = !nav.atRoot && (load.focus > 1 || load.next != null || load.pages.size > 1)
         if (!retry && !compact && !(paged && nav.topic != null && largeText)) {
-            Text(title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = if (nav.atRoot) 21.sp else 18.sp,
+            Text(title, Modifier.weight(1f).then(if (!root) Modifier.arrive(title) else Modifier), fontWeight = FontWeight.SemiBold, fontSize = if (nav.atRoot) 21.sp else 18.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         } else if (!retry) Spacer(Modifier.weight(1f))
         if (retry) {
