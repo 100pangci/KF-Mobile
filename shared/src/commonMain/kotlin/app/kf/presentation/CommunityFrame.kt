@@ -25,6 +25,7 @@ internal class CommunityFrame(
     private val current = MutableStateFlow(CommunityState())
     val state = current.asStateFlow()
     private var request: Job? = null
+    private var lookup: Job? = null
     private var generation = 0
     var keyword = ""
     var author = ""
@@ -55,20 +56,20 @@ internal class CommunityFrame(
     }
     fun more() { current.value = current.value.let { it.copy(limit = it.limit + 25) } }
 
-    fun resolve(topic: Topic, reply: PostId.Reply, open: (PageKey.Read) -> Unit) {
+    fun resolve(topic: Topic, reply: PostId.Reply, warn: (Problem) -> Unit, open: (PageKey.Read) -> Unit) {
         if (current.value.loading || client == null) return
-        cancel()
+        // A reply lookup must not replace a search error, restart its request or interrupt its cooldown.
         val token = generation
-        current.value = current.value.copy(loading = true, issue = null)
-        request = scope.launch {
+        current.value = current.value.copy(loading = true)
+        lookup = scope.launch {
             try {
                 val key = client.resolveReply(topic.ref, reply)
                 if (generation == token) open(key)
             } catch (e: Exception) {
                 val issue = e.problem()
                 if (token != generation) return@launch
-                current.value = current.value.copy(loading = false, issue = issue)
-                if (issue == Problem.Expired) expired()
+                current.value = current.value.copy(loading = false)
+                if (issue == Problem.Expired) expired() else warn(issue)
             }
         }
     }
@@ -130,6 +131,8 @@ internal class CommunityFrame(
 
     fun cancel() {
         generation++
+        lookup?.cancel()
+        lookup = null
         request?.cancel()
         request = null
         val old = current.value

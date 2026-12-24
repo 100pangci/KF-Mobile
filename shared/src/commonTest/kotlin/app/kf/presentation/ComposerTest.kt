@@ -109,7 +109,8 @@ class ComposerTest {
         var posts = 0
         val engine = MockEngine { request -> when {
             request.url.encodedPath == "/index.php" -> respond(searchExample)
-            request.method == HttpMethod.Post && ++posts == 1 -> respond(resultExample)
+            request.method == HttpMethod.Post && ++posts == 1 -> respond(resultExample.replace("sf=abc", "sf=abc&spid=42"))
+            request.url.encodedPath == "/read.php" && request.url.parameters["spid"] == "42" -> respond("", HttpStatusCode.Forbidden)
             else -> throw IOException("offline")
         } }
         api(engine).use { client ->
@@ -118,8 +119,19 @@ class ComposerTest {
             frame.remote(query)
             val rows = assertNotNull(frame.state.first { !it.loading }.page)
             val next = assertNotNull(rows.searchNext)
+            suspend fun failedLookup() {
+                val original = frame.state.value
+                val entry = rows.rows.single()
+                var warning: Problem? = null
+                frame.resolve(assertNotNull(entry.topic), assertNotNull(entry.reply), { warning = it }) { fail() }
+                assertEquals(original, frame.state.first { !it.loading })
+                assertEquals(Problem.Denied, warning)
+                assertEquals(1, posts)
+            }
+            failedLookup()
             frame.remote(query, next)
             assertSame(next, frame.state.first { !it.loading }.failedPage)
+            failedLookup()
             frame.remote(query)
             val failed = frame.state.first { !it.loading }
             assertSame(rows, failed.page)

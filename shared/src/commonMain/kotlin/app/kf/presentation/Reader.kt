@@ -207,7 +207,7 @@ internal class Reader(
 
     fun openReply(topic: Topic, id: PostId) {
         val panel = route.value.panel ?: return
-        if (id is PostId.Reply) panel.resolve(topic, id) { key ->
+        if (id is PostId.Reply) panel.resolve(topic, id, ::warn) { key ->
             if (route.value.panel === panel) {
                 panel.cancel()
                 journey.startAt(topic.copy(ref = key.topic), key, id)

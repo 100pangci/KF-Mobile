@@ -35,7 +35,10 @@ internal fun String.resultAddress(page: Int, previous: String? = null): String? 
 }
 
 internal fun searchResults(doc: Document, page: Int, previous: String?, issue: (Int, String) -> SearchCursor): CommunityPage? {
-    val message = doc.select(".k_msgbox .k_msgbox_txt").singleOrNull()?.text()?.trim()?.trimEnd('。', '！', '!', '.')
+    val notices = doc.select(".k_msgbox .k_msgbox_txt").filter { it.closest(".k_flr,.rightboxa,.k_msg_read_body") == null }
+    // Fee warnings can also mention the keyword, a cooldown or an empty result.
+    notices.forEach { it.requireFreeSearch() }
+    val message = notices.singleOrNull()?.text()?.trim()?.trimEnd('。', '！', '!', '.')
     if (message != null) {
         when {
             message in setOf("没有符合条件的主题", "未找到相关主题") || "没有匹配的内容" in message -> return CommunityPage()
@@ -43,7 +46,6 @@ internal fun searchResults(doc: Document, page: Int, previous: String?, issue: (
             "频繁" in message || "秒" in message && ("间隔" in message || "等待" in message || "稍后" in message || "秒后" in message) ->
                 throw ForumFailure(Problem.Busy, retryDelay.find(message)?.groupValues?.get(1)?.toIntOrNull())
             "关键字" in message || "关键词" in message -> throw ForumFailure(Problem.SearchInvalid)
-            searchCharge.containsMatchIn(message) -> throw ForumFailure(Problem.SearchFee)
             else -> ForumParser.fail(doc)
         }
     }

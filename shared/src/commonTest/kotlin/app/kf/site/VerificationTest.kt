@@ -177,6 +177,14 @@ class VerificationTest {
         assertTrue(assertNotNull(notice("没有匹配的内容")).rows.isEmpty())
         assertEquals(9, assertFailsWith<ForumFailure> { notice("查询频繁，请等待9秒") }.waitSeconds)
         assertEquals(Problem.SearchExpired, assertFailsWith<ForumFailure> { notice("搜索已过期") }.problem)
+        for (text in listOf("关键词搜索收费", "没有匹配的内容，继续搜索消耗 2 KFB", "请等待9秒，每次搜索扣除 3 KFB")) {
+            assertEquals(Problem.SearchFee, assertFailsWith<ForumFailure> { notice(text) }.problem)
+        }
+        assertEquals(Problem.SearchInvalid, assertFailsWith<ForumFailure> { notice("搜索不收费，请检查关键词") }.problem)
+        val paidNext = page.replace("<a href='$path'", "<a data-cost='2' href='$path'")
+        assertEquals(Problem.SearchFee, assertFailsWith<ForumFailure> {
+            searchResults(verifiedDocument(paidNext, 71), 1, null) { _, _ -> fail() }
+        }.problem)
         val charged = MockEngine { respond(searchExample.replace("</form>", "每次搜索扣除 3 KFB</form>")) }
         client(charged).use { api -> assertEquals(Problem.SearchFee, assertFailsWith<ForumFailure> { api.search(ForumQuery("night")) }.problem) }
         assertEquals(1, charged.requestHistory.size)
