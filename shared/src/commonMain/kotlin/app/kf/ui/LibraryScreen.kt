@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,18 +40,16 @@ private fun ago(timestamp: Long): String {
     }
 }
 
-private fun progress(topic: Topic, data: AccountData, cache: CachedPages): String {
+private fun progress(topic: Topic, data: AccountData, cache: CachedPages, separateAvailability: Boolean = false): String {
     val id = topic.ref.id
     val position = data.positions[id]
     val target = position?.page ?: 1
-    return buildList {
-        if (position != null) {
-            add("上次读到${position.label()}")
-            data.furthest[id]?.takeIf { it.label() != position.label() }?.let { add("最远${it.label()}") }
-            add(ago(position.updatedAt))
-        }
-        add("第 $target 页" + if (cache.includes(id, target)) "可离线阅读" else "需联网")
-    }.joinToString("  ·  ")
+    val availability = "第 $target 页" + if (cache.includes(id, target)) "可离线阅读" else "需联网"
+    if (position == null) return availability
+    val lastRead = listOfNotNull("上次读到${position.label()}",
+        data.furthest[id]?.takeIf { it.label() != position.label() }?.let { "最远${it.label()}" },
+        ago(position.updatedAt)).joinToString("  ·  ")
+    return lastRead + (if (separateAvailability) "\n" else "  ·  ") + availability
 }
 
 @Composable
@@ -59,19 +58,24 @@ internal fun ContinueReading(reader: Reader) {
     val cached by reader.cached.collectAsStateWithLifecycle()
     val topic = data.history.firstOrNull { it.topic.ref.id in data.positions }?.topic ?: return
     val colors = MaterialTheme.colorScheme
+    val large = LocalDensity.current.fontScale > 1.3f
     Surface(onClick = { reader.resume(topic) }, shape = MaterialTheme.shapes.medium,
         color = colors.surfaceContainerLow, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Glyph(Symbol.Read, size = 21, tint = colors.primary)
-            Spacer(Modifier.width(12.dp))
+            if (!large) {
+                Glyph(Symbol.Read, size = 21, tint = colors.primary)
+                Spacer(Modifier.width(12.dp))
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("继续阅读", color = colors.primary, style = MaterialTheme.typography.labelMedium)
-                    Text(topic.title, Modifier.padding(start = 9.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(topic.title, Modifier.padding(start = 9.dp), style = MaterialTheme.typography.titleSmall,
+                        maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text(progress(topic, data, cached), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(progress(topic, data, cached, separateAvailability = large), color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall)
             }
-            Glyph(Symbol.Next, size = 19)
+            if (!large) Glyph(Symbol.Next, size = 19)
         }
     }
 }

@@ -10,8 +10,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
@@ -199,6 +201,23 @@ class PreferencesDeviceTest {
         text("确认清空").performClick()
         ui.waitUntil(10_000) { data.value.positions.isEmpty() }
         assertEquals(1, data.value.bookmarks.size)
+    }
+
+    @Test fun resumeShowsTheWholeOfflineStatusAt320DpWithDoubleFontSize() {
+        val reader = start(narrow = true)
+        ui.runOnIdle {
+            reader.library.observed(forum.topic, ReadingPosition(11, 328, 0, 0, 0))
+            reader.library.flush()
+        }
+        ui.waitUntil(10_000) { reader.library.data.value.positions[forum.topic.ref.id]?.floor == 328 }
+        val layouts = mutableListOf<TextLayoutResult>()
+        val status = ui.onNodeWithText("第 11 页需联网", substring = true, useUnmergedTree = true)
+        status.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+        val layout = layouts.single()
+        assertTrue("上次读到第 328 楼" in layout.layoutInput.text.text)
+        assertFalse(layout.hasVisualOverflow)
+        assertFalse(layout.isLineEllipsized(layout.lineCount - 1))
+        assertTrue(forum.readRequests.isEmpty())
     }
 
     @Test fun skeletonOnlyOnFirstLoadAndCompactBarRetainsActionsOnNarrowDisplay() {

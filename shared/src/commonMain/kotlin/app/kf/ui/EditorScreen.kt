@@ -116,7 +116,13 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                     if (tools && inlineTools) Box(Modifier.weight(1f)) {
                         BodyTools(reader, value, form?.smileRoot != null, attach, ::change)
                     } else Column(Modifier.weight(1f)) {
-                        Text(if (preview) "本机预览" else op.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val title = when {
+                            preview -> if (large) "预览" else "本机预览"
+                            large && op == Reply -> "回复"
+                            large && op == Quote -> "引用"
+                            else -> op.label
+                        }
+                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (op.writing && !draft.pending && edit.receipt == null && !large && (edit.saved || composer.unsaved() != null)) {
                             Text(when { edit.saveIssue -> "保存失败"; edit.saved -> "本机草稿已保存"; else -> "正在保存草稿…" },
                                 color = if (edit.saveIssue) colors.error else colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
