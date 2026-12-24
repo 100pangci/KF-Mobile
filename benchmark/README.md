@@ -96,6 +96,18 @@ WHERE p.name = 'app.kf.mobile.bench' AND s.dur > 0 AND (
 GROUP BY thread_name, section
 ```
 
+### 检查顺序影响
+
+两版都保留完整四项测量。若相同旧版在不同轮次也出现较大波动，可在主流程结束后对滚动单独交叉复测。沿用同一目录中的 `test.apk`、`v3.apk` 和 `v4.apk`，事先核对版本、签名和两份 JSON 中的 `sha256`，不要重新打包。只使用没有安装这两个基准包的专用设备。
+
+1. 安装一次仪器包。按 v0.4、v0.3、v0.3、v0.4 顺序各做一组，每组都全新安装对应的 `app.kf.mobile.bench`，核对已安装文件的摘要。即使是连续的两组 v0.3，也要卸载自己刚装的基准目标后再装。
+2. 每组单独运行 `app.kf.benchmark.ReaderBenchmark#scrollTopic`，采用默认 10 次。用 `additionalTestOutputDir` 指定不同结果目录。可复用 [Device.instrument](run.py) 的参数。单项结束后先取回对应目录再移除目标包，最后清理本次安装的仪器包。
+3. 对照每组的环境字段、帧数、请求数和 10 份 Perfetto 轨迹。先分别比较前两组与后两组，再按版本合并两个组的原始帧重新计算分位数。超时占比用合并后的超时帧数除以总帧数。不要对两个组的 P95 或百分比直接取平均。
+
+同一次交叉复测可检查先后顺序和短时波动，不能控制宿主机调度、驱动或真实手机的发热。参见 [0.4 验证与性能记录](../docs/PHASE_4I.md)。
+
+### 堆转储
+
 只在独立测试包上分析堆。允许 `am dumpheap` 的测试系统可在 `run.py` 命令末尾加 `--heaps`。脚本在每版最后一个 PSS 采样结束后执行 `adb shell am dumpheap -g`，取回按版本命名的堆文件并删除设备副本。用 Android Studio 分别检查 `ReadingSession`、`ReadingViewport`、`ReadingMedia` 和 `ForumPage.Reading` 的实例及引用。前几项属于已离开的阅读路径，最后一项可能由页面仓库正常保留。堆文件只能在本机分析，检查完删除。
 
 ### 图片内存专项
