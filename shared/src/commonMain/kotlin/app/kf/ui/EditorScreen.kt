@@ -499,7 +499,7 @@ private fun Field(label: String, value: String, enabled: Boolean = true, secret:
 
 @Composable
 private fun CheckRow(label: String, value: Boolean, enabled: Boolean = true, update: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(value, enabled, Role.Checkbox, update).heightIn(min = 48.dp),
+    Row(Modifier.fillMaxWidth().toggleable(value, enabled = enabled, role = Role.Checkbox, onValueChange = update).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Checkbox(value, onCheckedChange = null, modifier = Modifier.padding(horizontal = 12.dp), enabled = enabled)
         Text(label)
