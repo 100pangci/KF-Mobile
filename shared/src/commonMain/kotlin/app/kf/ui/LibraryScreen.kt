@@ -81,7 +81,12 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
     val library = reader.library
     val data by library.data.collectAsStateWithLifecycle()
     val cached by reader.cached.collectAsStateWithLifecycle()
-    var history by rememberSaveable { mutableStateOf(false) }
+    var history by rememberSaveable(reader.libraryVisit) { mutableStateOf(reader.historyFirst) }
+    var visit by rememberSaveable { mutableIntStateOf(reader.libraryVisit) }
+    if (visit != reader.libraryVisit) {
+        history = reader.historyFirst
+        visit = reader.libraryVisit
+    }
     val bookmarks = rememberLazyListState()
     val visits = rememberLazyListState()
     var remove by remember { mutableStateOf<Set<Long>?>(null) }
@@ -144,15 +149,16 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
         if (history && !editing && !filtering) item("recording") {
             val recording = data.preferences.recordHistory
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ library.setRecording(!recording) }) { Text(if (recording) "暂停记录" else "恢复记录") }
+                TextButton({ library.setRecording(!recording) }) { Glyph(if (recording) Symbol.Hide else Symbol.History, size = 18); Spacer(Modifier.width(6.dp)); Text(if (recording) "暂停记录" else "恢复记录") }
                 Spacer(Modifier.weight(1f))
-                TextButton({ clearing = true }, enabled = data.history.isNotEmpty() || data.positions.isNotEmpty() || data.recentBoards.isNotEmpty()) { Text("清空历史") }
+                TextButton({ clearing = true }, enabled = data.history.isNotEmpty() || data.positions.isNotEmpty() || data.recentBoards.isNotEmpty(),
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text("清空历史") }
             }
             if (!recording) Text("已暂停记录，历史、阅读进度和最近访问的版块都不会更新。", Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
                 color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         if (topics.isEmpty()) item {
-            Hint(when { query.isNotBlank() -> "没有匹配的主题"; history -> "暂无阅读历史"; else -> "阅读主题时，点右上角的书签即可收藏" })
+            EmptyState(if (history) Symbol.History else Symbol.Save, when { query.isNotBlank() -> "没有匹配的主题"; history -> "暂无阅读历史"; else -> "阅读主题时，点右上角的书签即可收藏" })
         }
         items(topics, key = { it.ref.id }) { topic ->
             val id = topic.ref.id
@@ -170,7 +176,7 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 if (!editing) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     FlowRow(Modifier.weight(1f)) {
-                        TextButton({ reader.resume(topic) }) { Text(if (id in data.positions) "继续阅读" else "打开主题") }
+                        TextButton({ reader.resume(topic) }) { Glyph(Symbol.Read, size = 17); Spacer(Modifier.width(6.dp)); Text(if (id in data.positions) "继续阅读" else "打开主题") }
                         if (id in data.positions) TextButton({ reader.open(topic) }) { Text("从头阅读") }
                     }
                     IconButton({ if (history) remove = setOf(id) else reader.toggle(topic) }) {

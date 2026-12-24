@@ -139,7 +139,10 @@ private fun ReaderShell(
                 when {
                     settings -> SettingsScreen(model, reader, supportsDynamic, save)
                     nav.topic != null -> key(nav.step) { TopicScreen(reader, nav.topic) }
-                    nav.panel != null -> key(nav.panel.key) { CommunityScreen(reader, nav.panel) }
+                    nav.panel != null -> {
+                        if (nav.messageRoot) holder.SaveableStateProvider("mail-tabs") { MessageTabs(reader, nav.panel.route.section) }
+                        key(nav.panel.key) { CommunityScreen(reader, nav.panel) }
+                    }
                     boardKey != null -> holder.SaveableStateProvider(boardKey) {
                         PullToRefreshBox(load.focus in load.loading && load.value != null, current::refresh) { Column { ListingScreen(reader) } }
                     }
@@ -158,7 +161,7 @@ private fun ReaderShell(
                                 Column { if (nav.tab == Tab.Feed) FeedScreen(reader) else BoardsScreen(reader) }
                             }
                             Tab.Messages -> Hint("重新登录后就能查看消息")
-                            Tab.Account -> AccountScreen(reader)
+                            Tab.Account -> AccountScreen(reader) { settings = true }
                         }
                     }
                 }
@@ -239,7 +242,7 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             else IconButton(nav.panel::load) { Glyph(Symbol.Refresh, "刷新", 21) }
             IconButton({ reader.composer.open(Target(Operation.Mail)) }) { Glyph(Symbol.Write, "写私信", 22, colors.primary) }
         } else if (root) {
-            if (nav.tab == Tab.Feed) IconButton({ reader.select(Tab.Saved) }) { Glyph(Symbol.Save, "收藏", 22) }
+            if (nav.tab == Tab.Feed) IconButton({ reader.openLibrary() }) { Glyph(Symbol.Save, "收藏", 22) }
             IconButton({ reader.show(Section.Local) }, Modifier.size(48.dp)) { Glyph(Symbol.Search, "本机搜索", 22) }
         }
         if (nav.topic == null && nav.board != null && reader.viewer != null) {
@@ -263,11 +266,17 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
                 Glyph(Symbol.Menu, "更多")
             }
             DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem({ Text("阅读设置") }, { menu = false; settings() })
+                DropdownMenuItem({ Text("阅读设置") }, { menu = false; settings() }, leadingIcon = { Glyph(Symbol.Settings, size = 19) })
                 DropdownMenuItem({ Text(slot?.accountLabel() ?: "临时会话 · 记录仅本次有效") }, {}, enabled = false)
                 for (item in LocalAction.entries) {
                     if (slot == null && item == LocalAction.Delete) continue
-                    DropdownMenuItem({ Text(item.label) }, { menu = false; action = item })
+                    if (item == LocalAction.Delete) HorizontalDivider()
+                    DropdownMenuItem({ Text(item.label, color = if (item == LocalAction.Delete) colors.error else colors.onSurface) },
+                        { menu = false; action = item }, leadingIcon = { Glyph(when (item) {
+                            LocalAction.Delete -> Symbol.Warning
+                            LocalAction.Logout -> Symbol.Lock
+                            LocalAction.Cache -> Symbol.Folder
+                        }, size = 19, tint = if (item == LocalAction.Delete) colors.error else colors.onSurfaceVariant) })
                 }
             }
         }

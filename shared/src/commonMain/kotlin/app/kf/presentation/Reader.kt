@@ -65,6 +65,10 @@ internal class Reader(
         home.invalidate()
         if (current.board != null && (current.board.id == target.board || profile)) listing.invalidate()
         if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) reading.invalidate()
+        if (target.operation == Operation.Mail || target.operation == Operation.DeleteMail) {
+            val affected = if (target.operation == Operation.Mail) setOf(Section.Outbox, Section.Tracking) else setOf(target.box)
+            mailboxes.entries.removeAll { it.key in affected && it.value !== current.panel }
+        }
         if (current.panel?.route?.section in setOf(Section.Favorites, Section.Inbox, Section.Outbox, Section.Member, Section.Banned)) {
             current.panel?.load()
         }
@@ -76,6 +80,15 @@ internal class Reader(
     val feedAdditions = additions.asStateFlow()
     private var sequence = 0
     private var libraryOrigin = Tab.Feed
+    var historyFirst = false
+        private set
+    var libraryVisit = 0
+        private set
+    fun openLibrary(history: Boolean = false) {
+        historyFirst = history
+        libraryVisit++
+        select(Tab.Saved)
+    }
     private val mailboxes = mutableMapOf<Section, CommunityFrame>()
     private var selectedBox = Section.Inbox
     private var lastResults: CommunityPage? = null

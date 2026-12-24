@@ -7,10 +7,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -19,7 +19,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.domain.*
@@ -27,39 +27,60 @@ import app.kf.domain.Target
 import app.kf.presentation.*
 
 @Composable
-internal fun AccountScreen(reader: Reader) {
+internal fun AccountScreen(reader: Reader, settings: () -> Unit) {
     val viewer = reader.viewer
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    val data by reader.library.data.collectAsStateWithLifecycle()
+    val list = rememberLazyListState()
+    ScrollToTopOnReselect(list)
+    val colors = MaterialTheme.colorScheme
+    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Surface(modifier = Modifier.fillMaxWidth().padding(16.dp), color = MaterialTheme.colorScheme.primaryContainer,
-                shape = MaterialTheme.shapes.extraLarge, enabled = viewer != null,
-                onClick = { viewer?.let { reader.show(CommunityRoute(Section.Member, MemberRef(it))) } }) {
-                Row(Modifier.padding(22.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Glyph(Symbol.Moon, size = 32)
-                    Text(if (viewer != null) "我的资料" else "临时会话 · 账号未确认", Modifier.weight(1f).padding(start = 16.dp),
-                        style = MaterialTheme.typography.titleLarge)
-                    if (viewer != null) Glyph(Symbol.Next)
+            Row(Modifier.fillMaxWidth().clickable(enabled = viewer != null) {
+                viewer?.let { reader.show(CommunityRoute(Section.Member, MemberRef(it))) }
+            }.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(56.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+                    Glyph(Symbol.Moon, size = 34, tint = colors.primary)
                 }
+                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                    Text(if (viewer != null) "我的资料" else "临时会话", style = MaterialTheme.typography.titleLarge)
+                    Text(if (viewer != null) "查看签名、等级与发帖统计" else "账号未确认，记录仅本次有效", color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (viewer != null) Glyph(Symbol.Next, size = 18)
             }
         }
         item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton({ reader.composer.open(Target(Operation.Mail)) }, Modifier.weight(1f), enabled = viewer != null) { Text("写私信") }
-                FilledTonalButton({ reader.show(Section.Drafts) }, Modifier.weight(1f)) { Text("草稿箱") }
+            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                @Composable fun Shortcut(icon: Symbol, label: String, click: () -> Unit) {
+                    Column(Modifier.weight(1f).clickable(onClick = click).padding(vertical = 9.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Glyph(icon, size = 23, tint = colors.primary)
+                        Text(label, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                Shortcut(Symbol.Save, "收藏") { reader.openLibrary() }
+                Shortcut(Symbol.History, "历史") { reader.openLibrary(history = true) }
+                Shortcut(Symbol.Edit, "草稿箱") { reader.show(Section.Drafts) }
+                Shortcut(Symbol.Settings, "设置", settings)
+            }
+            val pending = data.drafts.count { it.pending }
+            if (pending > 0) MenuRow("$pending 项操作待核对", "已锁定，可在草稿箱查看", icon = Symbol.Warning) {
+                reader.show(Section.Drafts)
             }
         }
-        val groups = listOf("消息与互动" to listOf(Section.Inbox, Section.Outbox, Section.Tracking, Section.Mentions, Section.Scores),
-            "论坛" to listOf(Section.Favorites, Section.Shared, Section.Rank, Section.Local, Section.Help),
-            "等级、资产与活动" to listOf(Section.Account, Section.Progress, Section.Growth, Section.Bank, Section.Game))
+        val groups = listOf("论坛" to listOf(Section.Favorites to Symbol.Bookmark, Section.Shared to Symbol.Share,
+            Section.Rank to Symbol.Trophy, Section.Help to Symbol.Help),
+            "等级、资产与活动" to listOf(Section.Bank to Symbol.Bank, Section.Account to Symbol.Star, Section.Progress to Symbol.Timer,
+                Section.Growth to Symbol.Sparkles, Section.Game to Symbol.Game))
         for ((label, sections) in groups) {
-            item { SectionTitle(label) }
-            items(sections) { target ->
-                MenuRow(target.title, enabled = viewer != null || target == Section.Local) { reader.show(target) }
+            item { HorizontalDivider(thickness = 7.dp, color = colors.surfaceContainerLow); SectionTitle(label) }
+            items(sections) { (target, mark) ->
+                MenuRow(target.title, enabled = viewer != null, icon = mark) { reader.show(target) }
             }
         }
-        item { SectionTitle("账号设置") }
-        item { MenuRow("站内资料与偏好", "签名、头像、每页数量与账户信息", viewer != null) { reader.composer.open(Target(Operation.Profile)) } }
-        item { MenuRow("屏蔽列表", enabled = viewer != null) { reader.composer.open(Target(Operation.Block)) } }
+        item { HorizontalDivider(thickness = 7.dp, color = colors.surfaceContainerLow); SectionTitle("账号设置") }
+        item { MenuRow("站内资料与偏好", "签名、头像、每页数量与账户信息", viewer != null, Symbol.User) { reader.composer.open(Target(Operation.Profile)) } }
+        item { MenuRow("屏蔽列表", enabled = viewer != null, icon = Symbol.Ban) { reader.composer.open(Target(Operation.Block)) } }
     }
 }
 
@@ -70,9 +91,13 @@ internal fun SectionTitle(text: String) {
 }
 
 @Composable
-private fun MenuRow(label: String, subtitle: String = "", enabled: Boolean = true, click: (() -> Unit)? = null) {
+private fun MenuRow(label: String, subtitle: String = "", enabled: Boolean = true, icon: Symbol? = null, click: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().then(if (click != null) Modifier.clickable(enabled = enabled, onClick = click) else Modifier)
         .heightIn(min = 52.dp).padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null) {
+            Glyph(icon, size = 20, tint = if (enabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline)
+            Spacer(Modifier.width(14.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(label, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
                 style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
@@ -82,6 +107,20 @@ private fun MenuRow(label: String, subtitle: String = "", enabled: Boolean = tru
         if (click != null && enabled) Glyph(Symbol.Next, size = 18, tint = MaterialTheme.colorScheme.outline)
     }
     DividerInset()
+}
+
+@Composable
+internal fun MessageTabs(reader: Reader, selected: Section) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+        for (box in messageSections) TabLabel(when (box) {
+            Section.Tracking -> "跟踪"
+            Section.Mentions -> "提及我"
+            Section.Scores -> "评分"
+            else -> box.title
+        }, selected == box) { reader.mailbox(box) }
+    }
+    HorizontalDivider(thickness = .5.dp)
 }
 
 @Composable
@@ -104,25 +143,28 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
     val page = state.page
     val route = frame.route
     val list = rememberLazyListState(frame.firstIndex, frame.firstOffset)
+    val mailbox = route.section in messageSections && frame.origin.tab == app.kf.presentation.Tab.Messages && frame.origin.panel == null
+    if (mailbox) ScrollToTopOnReselect(list)
     var confirm by remember { mutableStateOf<CommunityRoute?>(null) }
     DisposableEffect(frame) {
         onDispose { frame.firstIndex = list.firstVisibleItemIndex; frame.firstOffset = list.firstVisibleItemScrollOffset }
     }
     if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
     state.issue?.let { if (route.section == Section.Message) Hint(it.message) else Failure(it, frame::load) }
+    val content: @Composable () -> Unit = {
     LazyColumn(Modifier.fillMaxSize().imePadding(), state = list, contentPadding = PaddingValues(bottom = 24.dp)) {
         if (route.section == Section.Local) item {
             SearchBox(frame, state)
-            FlowRow(Modifier.padding(horizontal = 12.dp)) {
-                if (reader.viewer != null) TextButton({ reader.composer.open(Target(Operation.Search)) }) { Text("论坛搜索 · 先查看风险") }
-                if (reader.hasResults) TextButton(reader::reopenResults) { Text("上次论坛结果") }
+            if (reader.viewer != null) MenuRow("论坛搜索 · 先查看风险", "可能消耗积分，查询前需单独确认", icon = Symbol.Compass) {
+                reader.composer.open(Target(Operation.Search))
             }
+            if (reader.hasResults) MenuRow("上次论坛结果", icon = Symbol.History, click = reader::reopenResults)
         }
         if (route.section == Section.Favorites) item {
-            TextButton({ reader.composer.open(Target(Operation.Folder)) }, Modifier.padding(horizontal = 12.dp)) { Text("新建站内分类") }
+            MenuRow("新建站内分类", icon = Symbol.Folder) { reader.composer.open(Target(Operation.Folder)) }
         }
-        if (route.section == Section.Inbox) item {
-            TextButton({ reader.composer.open(Target(Operation.Mail)) }, Modifier.padding(horizontal = 12.dp)) { Text("写私信") }
+        if (route.section == Section.Inbox && !mailbox) item {
+            MenuRow("写私信", icon = Symbol.Mail) { reader.composer.open(Target(Operation.Mail)) }
         }
         if (page == null && state.loading) item { LoadingSkeleton() }
         if (page == null && !state.loading && state.issue == null && route.section != Section.Local) {
@@ -131,30 +173,25 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
             } else item { MenuRow("已取消，点此重新加载", click = frame::load) }
         }
         if (page != null) {
-            if (page.title.isNotEmpty() || page.detail.isNotEmpty()) item {
-                Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(20.dp)) {
-                        if (page.title.isNotEmpty()) Text(page.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                        if (page.detail.isNotEmpty()) Text(page.detail, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-            }
+            if (page.title.isNotEmpty() || page.detail.isNotEmpty()) item { CommunityHeader(route.section, page) }
             if (page.recipient != null || page.searchableMember != null) item {
                 FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (page.recipient != null) FilledTonalButton({ reader.composer.open(Target(Operation.Mail, member = page.recipient)) }) { Text("写私信") }
-                    if (page.searchableMember != null) TextButton({ reader.composer.open(Target(Operation.ByMember, member = page.searchableMember)) }) {
-                        Text("站内主题 · 搜索")
+                    if (page.recipient != null) FilledTonalButton({ reader.composer.open(Target(Operation.Mail, member = page.recipient)) }) {
+                        Glyph(Symbol.Mail, size = 18); Spacer(Modifier.width(7.dp)); Text("写私信")
+                    }
+                    if (page.searchableMember != null) OutlinedButton({ reader.composer.open(Target(Operation.ByMember, member = page.searchableMember)) }) {
+                        Glyph(Symbol.Search, size = 18); Spacer(Modifier.width(7.dp)); Text("站内主题 · 搜索")
                     }
                 }
             }
             if (route.section == Section.Bank) item {
                 FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton({ reader.show(Section.Ledger) }) { Text("操作记录") }
+                    FilledTonalButton({ reader.show(Section.Ledger) }) { Glyph(Symbol.History, size = 18); Spacer(Modifier.width(6.dp)); Text("操作记录") }
                     for (op in listOf(Operation.Transfer, Operation.Withdraw)) OutlinedButton({ reader.composer.open(Target(op)) }) { Text(op.label) }
                 }
             }
             if (route.section == Section.Member) item {
-                MenuRow("该用户的主题 · 本机", "仅显示已有可靠作者标识的主题") {
+                MenuRow("该用户的主题 · 本机", "仅显示已确认作者的本机主题", icon = Symbol.Read) {
                     reader.show(CommunityRoute(Section.Local, member = route.member))
                 }
             }
@@ -173,31 +210,59 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                 }
             }
             if (page.tabs.isNotEmpty()) item {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for ((label, target) in page.tabs) FilterChip(target == route.copy(page = 1), { if (target != route) reader.show(target) }, { Text(label) })
+                Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    for ((label, target) in page.tabs) TabLabel(label, target == route.copy(page = 1)) { if (target != route) reader.show(target) }
                 }
+                HorizontalDivider(thickness = .5.dp)
             }
             page.previous?.let { item { MenuRow("上一页") { reader.show(it) } } }
-            if (page.rows.isEmpty() && page.searchNext == null) item { Hint(if (route.section == Section.Local) "本机没有匹配的主题" else "暂无记录") }
-            val rows = if (route.section in listOf(Section.Local, Section.Results, Section.GameRank, Section.Auras)) page.rows.take(state.limit) else page.rows
+            if (page.rows.isEmpty() && page.searchNext == null) item {
+                EmptyState(if (mailbox) Symbol.Mail else Symbol.Search, when (route.section) {
+                    Section.Local -> "本机没有匹配的主题"
+                    Section.Outbox -> "发件箱里还没有副本"
+                    Section.Inbox -> "还没有收到私信"
+                    Section.Tracking -> "暂无跟踪中的消息"
+                    Section.Mentions -> "还没有人提及你"
+                    Section.Favorites -> "站内收藏为空"
+                    else -> "暂无记录"
+                })
+            }
+            val rows = when (route.section) {
+                Section.Local, Section.Results, Section.GameRank, Section.Auras -> page.rows.take(state.limit)
+                Section.Member, Section.Bank -> emptyList()
+                else -> page.rows
+            }
             items(rows) { entry ->
                 when {
+                    entry.target?.section == Section.Message -> MessageRow(entry, route, reader) {
+                        if (entry.confirmRead) confirm = entry.target else reader.show(entry.target)
+                    }
+                    route.section == Section.Ledger -> MenuRow(entry.title, entry.subtitle, icon = Symbol.Wallet)
+                    route.section in setOf(Section.Account, Section.Game) && entry.subtitle.isNotBlank() -> Statistic(entry)
                     route.section == Section.Scores && entry.topic != null -> {
-                        MenuRow(entry.title) { reader.open(entry.topic) }
+                        MenuRow(entry.title, entry.subtitle, icon = Symbol.Star) { reader.open(entry.topic) }
                         entry.actions.singleOrNull()?.let { action ->
-                            TextButton({ reader.composer.open(action) }, Modifier.padding(start = 12.dp)) { Text("查看评分详情") }
+                            OutlinedButton({ reader.composer.open(action) }, Modifier.padding(start = 18.dp)) { Text("查看评分详情") }
                         }
                     }
                     entry.actions.isNotEmpty() -> {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                entry.color?.let { rgb ->
+                                if (entry.color == null) {
+                                    Avatar(entry.title, 36, when (route.section) {
+                                        Section.Inventory -> Symbol.Box
+                                        Section.Shop -> Symbol.Coin
+                                        Section.Game -> Symbol.Game
+                                        else -> Symbol.Sparkles
+                                    })
+                                    Spacer(Modifier.width(12.dp))
+                                } else entry.color.let { rgb ->
                                     Box(Modifier.size(26.dp).background(Color(rgb or 0xff000000.toInt()), CircleShape))
                                     Spacer(Modifier.width(12.dp))
                                 }
-                                Text(entry.title, style = MaterialTheme.typography.bodyMedium)
+                                Text(entry.title, style = MaterialTheme.typography.titleSmall)
                             }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                                 for (target in entry.actions) OutlinedButton({ reader.composer.open(target) }, enabled = reader.viewer != null) {
                                     Text(target.operation.label)
                                 }
@@ -218,33 +283,98 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                         }
                     }
                     entry.topic != null -> TopicItem(entry.topic, reader)
-                    entry.target != null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            MenuRow(entry.title, entry.subtitle) {
-                                if (entry.confirmRead) confirm = entry.target else reader.show(entry.target)
-                            }
-                        }
-                        if (route.section in setOf(Section.Inbox, Section.Outbox)) ItemActions("消息操作", listOfNotNull(
-                            Operation.Mail.takeIf { entry.member != null }, Operation.DeleteMail)) { op ->
-                            reader.composer.open(if (op == Operation.Mail) Target(op, member = entry.member)
-                                else Target(op, message = entry.target.id, box = route.section, page = route.page))
-                        }
-                    }
+                    entry.target != null -> MenuRow(entry.title, entry.subtitle, icon = Symbol.User) { reader.show(entry.target) }
                     route.section == Section.Message || route.section == Section.Help || route.section == Section.GameHelp -> SelectionContainer {
                         Text(entry.title, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
                     }
                     else -> MenuRow(entry.title, entry.subtitle)
                 }
             }
-            if (rows.size < page.rows.size) item { MenuRow("加载更多 · ${rows.size} / ${page.rows.size}", click = frame::more) }
+            if (rows.isNotEmpty() && rows.size < page.rows.size) item { MenuRow("加载更多 · ${rows.size} / ${page.rows.size}", click = frame::more) }
             else page.searchNext?.let { next -> item { MenuRow("论坛结果 · 第 ${next.page} 页", "可能继续计费，点击核对") { reader.composer.more(next) } } }
             page.next?.let { item { MenuRow("下一页") { reader.show(it) } } }
         }
     }
+    }
+    if (mailbox) PullToRefreshBox(state.loading && page != null, frame::load) { content() } else content()
     confirm?.let { target -> AlertDialog(onDismissRequest = { confirm = null }, title = { Text("打开私信？") },
         text = { Text("论坛可能将这封私信标记为已读。") },
         confirmButton = { Button({ confirm = null; reader.show(target) }) { Text("打开") } },
         dismissButton = { TextButton({ confirm = null }) { Text("取消") } }) }
+}
+
+@Composable
+private fun MessageRow(entry: Entry, route: CommunityRoute, reader: Reader, open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).clickable(onClick = open).padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                Avatar(entry.correspondent, 42)
+                if (entry.unread) Spacer(Modifier.align(Alignment.TopEnd).size(10.dp).background(colors.unread, CircleShape))
+            }
+            Column(Modifier.padding(start = 13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(entry.title, style = MaterialTheme.typography.bodyLarge, fontWeight = if (entry.unread) FontWeight.Bold else FontWeight.Medium)
+                Text(entry.subtitle, color = if (entry.unread) colors.primary else colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (route.section in setOf(Section.Inbox, Section.Outbox)) ItemActions("消息操作", listOfNotNull(
+            Operation.Mail.takeIf { entry.member != null }, Operation.DeleteMail)) { op ->
+            reader.composer.open(if (op == Operation.Mail) Target(op, member = entry.member)
+                else Target(op, message = requireNotNull(entry.target).id, box = route.section, page = route.page))
+        }
+    }
+    HorizontalDivider(Modifier.padding(start = 73.dp), thickness = .5.dp)
+}
+
+@Composable
+internal fun EmptyState(icon: Symbol, text: String) {
+    Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Glyph(icon, size = 34, tint = MaterialTheme.colorScheme.outline)
+        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun Statistic(entry: Entry) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(entry.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(entry.subtitle, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.secondary)
+    }
+    DividerInset()
+}
+
+@Composable
+private fun CommunityHeader(section: Section, page: CommunityPage) {
+    val c = MaterialTheme.colorScheme
+    val bank = section == Section.Bank
+    val member = section == Section.Member
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (member) { Avatar(page.title, 58); Spacer(Modifier.width(14.dp)) }
+            if (bank || section in setOf(Section.Growth, Section.Progress, Section.Account)) {
+                Glyph(if (bank) Symbol.Bank else Symbol.Trophy, size = 26, tint = if (bank) c.success else c.warning)
+                Spacer(Modifier.width(12.dp))
+            }
+            Column {
+                if (page.title.isNotEmpty()) Text(page.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                if (page.detail.isNotEmpty() && !bank) Text(page.detail, Modifier.padding(top = 5.dp), color = c.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (member || bank) {
+            val columns = if (LocalDensity.current.fontScale > 1.3f) 2 else 3
+            Column(Modifier.fillMaxWidth().background(if (bank) c.tertiaryContainer else c.surfaceContainerLow, MaterialTheme.shapes.medium).padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                for (group in page.rows.chunked(columns)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (entry in group) Column(Modifier.weight(1f)) {
+                        Text(entry.title, style = MaterialTheme.typography.bodySmall, color = if (bank) c.onTertiaryContainer else c.onSurfaceVariant)
+                        Text(entry.subtitle, style = MaterialTheme.typography.titleMedium, color = if (bank) c.onTertiaryContainer else c.onSurface)
+                    }
+                }
+            }
+            if (bank) Text(page.detail, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable
@@ -263,12 +393,16 @@ private fun DraftScreen(reader: Reader) {
     val data by reader.library.data.collectAsStateWithLifecycle()
     var remove by remember { mutableStateOf<Draft?>(null) }
     LazyColumn {
-        if (data.drafts.isEmpty()) item { Hint("没有保存的草稿或待核对操作") }
+        if (data.drafts.isEmpty()) item { EmptyState(Symbol.Edit, "没有保存的草稿或待核对操作") }
         items(data.drafts, key = { it.target.key }) { draft ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     MenuRow((if (draft.pending) "待核对 · " else "") + draft.target.operation.label,
-                        draft.title.ifBlank { draft.body }.take(66)) { reader.composer.open(draft.target) }
+                        draft.title.ifBlank { draft.body }.take(66), icon = when {
+                            draft.pending -> Symbol.Lock
+                            draft.target.operation == Operation.Mail -> Symbol.Mail
+                            else -> Symbol.Edit
+                        }) { reader.composer.open(draft.target) }
                 }
                 if (!draft.pending) IconButton({ remove = draft }) { Glyph(Symbol.Close, "删除草稿") }
             }
@@ -286,15 +420,13 @@ private fun SearchBox(frame: CommunityFrame, state: CommunityState) {
     var area by remember { mutableStateOf(frame.area) }
     fun submit() { focus.clearFocus(); frame.search() }
     Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
-        OutlinedTextField(value, { value = it.take(120); frame.keyword = value }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            label = { Text(if (frame.route.member == null) "搜索本机内容" else "筛选该作者的缓存主题") },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { submit() }),
-            trailingIcon = { if (value.isNotEmpty()) IconButton({ value = ""; frame.keyword = "" }) { Glyph(Symbol.Close, "清空关键词") } })
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (choice in SearchArea.entries) FilterChip(choice == area, { area = choice; frame.area = choice }, { Text(choice.label) })
+        SearchField(value, if (frame.route.member == null) "搜索本机内容" else "筛选该作者的缓存主题", "清空关键词",
+            { value = it.take(120); frame.keyword = value }, Modifier.fillMaxWidth(), ::submit)
+        Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (choice in SearchArea.entries) TabLabel(choice.label, choice == area) { area = choice; frame.area = choice }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("仅查缓存、收藏和历史。论坛搜索的费用与频率尚未确认。", Modifier.weight(1f).padding(end = 12.dp),
+            Text("仅查缓存、收藏和历史", Modifier.weight(1f).padding(end = 12.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(::submit, enabled = !state.loading && (value.isNotBlank() || frame.route.member != null)) { Text("搜索") }
         }

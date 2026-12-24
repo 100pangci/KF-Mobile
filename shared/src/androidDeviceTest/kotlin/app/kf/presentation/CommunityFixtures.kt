@@ -54,16 +54,35 @@ internal fun communityFixture(url: Url): String = when (url.encodedPath) {
         "favor" -> fixtureFavorites
         "modify" -> settingsExample
         else -> viewerMenu + profileCard.replace("82", url.parameters["uid"] ?: "71")
+            .replace("<div class=k_prf_sign>", "<div class=k_prf_item><span>神秘等级</span><b>7</b></div>" +
+                "<div class=k_prf_item><span>日均发帖</span><b>1.6</b></div><div class=k_prf_sign>")
     }
     "/message.php" -> when (url.parameters["action"]) {
         "receivebox" -> fixtureInbox
-        "read" -> viewerMenu + """<div class=k_msg_read><div class=k_msg_read_tit>周六观星的集合时间</div>
+        "sendbox" -> emptySentBox
+        "scout" -> viewerMenu + """<a class=k_msg_tab_on href='message.php?action=scout'>跟踪</a>
+            <table class=k_msg_tbl><tr><td></td><td class=tl><a href='message.php?action=readscout&mid=4'>周末山顶见</a></td>
+            <td>远山</td><td>半夏</td><td>昨天 15:36</td><td>否</td></tr></table>"""
+        "read", "readscout" -> viewerMenu + """<div class=k_msg_read><div class=k_msg_read_tit>周六观星的集合时间</div>
             <div class=k_msg_read_meta>小川 · 今天 09:30</div><div class=k_msg_read_body>我们下午五点在北站碰头，记得带三脚架。</div>
             <div class=k_msg_read_ops><a href='message.php?action=write&touid=82'>回复</a></div></div>"""
         "write" -> mailExample
         else -> error("Unexpected mailbox")
     }
-    "/hack.php" -> bankExample
+    "/guanjianci.php" -> viewerMenu + """<div class=k_gjc_body><table><tr class=k_gjc_r><td>今天</td><td>摄影</td>
+        <td class=k_gjc_title><a href='read.php?tid=4&sf=media&spid=46'>山间的傍晚</a></td><td>小川</td></tr></table></div>"""
+    "/hack.php" -> if (url.parameters["action"] == "log") viewerMenu + """<div class=k_bank><table class=k_bank_table><thead><tr>
+        <th>ID</th><th>类型</th><th>描述</th><th>操作日期</th><th>IP</th></tr></thead><tbody>
+        <tr><td>42</td><td>存入</td><td>活期存款 5 KFB</td><td>今天 10:23</td><td></td></tr>
+        <tr><td>40</td><td>存入</td><td>定期存款 300 KFB</td><td>12 月 5 日</td><td></td></tr></tbody></table></div>""" else bankExample
+    "/kf_lv200.php" -> viewerMenu + """<div class=k_lv2_wrap><div class=k_lv2_score>进度 10</div>
+        <div class=k_lv2_rec><a href='read.php?tid=4&sf=media'>山间的傍晚</a></div></div>"""
+    "/kf_fw_1wkfb.php" -> completedScores
+    "/kf_share.php" -> viewerMenu + """<div class=kshs_wrap><div class=kshs_nav></div>
+        <div class=kshs_row><a class=kshs_l href='read.php?tid=4&sf=media'>山间的傍晚</a></div></div>"""
+    "/kf_no1.php" -> viewerMenu + """<table class=kf_no11><tr><td>1</td><td><a href='profile.php?action=show&uid=82'>小川</a></td></tr>
+        <tr><td>2</td><td>远山</td></tr><tr><td>3</td><td>半夏</td></tr></table>"""
+    "/faq.php" -> viewerMenu + """<div class=kfaq_body><p>摄影交流版规</p><p>分享自己的作品时，欢迎附上拍摄参数。转载前请征得作者同意。</p></div>"""
     "/kf_fw_ig_index.php" -> pointsForm
     "/kf_fw_ig_mybp.php" -> inventoryExample
     "/kf_fw_ig_shop.php" -> shopExample
