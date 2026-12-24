@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.filterNotNull
 
 private enum class Kind { Heading, Earlier, Row, Boundary, Error, Later, End }
 private data class Line<T>(val key: String, val page: Int, val kind: Kind, val row: PageRow<T>? = null)
+// A shorter loading row would push the last visible replies down before the next page arrives.
+private val pageEdge = Modifier.fillMaxWidth().heightIn(min = 56.dp)
 
 /** Posts and board topics share the same keys for measurement, anchoring and page selection. */
 @Composable
@@ -64,8 +66,7 @@ internal fun <T, P : ForumPage> PagedColumn(
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton({ loader.recheck(n) }, enabled = !load.busy) { Text("重新加载这两页") }
                 }
-                Kind.Earlier, Kind.Later -> Box(Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                    contentAlignment = Alignment.Center) {
+                Kind.Earlier, Kind.Later -> Box(pageEdge, contentAlignment = Alignment.Center) {
                     val issue = load.failures[n]
                     when {
                         issue != null -> Failure(issue) { loader.retry(n) }
@@ -74,7 +75,7 @@ internal fun <T, P : ForumPage> PagedColumn(
                         else -> TextButton(loader::next) { Text("加载下一页") }
                     }
                 }
-                Kind.End -> Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
+                Kind.End -> Box(pageEdge, contentAlignment = Alignment.Center) {
                     Text("暂时没有更多内容", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
             }

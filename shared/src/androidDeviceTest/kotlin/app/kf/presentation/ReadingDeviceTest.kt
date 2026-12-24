@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import app.kf.domain.Problem
 import app.kf.ui.KfApp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.io.IOException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -231,10 +232,17 @@ class ReadingDeviceTest {
         assertEquals(listOf(1), forum.readRequests.toList())
         assertNull(reader.reading.state.value.next)
         forum.pageCount = 2
-        refresh(reader)
+        val next = CompletableDeferred<Unit>()
+        forum.onRead = { if (forum.readRequests.last() == 2) next.await() }
+        forum.revision++
+        ui.onNodeWithContentDescription("刷新").performClick()
+        ui.waitUntil(10_000) { 2 in reader.reading.state.value.loading }
+        assertEquals("版本 ${forum.revision}", reader.reading.state.value.value?.title)
+        assertEquals(y, top(9), 1f)
+        next.complete(Unit)
         ui.waitUntil(10_000) {
             val state = reader.reading.state.value
-            !state.busy && state.pages.map { it.number } == listOf(1, 2)
+            !state.busy && state.value?.title == "版本 ${forum.revision}" && state.pages.map { it.number } == listOf(1, 2)
         }
         assertEquals(1, reader.reading.state.value.focus)
         assertEquals(listOf(1, 1, 2), forum.readRequests.toList())
