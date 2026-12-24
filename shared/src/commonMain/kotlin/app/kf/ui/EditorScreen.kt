@@ -45,6 +45,16 @@ internal val LocalEditorDialog = staticCompositionLocalOf {
 internal val LocalEditorBars = staticCompositionLocalOf<@Composable (compact: Boolean) -> Unit> { {} }
 
 @Composable
+private fun EditorWindow(compact: Boolean, close: () -> Unit, content: @Composable () -> Unit) {
+    // Dialog creates its own root. Honor the same font scale as the reader that opened it.
+    val density = LocalDensity.current
+    Dialog(close, properties = LocalEditorDialog.current) {
+        LocalEditorBars.current(compact)
+        CompositionLocalProvider(LocalDensity provides density, content = content)
+    }
+}
+
+@Composable
 internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     val composer = reader.composer
     val draft = edit.draft
@@ -97,8 +107,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         }
     }
     fun close() { if (preview) preview = false else composer.close() }
-    Dialog(::close, properties = LocalEditorDialog.current) {
-        LocalEditorBars.current(compact)
+    EditorWindow(compact, ::close) {
         val colors = MaterialTheme.colorScheme
         BoxWithConstraints(Modifier.fillMaxSize().background(if (compact) androidx.compose.ui.graphics.Color.Transparent else colors.surface)
             .safeDrawingPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
@@ -106,6 +115,14 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         // Keep tool dialogs mounted when the IME changes the available height.
         val inlineTools = maxWidth >= 520.dp && maxWidth > maxHeight
         val tools = op.post && !preview && !locked
+        val draftStatus = when {
+            !op.writing || draft.pending || edit.receipt != null -> null
+            edit.saveIssue -> "保存失败"
+            edit.saved -> if (large || inlineTools) "草稿已存" else "本机草稿已保存"
+            composer.unsaved() != null -> if (large || inlineTools) "保存中…" else "正在保存草稿…"
+            else -> null
+        }
+        val draftColor = if (edit.saveIssue) colors.error else colors.onSurfaceVariant
         val attach: (() -> Unit)? = if (form?.attachments == true && LocalPicker.current != null) {
             { attachments = true }
         } else null
@@ -125,9 +142,8 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                             else -> op.label
                         }
                         Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (op.writing && !draft.pending && edit.receipt == null && !large && (edit.saved || composer.unsaved() != null)) {
-                            Text(when { edit.saveIssue -> "保存失败"; edit.saved -> "本机草稿已保存"; else -> "正在保存草稿…" },
-                                color = if (edit.saveIssue) colors.error else colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                        if (draftStatus != null && !large && !inlineTools) {
+                            Text(draftStatus, color = draftColor, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                     if (quickAllowed && !preview) {
@@ -179,8 +195,6 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                         is Receipt.Results -> return@Column
                         null -> Unit
                     }
-                    if (op.writing && edit.saved && (large || inlineTools)) Text("已保存到当前账号的本机草稿箱", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary)
                     if (reply && topicTitle != null) {
                         Text(listOfNotNull(floorLabel, topicTitle).joinToString(" · "),
                             style = MaterialTheme.typography.labelMedium, color = colors.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -244,7 +258,16 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                             textStyle = MaterialTheme.typography.bodyLarge,
                             minLines = when { op == Profile || inlineTools -> 2; compact -> 3; else -> 6 }, maxLines = if (compact) 4 else 14,
                             label = { Text(when (op) { Block -> "屏蔽名单"; Profile -> "个性签名"; Dispute -> "异议理由"; else -> "正文" }) },
-                            supportingText = { Text(if (op.post) "${draft.body.forumLength()} / 50000 字节" else "${draft.body.encodeToByteArray().size} 字节") })
+                            supportingText = {
+                                // Changing save state above a focused field would move the caret on every pause.
+                                val count = if (op.post) draft.body.forumLength() else draft.body.encodeToByteArray().size
+                                val limit = when { !op.post -> ""; large -> "/5万"; else -> " / 50000" }
+                                val style = if (large) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("$count$limit 字节", style = style)
+                                    if (draftStatus != null && (large || inlineTools)) Text(draftStatus, color = draftColor, style = style)
+                                }
+                            })
                         LaunchedEffect(locked, compact) { if (compact && !locked) focus.requestFocus() }
                     }
                     if (op == Mail) CheckRow("保存到站内发件箱", draft.saveCopy, !locked) {

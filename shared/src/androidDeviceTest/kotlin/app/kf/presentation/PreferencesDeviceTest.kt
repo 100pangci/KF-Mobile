@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import app.kf.data.*
 import app.kf.domain.*
+import app.kf.domain.Target
 import app.kf.ui.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
@@ -222,6 +223,24 @@ class PreferencesDeviceTest {
         assertFalse(layout.hasVisualOverflow)
         assertFalse(layout.isLineEllipsized(layout.lineCount - 1))
         assertTrue(forum.readRequests.isEmpty())
+    }
+
+    @Test fun savingAQuickReplyWithDoubleFontSizeKeepsTheInputInPlace() {
+        forum.community = true
+        val reader = start(narrow = true)
+        ui.runOnIdle { reader.composer.open(Target(Operation.Reply, 1, TopicRef(4, "media"))) }
+        ui.waitUntil(12_000) { reader.composer.state.value?.defaults != null }
+        val body = text("正文")
+        fun top() = body.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+        val before = top()
+        body.performTextInput("晚风")
+        ui.waitUntil(10_000) { reader.composer.state.value?.saved == true }
+        text("回复").assertIsDisplayed()
+        val status = ui.onNodeWithText("草稿已存", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
+        assertEquals(status.size.height.toFloat(), status.boundsInRoot.height, 1f)
+        assertEquals(before, top(), 1f)
+        assertEquals("晚风", reader.library.data.value.drafts.single().body)
+        assertEquals(0, forum.submissions.get())
     }
 
     @Test fun skeletonOnlyOnFirstLoadAndCompactBarRetainsActionsOnNarrowDisplay() {
