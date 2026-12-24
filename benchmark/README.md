@@ -7,7 +7,13 @@ adb devices
 python benchmark/run.py --serial emulator-5554
 ```
 
-当前社区开发版使用以下命令做 v0.2 到 v0.3 对照。它从 `68e138b299539cc26112c2d47eecb32f70370d7b` 提取 v0.2 共享与 Android 源码（`baseline2`），再构建工作区（`v3`）。两版都先暂停历史。计时后创建收藏、覆盖安装，检查两次冷启动的会话、收藏与首页。目录和 JSON 的名称分别为 `v2` 和 `v3`。不带 `--reader-upgrade` 的原命令仍用于 v0.1 升级路径。结果见[本轮验证](../docs/PHASE_3G.md)。
+当前开发版使用 `--ui-upgrade`。脚本从 `4708c968543ec54ada76cfc91a69b1b57754347c` 提取 v0.3 共享与 Android 源码（`baseline3`），再构建工作区（`v4`）。两版都通过实际界面暂停历史。计时后创建收藏、覆盖安装，检查两次冷启动的会话、收藏与首页。输出目录下的两份结果为 `v3.json` 和 `v4.json`，含环境、耗时分布、帧、请求数、内存采样与 APK 摘要。
+
+```powershell
+python -B benchmark/run.py --offline --ui-upgrade --serial emulator-5554
+```
+
+仍可单独选择 `--reader-upgrade` 从 `68e138b299539cc26112c2d47eecb32f70370d7b` 提取 v0.2（`baseline2`），将当前源码以 `v3` 标识打包。两个开关互斥。都不传时走原先的 v0.1 升级路径。要复现历史版本的准确对照，需检出相应时期的开发提交。旧测量见[上轮验证](../docs/PHASE_3G.md)。
 
 ```powershell
 python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
