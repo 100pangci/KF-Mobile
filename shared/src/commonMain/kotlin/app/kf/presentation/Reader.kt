@@ -60,12 +60,19 @@ internal class Reader(
     private val warning = MutableStateFlow<Problem?>(null)
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
-    val composer = Composer(scope, library, repository, client, expired, ::warn) { target ->
+    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified ->
         val current = route.value
         val profile = target.operation == Operation.Profile
         home.invalidate()
         if (current.board != null && (current.board.id == target.board || profile)) listing.invalidate()
-        if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) reading.invalidate()
+        val key = verified?.page
+        if (key != null && verified.post != null && target.operation != Operation.Edit) {
+            val topic = current.topic?.takeIf { it.ref.id == key.topic.id }?.copy(ref = key.topic) ?: Topic(key.topic, "已发表的主题")
+            listing.pause()
+            home.pause()
+            current.panel?.cancel()
+            journey.startAt(topic, key, verified.post)
+        } else if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) reading.invalidate()
         if (target.operation == Operation.Mail || target.operation == Operation.DeleteMail) {
             val affected = if (target.operation == Operation.Mail) setOf(Section.Outbox, Section.Tracking) else setOf(target.box)
             // Keep each mailbox's page and position. A hidden list refreshes on return only.

@@ -76,7 +76,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     LaunchedEffect(hasKeywords, hasPacket) { if (hasKeywords || hasPacket) advanced = true }
     var attachments by rememberSaveable { mutableStateOf(false) }
     val quickAllowed = reply && !draft.pending && edit.receipt == null && draft.files == 0 && !hasPacket &&
-        draft.resource == null && !hasKeywords && draft.title.isBlank() && form?.categories.isNullOrEmpty()
+        draft.resource == null && !hasKeywords && (draft.title.isBlank() || draft.title == "none") && form?.categories.isNullOrEmpty()
     val compact = !full && !preview && quickAllowed
     LaunchedEffect(quickAllowed) { if (!quickAllowed) full = true }
     val focus = remember { FocusRequester() }
@@ -150,7 +150,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                         if (large) Glyph(if (preview) Symbol.Edit else Symbol.Eye, if (preview) "继续编辑" else "预览", 20)
                         else Text(if (preview) "继续编辑" else "预览")
                     }
-                    if (!locked && edit.receipt !is Receipt.Rejected) {
+                    if (!locked && edit.receipt !is Receipt.Rejected && op != Buy) {
                         Button({ preview = false; if (risky) confirm = true else composer.send() }, shape = MaterialTheme.shapes.medium,
                             enabled = !edit.loading && !edit.checkCurrent && form != null && issue == null && edit.issue == null) {
                             Text(when (op) { New -> "发表"; Reply, Quote, Mail -> "发送"; else -> "提交" })
@@ -160,7 +160,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                 HorizontalDivider(thickness = .5.dp)
                 if (edit.loading || edit.sending || edit.closing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val failure = edit.issue
-                if (failure != null) Failure(failure, composer::prepare)
+                if (failure != null) Failure(failure, if (op == Buy && draft.pending) composer::checkPurchase else composer::prepare)
                 if (edit.saveIssue) Text("草稿保存失败，内容仍在编辑器中。请检查本机空间后重试。", Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
                 val scroll = rememberScrollState()
                 LaunchedEffect(edit.receipt, edit.checkCurrent, compact) { scroll.scrollTo(0) }
@@ -175,7 +175,8 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                             Text("请先查看站内记录，避免重复${if (op.writing) "发送" else "操作"}。可在「我的」继续检查。")
                             if (op == Mail && !draft.saveCopy) Text("发送时没有选择保存副本，发件箱中可能没有对应记录。")
                             Button({ reader.review(draft) }) { Text("查看站内记录") }
-                            OutlinedButton({ confirm = true }) { Text(action) }
+                            if (op == Buy) Button(composer::checkPurchase, enabled = !edit.loading && !edit.sending) { Text("重新检查解锁状态") }
+                            OutlinedButton({ confirm = true }, enabled = !edit.loading && !edit.sending) { Text(action) }
                         }
                         Receipt.Confirmed -> Row(verticalAlignment = Alignment.CenterVertically) {
                             Glyph(Symbol.Check, size = 20, tint = colors.success)
@@ -199,6 +200,9 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                     form?.price?.let { price ->
                         Text("本次支付 $price KFB", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.error)
                         Text("确认后将核实余额和最新售价，价格变动会取消提交。购买名单可能公开，付款后可能无法退款。")
+                        if (!locked && edit.receipt == null && !edit.loading && edit.issue == null) {
+                            Button({ composer.send(accepted = true) }, Modifier.fillMaxWidth()) { Text("支付 $price KFB") }
+                        }
                     }
                     if (op == Promote || op == Recommend) Text("站点尚未说明此次操作的费用和间隔，请核实后再提交。")
                     if (op.activity != null && !draft.pending) {

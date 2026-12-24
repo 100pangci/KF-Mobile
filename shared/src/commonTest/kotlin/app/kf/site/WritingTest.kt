@@ -164,6 +164,54 @@ class WritingTest {
         }
     }
 
+    @Test fun purchasedContentKeepsThePriceButExcludesTheBuyerListAndOnlyTheSameFloorCanConfirm() = runTest {
+        val locked = buyExample.replace("可读段落<fieldset>", "可读段落<br><fieldset>").replace("10 KFB", "10 KFB,已有 2 人购买")
+        val visible = locked.substringBefore("<input type=button") + "</legend><br>已解锁的示例<br></fieldset></div></div>"
+        assertEquals(10, WriteForms.prepare(buy, locked, 71).defaults.price)
+        assertTrue(unlocked(visible, 71, buy, 10))
+        for (page in listOf(locked, visible.replace("已解锁的示例", "购买后可见本内容"), visible.replace("已解锁的示例", ""),
+            visible.replace("data-no=0", "data-no=1"), visible.replace("10 KFB", "11 KFB"))) assertFalse(unlocked(page, 71, buy, 10))
+        val text = (ForumParser.parse(PageKey.Read(topic), visible) as ForumPage.Reading).posts.single().content.plainText()
+        assertTrue("已解锁的示例" in text && "购买名单" !in text)
+        var payments = 0
+        val engine = MockEngine { request -> when (request.url.encodedPath) {
+            "/read.php" -> respond(if (payments == 0) locked else visible)
+            "/hack.php" -> respond(bankExample)
+            "/job.php" -> { payments++; throw kotlinx.io.IOException("response lost") }
+            else -> fail()
+        } }
+        client(engine).use { api ->
+            val form = api.prepare(buy)
+            assertEquals(Receipt.Confirmed, api.submit(form, Draft(buy), Extras(accepted = true)))
+            assertTrue(api.checkPurchase(buy))
+            assertFailsWith<ForumFailure> { api.submit(form, Draft(buy), Extras(accepted = true)) }
+            assertEquals(1, payments)
+        }
+    }
+
+    @Test fun replyMetaRefreshHasNoFloorAndMustResolveOneNewMatchingAuthorAndBody() = runTest {
+        val target = Target(Operation.Reply, 1, topic)
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val before = viewerMenu + """<h1 class=k_head_title>星空</h1><div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pid22><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a><div class=k_flr_body>晚风和星星</div></div>"""
+        val row = """<div class=k_flr id=pid23><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a><div class=k_flr_body>晚风和<b>星星</b></div></div>"""
+        for (addition in listOf(row, "", row.replace("uid=71", "uid=15"), row + row.replace("pid23", "pid24"))) {
+            var posted = false
+            val engine = MockEngine { request -> when {
+                request.method == HttpMethod.Post -> { posted = true; respond("<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;sf=abc&amp;page=1#a'>发帖完成") }
+                request.url.encodedPath == "/post.php" -> respond(form)
+                else -> respond(before + if (posted) addition else "")
+            } }
+            client(engine).use { api ->
+                val prepared = api.prepare(target)
+                val receipt = api.submit(prepared, Draft(target, body = "晚风和[b]星星[/b]", category = "2"), Extras())
+                assertEquals(if (addition == row) Receipt.Confirmed else Receipt.Unknown, receipt)
+                assertEquals(if (addition == row) PostId.Reply(23) else null, prepared.verifiedPost?.post)
+                assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
+            }
+        }
+    }
+
     @Test fun aChangedPriceOrInsufficientBalanceStopsBeforeTheActionLink() = runTest {
         for (scenario in listOf("changed", "insufficient", "stable")) {
             var reads = 0
@@ -203,7 +251,7 @@ class WritingTest {
             val draft = form.defaults.draft.copy(title = "示例", body = "测试", saveCopy = true)
             assertEquals(Receipt.Unknown, api.submit(form, draft, Extras()))
             assertFailsWith<ForumFailure> { api.submit(form, draft, Extras()) }
-            assertEquals(listOf("write", "sendbox", null), engine.requestHistory.map { it.url.parameters["action"] })
+            assertEquals(listOf("write", "sendbox", null, "sendbox"), engine.requestHistory.map { it.url.parameters["action"] })
             assertEquals(2, engine.requestHistory.count { it.url.parameters["action"] != "sendbox" })
             val sent = engine.requestHistory.single { it.method == HttpMethod.Post }
             assertEquals("1", parseQueryString((sent.body as FormDataContent).bytes().decodeToString())["ifsave"])

@@ -21,7 +21,7 @@ internal data class Editing(
 internal class Composer(
     private val scope: CoroutineScope, private val library: Library, private val repository: ForumRepository,
     private val client: ForumClient?, private val expired: () -> Unit, private val warn: (Problem) -> Unit,
-    private val confirmed: (Target) -> Unit = {},
+    private val confirmed: (Target, PostLink?) -> Unit = { _, _ -> },
 ) {
     private val current = MutableStateFlow<Editing?>(null)
     val state = current.asStateFlow()
@@ -64,6 +64,7 @@ internal class Composer(
                 val stored = library.data.value.drafts.firstOrNull { it.target.key == target.key }
                 if (stored?.pending == true) {
                     current.value = Editing(stored, receipt = Receipt.Unknown, saved = true, restored = true)
+                    if (target.operation == Operation.Buy) checkPurchase()
                     return@launch
                 }
                 if (!active.restored) {
@@ -161,10 +162,36 @@ internal class Composer(
         }
     }
 
+    fun checkPurchase() {
+        val active = current.value ?: return
+        val target = active.draft.target
+        if (target.operation != Operation.Buy || !active.draft.pending || active.sending || active.loading || client == null) return
+        current.value = active.copy(loading = true, issue = null)
+        val token = ++generation
+        loading = scope.launch {
+            try {
+                val unlocked = client.checkPurchase(target)
+                if (token != generation) return@launch
+                if (!unlocked) { current.value = active.copy(loading = false); return@launch }
+                current.value = active.copy(sending = true)
+                repository.invalidate(target)
+                if (save(active.draft, remove = true, resolve = true)) {
+                    current.value = null
+                    confirmed(target, null)
+                } else current.value = active.copy(issue = Problem.Storage)
+            } catch (e: Exception) {
+                val issue = e.problem()
+                if (token != generation) return@launch
+                if (issue == Problem.Expired) expired()
+                current.value = active.copy(issue = issue)
+            }
+        }
+    }
+
     /** An uncertain submission can only be unlocked after a separate manual review. */
     fun reviewed() {
         val active = current.value ?: return
-        if (active.sending || !active.draft.pending) return
+        if (active.sending || active.loading || !active.draft.pending) return
         current.value = active.copy(sending = true)
         scope.launch {
             val draft = active.draft.copy(pending = false)
@@ -183,7 +210,7 @@ internal class Composer(
         if (active.sending || active.closing || active.loading || active.checkCurrent || !active.restored || active.receipt != null || active.draft.pending) return
         val api = client ?: return
         val target = active.draft.target
-        if ((target.operation.needsConsent || active.extras.packet.isNotBlank()) && !accepted) return
+        if (active.draft.requiresConfirmation(active.extras) && !accepted) return
         prepared = null
         saving?.cancel()
         current.value = active.copy(sending = true, issue = null)
@@ -212,7 +239,10 @@ internal class Composer(
             current.value = active.copy(receipt = if (pending) Receipt.Unknown else outcome,
                 extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,
                 draft = active.draft.copy(pending = pending), saved = pending || target.operation.writing && outcome != Receipt.Confirmed, saveIssue = false)
-            if (!pending && outcome == Receipt.Confirmed) confirmed(target)
+            if (!pending && outcome == Receipt.Confirmed) {
+                if (target.operation == Operation.Buy || form.verifiedPost != null) close()
+                confirmed(target, form.verifiedPost)
+            }
         }
     }
 }

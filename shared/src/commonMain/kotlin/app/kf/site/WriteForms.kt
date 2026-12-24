@@ -24,6 +24,7 @@ internal class Prepared internal constructor(
     private var used = false
     private var issuer: ForumClient? = null
     private var account: Long? = null
+    var verifiedPost: PostLink? = null
     fun bind(client: ForumClient): Prepared {
         checkForm(issuer == null && client.viewer != null)
         issuer = client
@@ -67,7 +68,7 @@ internal class Prepared internal constructor(
                     checkForm(draft.body.isNotBlank() && (op != New || draft.title.isNotBlank()))
                     checkForm(draft.postError(defaults) == null)
                     val details = draft.resource
-                    if (details == null) append("atc_title", draft.title) else {
+                    if (details == null) append("atc_title", draft.title.ifBlank { if (op == Reply || op == Quote) defaults.draft.title else "" }) else {
                         append("atc_title", details.title(defaults.resourceDate ?: changed(), draft.title))
                         if (details.recent) append("diy_xinzuo", "1")
                     }
@@ -351,6 +352,7 @@ internal object WriteForms {
         if (op == Buy) {
             val pid = target.post ?: changed()
             val floor = doc.select(".k_flr").singleOrNull { it.attr("id").postId() == pid } ?: changed()
+            checkForm(floor.matchesPurchase(target))
             val (price, link) = floor.sale(topic, pid) ?: changed()
             checkForm(title.isNotBlank())
             return Prepared(EditorDefaults(blank, notice = "$title · ${target.floor ?: "?"} 楼\n购买后可见本内容", price = price),
@@ -389,6 +391,14 @@ internal object WriteForms {
         val doc = Ksoup.parse(html)
         if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
         if (doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
+        if (op.post) {
+            val refresh = doc.select("meta[http-equiv][content]").singleOrNull { it.attr("http-equiv").equals("refresh", true) }
+            val link = refresh?.let { refreshUrl.matchEntire(it.attr("content").trim())?.groupValues?.get(1) }
+            if (link != null && link.route("read.php") != null) {
+                destination(link)
+                return Receipt.Unknown
+            }
+        }
         val box = doc.select(".k_msgbox .k_msgbox_txt").singleOrNull()
         val text = (box?.text() ?: doc.text()).trim()
         if (text.length > 400 || (box == null && doc.body().children().isNotEmpty())) return Receipt.Unknown
@@ -410,17 +420,19 @@ internal object WriteForms {
     }
 }
 
+private val refreshUrl = Regex("""[0-9]{1,3}\s*;\s*url\s*=\s*['"]?([^\s'"<>]+)['"]?""", RegexOption.IGNORE_CASE)
+
 internal fun String.writeDestination(draft: Draft): PostLink? {
     val target = draft.target
     val url = route("read.php") ?: return null
     val page = url.readKey() ?: return null
     val anchor = url.fragment
-    val id = if (anchor.isBlank()) null else (anchor.postId() ?: "pid$anchor".postId() ?: return null)
+    val id = if (anchor.isBlank() || anchor == "a") null else (anchor.postId() ?: "pid$anchor".postId() ?: return null)
     if (target.operation == New) {
         if (page.page != 1 || id != null && id != PostId.Original) return null
         return PostLink(page, PostId.Original)
     }
     if (page.topic.id != target.topic?.id || (target.operation == Edit && id != target.post) ||
-        (target.operation != Edit && id !is PostId.Reply)) return null
+        (target.operation != Edit && id != null && id !is PostId.Reply)) return null
     return PostLink(page, id)
 }

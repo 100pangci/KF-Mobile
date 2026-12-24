@@ -10,6 +10,17 @@ import com.fleeksoft.ksoup.nodes.TextNode
 internal fun bodyBlocks(body: Element): List<Block> = if (body.excluded() || body.parents().any { it.invisible() })
     emptyList() else Body(0).read(body)
 
+/** The site keeps the price and purchaser list after unlocking. Never include that list in a snapshot. */
+internal fun Element.unlockedPrice(): Int? {
+    if (tagName() != "fieldset" || parent()?.hasClass("k_flr_body") != true || excluded() || parents().any { it.invisible() }) return null
+    val legend = children().singleOrNull { it.tagName() == "legend" } ?: return null
+    val price = legend.priceLabel() ?: return null
+    if (legend.selectFirst("select") == null || selectFirst("input,button,fieldset fieldset,form,[hidden],.hidden") != null ||
+        gated.containsMatchIn(text()) || "购买后可见本内容" in text()) return null
+    val content = Body(1).read(this, legend)
+    return price.takeIf { content.any { it is Block.Text && it.value.isNotBlank() || it is Block.Picture } }
+}
+
 private const val MAX_CONTAINERS = 3
 private const val MAX_DOM_DEPTH = 40
 private val paragraphs = setOf("p", "div", "li", "pre", "tr", "fieldset", "legend", "summary", "blockquote", "details")
@@ -157,6 +168,11 @@ private class Body(private val level: Int) {
         val caption = node.children().firstOrNull { it.tagName() == captionTag }
         val label = caption?.visibleLabel().orEmpty()
         val quote = node.tagName() == "blockquote" || label.startsWith("Quote:", ignoreCase = true)
+        if ("此帖售价" in label && node.unlockedPrice() != null) {
+            flush()
+            blocks.addAll(Body(level + 1).read(node, caption))
+            return true
+        }
         if (!quote && (gated.containsMatchIn(label) || gated.containsMatchIn(node.ownText().take(96)) || "此帖售价" in label)) {
             flush()
             blocks.add(Block.Notice(if ("此帖售价" in label) "购买后可见本内容" else label.takeIf { gated.containsMatchIn(it) } ?: "此处有访问限制"))
