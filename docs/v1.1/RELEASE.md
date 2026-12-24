@@ -32,7 +32,7 @@
 - [正式配置](../../androidApp/build.gradle.kts)使用 `proguard-android-optimize.txt`、AGP 默认资源优化和依赖提供的消费者规则。[项目规则](../../androidApp/proguard-rules.pro)未新增保留项或忽略警告。构建日志无 R8 缺失类报告，合并配置未关闭压缩、优化或混淆。反序列化、SQLite 和加密记录读取另以实际安装验证。
 - 保留 `armeabi-v7a`、`arm64-v8a`、`x86`、`x86_64` 的 SQLite 原生库和动态 GIF 依赖。没有为缩包停用功能或拆分 ABI。资源保留默认、中文和英文，其他系统语言可能回退。压缩 `.so` 使安装器解压适用的 ABI，安装耗时与占用需单独评估。表中的差值只说明 APK 文件大小。
 - [检查脚本](../../tools/release_check.py)核对版本、非调试属性、四套 SQLite 文件、`zipalign -c -P 16 4`、APK 内意外文件和两个 GIF 解码器映射。实查 `AnimatedImageDecoder`、`GifDecoder` 及两者工厂均在映射中。运行时帧证据见[媒体记录](MEDIA.md)。
-- 本机归档位于 `.local/apk-study/<完整提交>/diagnostics/`，D 对应 `r8-52dac1d8e650-9e9315f6dd082051.zip`。清单包含提交、版本号、APK 字节数和摘要。逐项校验了 `mapping.txt`、`mapping.prt`、`configuration.txt`、`resources.txt`、`seeds.txt`、`usage.txt`、`configanalyzer.html` 和 `configanalyzer.pb`。还原堆栈前应先匹配构建摘要，再在本机通过 R8 Retrace 使用相应映射。禁止把原始日志或映射提交到公开仓库。
+- 本机归档位于 `.local/apk-study/<完整提交>/diagnostics/`，D 对应 `r8-52dac1d8e650-9e9315f6dd082051.zip`。清单包含提交、版本号、APK 字节数和摘要。逐项校验了 `mapping.txt`、`mapping.prt`、`configuration.txt`、`resources.txt`、`seeds.txt`、`usage.txt`、`configanalyzer.html` 和 `configanalyzer.pb`。还原堆栈前应先匹配构建摘要，再在本机用对应映射执行 `retrace mapping.txt stacktrace.txt`。本轮用 Android SDK 的 Retrace 9.4.14 还原了一条合成栈，确认可定位到 `FavoriteSync.apply` 第 58 行及被内联的 `CommunityPage.getRows` 第 31 行。未触发应用崩溃。不要把真实日志或映射提交到公开仓库。
 - [CI](../../.github/workflows/ci.yml)只上传诊断摘要。[签名工作流](../../.github/workflows/signed-apk.yml)可通过 `R8_ARCHIVE_CERT_PEM` 配置独立接收方的公开证书，使用 CMS 和 AES-256-GCM 封装归档，保留 90 天，解密私钥离线保管。未配置时只有摘要，无法据此还原堆栈。签名任务在新运行器中核对源码提交、计数、未签名包和已固定的签名证书。正式交付前需另行保管对应的完整映射。
 
 ## 实际优化包运行
@@ -44,7 +44,7 @@
 |<img width="270" src="../screenshots/v11/release-login.png" alt="优化包启动到登录页">|<img width="270" src="../screenshots/v11/release-offline.png" alt="升级后在飞行模式下阅读缓存正文">|
 
 1. 单独为 D 加临时签名，安装后两次 `force-stop` 和 `am start -W`，均识别到登录标题、用户名输入框和存活进程。`TotalTime` 为 932、601 ms。
-2. 从 `13ae43e` 的源码导出构建无 `INTERNET` 权限的样本包，版本号 4。在独立模拟器写入虚构登录、收藏和阅读缓存。用同一把临时密钥重签历史 v1.0.0 及 D，依次执行 `adb install -r`。版本号为 4 → 5 → 119。历史包重签前的摘要与发布文件一致，原 v2、v3 签名均通过验证。
+2. 从 `13ae43e` 的源码导出构建无 `INTERNET` 权限的样本包，版本号 4。在独立模拟器写入虚构登录、收藏和阅读缓存。用同一把临时密钥重签历史 v1.0.0 及 D，依次执行 `adb install -r`。版本号为 4 → 5 → 119。重签前核对了发布页中 APK、源码、证书和校验表四个文件的摘要，原 APK 的 v2、v3 签名均通过验证。发布源码 ZIP 的 452 个条目与对应 Git 导出逐项一致。
 3. v1.0.0 两次强停冷启动，`TotalTime` 为 1,127、712 ms。D 两次为 940、431 ms。四次均从首页打开收藏、选取同一主题、识别到缓存正文。页面可以提示断网，原内容仍可读。未上传旧收藏。`TotalTime` 是启动检查的附带数据，正式计量另见[性能对照](PERFORMANCE.md)。
 
 以上验证了实际优化包及相同临时签名下的覆盖兼容性。未接触正式私钥，未用不同签名覆盖用户设备，未实测正式签名发行包的升级。`dev/v1.1` 没有触发签名或发布。不同签名无法直接覆盖，卸载会删除本机记录。
