@@ -8,12 +8,60 @@ import app.kf.site.Session
 import app.kf.site.viewerMenu
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
+import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class FavoriteSyncTest {
+    @Test fun stoppingDuringRateWaitDoesNotDispatchAndA429RequiresManualReconciliation() = runTest {
+        for (limit in listOf(false, true)) {
+            val topics = (1L..3L).map { Topic(TopicRef(it, "abc"), "夜景") }
+            val store = Store().apply { data = data.withBookmarks(topics) }
+            val saved = mutableListOf<Long>()
+            val attempts = mutableListOf<Long>()
+            var reads = 0
+            val waiting = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            var slot = 0
+            val session = Session(pause = { if (!limit && ++slot == 2) { waiting.complete(Unit); resume.await() } })
+            val engine = MockEngine { req ->
+                val tid = req.url.parameters["tid"]
+                when (req.url.encodedPath) {
+                    "/profile.php" -> {
+                        reads++
+                        val rows = saved.joinToString("") { "<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$it&sf=abc'>夜景</a></td><td><input name='delid[]' value=$it></td></tr>" }
+                        respond(viewerMenu + "<div class=k_fav><div class=k_fav_sub>收藏主题 ${saved.size} 篇</div><table class=k_fav_tbl>$rows</table></div>")
+                    }
+                    "/read.php" -> respond(viewerMenu + "<div class=k_head_acts><a href='kf_tidfavor.php?action=favor&tid=$tid&sf=abc'>收藏</a></div>")
+                    "/kf_tidfavor.php" -> {
+                        attempts += checkNotNull(tid).toLong()
+                        if (attempts.size == 2) respond("", HttpStatusCode.TooManyRequests)
+                        else { saved += tid.toLong(); respond("收藏成功") }
+                    }
+                    else -> fail()
+                }
+            }
+            ForumClient(session, {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val sync = FavoriteSync(backgroundScope, Library(backgroundScope, store) { fail() }, api, { fail() }, {})
+                sync.change(topics, true)
+                if (!limit) { waiting.await(); sync.stop(); resume.complete(Unit) }
+                val done = sync.state.first { !it.busy }
+                if (limit) {
+                    assertEquals(Problem.Busy, done.problem)
+                    assertEquals(1, done.processed)
+                    assertEquals(1, reads)
+                    assertEquals(listOf(1L, 2L), attempts)
+                    sync.refresh()
+                    assertNull(sync.state.first { !it.busy }.problem)
+                    assertEquals(setOf(1L), store.data.confirmedBookmarks)
+                    assertEquals(listOf(1L, 2L), attempts)
+                } else assertTrue(attempts.isEmpty())
+            }
+        }
+    }
     private class Store : LibraryStore {
         var data = AccountData(1)
         override suspend fun read() = data

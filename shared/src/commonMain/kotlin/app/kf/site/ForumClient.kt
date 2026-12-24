@@ -315,8 +315,11 @@ internal class ForumClient(
                 if (draft.target.topic != topic || op != (if (add) Operation.Favorite else Operation.Unfavorite))
                     throw ForumFailure(Problem.FormChanged)
                 val send = form.consume(draft, Extras())
+                measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
+                currentCoroutineContext().ensureActive()
+                if (owner != uid) throw ForumFailure(Problem.Expired)
                 if (stopped()) return@withLock false
-                request(send.address, send.body, form.source, mutation = true, redirect = { false }) { html ->
+                request(send.address, send.body, form.source, mutation = true, reserved = true, redirect = { false }) { html ->
                     val result = WriteForms.receipt(op, html, uid)
                     if (result is Receipt.Rejected) throw ForumFailure(result.problem)
                     val response = html.trim().trimEnd('。', '！', '!')

@@ -159,7 +159,11 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
             Text("已处理 ${sync.processed} / ${sync.changing.size}", Modifier.weight(1f))
             TextButton(reader.favoriteSync::stop, enabled = !sync.stopping) { Text(if (sync.stopping) "正在停止…" else "停止剩余操作") }
         }
-        if (sync.problem != null) Text("同步未完成，已保留上次的收藏。", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+        if (sync.problem != null) Text(when {
+            sync.problem == app.kf.domain.Problem.Busy -> "论坛限频，已停止。稍后同步确认已处理的项目。"
+            sync.processed > 0 -> "已处理 ${sync.processed} 项。请先同步确认，再处理剩余项目。"
+            else -> "同步未完成，已保留上次的收藏。"
+        }, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             TabLabel("全部", sync.category == null) { reader.favoriteSync.refresh() }
             for ((label, route) in sync.tabs) if (route.id != null) TabLabel(label, sync.category == route.id) { reader.favoriteSync.refresh(route.id) }
