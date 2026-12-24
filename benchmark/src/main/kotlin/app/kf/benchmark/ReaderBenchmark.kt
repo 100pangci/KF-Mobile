@@ -12,13 +12,13 @@ internal const val TARGET = "app.kf.mobile.bench"
 internal const val TITLE = "山间游记 1"
 internal val firstPost get() = By.textContains("旅途记录 1 · 段落 0")
 
-internal data class Stats(val pages: Int, val calls: Int, val saved: Int, val busy: Boolean)
+internal data class Stats(val pages: Int, val calls: Int, val saved: Int, val busy: Boolean, val favoriteReads: Int)
 
 internal fun UiDevice.stats(): Stats {
     val dump = executeShellCommand("dumpsys activity $TARGET")
-    val pattern = Regex("KFStats pages=(\\d+) requests=(\\d+) saved=(\\d+) busy=(true|false)")
-    val (pages, calls, saved, busy) = checkNotNull(pattern.find(dump)).destructured
-    return Stats(pages.toInt(), calls.toInt(), saved.toInt(), busy.toBooleanStrict())
+    val pattern = Regex("KFStats pages=(\\d+) requests=(\\d+) saved=(\\d+) busy=(true|false) favoriteReads=(\\d+)")
+    val (pages, calls, saved, busy, reads) = checkNotNull(pattern.find(dump)).destructured
+    return Stats(pages.toInt(), calls.toInt(), saved.toInt(), busy.toBooleanStrict(), reads.toInt())
 }
 
 // Only in setup or in the separate navigation test. Wait for the SQLite replacement too.

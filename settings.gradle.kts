@@ -17,6 +17,6 @@ include(":shared", ":androidApp")
 
 // Keep the synthetic site, old sources and benchmark dependencies out of regular builds.
 providers.gradleProperty("kfBenchmark").orNull?.let { version ->
-    require(version in setOf("v1", "v2", "baseline2", "v3", "baseline3", "v4")) { "Unknown isolated benchmark target" }
+    require(version in setOf("v1", "v2", "baseline2", "v3", "baseline3", "v4", "baseline4", "v5")) { "Unknown isolated benchmark target" }
     include(":benchApp", ":benchmark")
 }

@@ -48,6 +48,8 @@ jobs:
           ./gradlew -PkfBenchmark=v3 :benchApp:assembleBenchmark :benchmark:assembleBenchmark
           ./gradlew -PkfBenchmark=baseline3 :benchApp:assembleBenchmark
           ./gradlew -PkfBenchmark=v4 :benchApp:assembleBenchmark :benchmark:assembleBenchmark
+          ./gradlew -PkfBenchmark=baseline4 :benchApp:assembleBenchmark
+          ./gradlew -PkfBenchmark=v5 :benchApp:assembleBenchmark :benchmark:assembleBenchmark
       - name: Verify and package Debug
         env:
           BUILD_ID: ${{ steps.tools.outputs.id }}

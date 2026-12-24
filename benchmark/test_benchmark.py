@@ -142,6 +142,16 @@ class CleanupTest(unittest.TestCase):
             call.instrument('navigation', 'FixtureChecks#thirtyTopicsWithRefreshRotationAndSlowResponses'),
         ])
 
+    def test_release_upgrade_uses_the_last_published_sources_and_the_dedicated_host(self):
+        from run import versions_for
+        self.assertEqual({4: 'baseline4', 5: 'v5'}, versions_for(release_upgrade=True))
+        self.device.shell.side_effect = ['package:app.kf.mobile', 'free', '1', 'Success', '', '']
+        with unittest.mock.patch('builtins.print'):
+            Device.run(self.device, release_upgrade=True)
+        self.assertEqual([call('v4'), call('v5')], self.device.measure.call_args_list)
+        self.device.instrument.assert_any_call('migration', 'FixtureChecks#verifyReaderUpgrade')
+        self.device.adb.assert_any_call('install', '-t', '-r', self.device.folder / 'v5.apk')
+
     def test_failed_uninstall_still_attempts_other_cleanup(self):
         self.device.measure.side_effect = RuntimeError("measurement failed")
         self.device.adb.side_effect = ["Success", "Success", RuntimeError("uninstall failed"), "Success"]

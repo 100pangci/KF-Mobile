@@ -7,13 +7,19 @@ adb devices
 python benchmark/run.py --ui-upgrade --serial emulator-5554
 ```
 
-当前开发版使用 `--ui-upgrade`。脚本从 `4708c968543ec54ada76cfc91a69b1b57754347c` 提取 v0.3 共享与 Android 源码（`baseline3`），再构建工作区（`v4`）。两版都通过实际界面暂停历史。计时后创建收藏、覆盖安装，检查两次冷启动的会话、收藏与首页。输出目录下的两份结果为 `v3.json` 和 `v4.json`，含环境、耗时分布、帧、请求数、内存采样与 APK 摘要。
+v1.1.0 使用 `--release-upgrade`，按下面的命令运行。脚本从 `13ae43eab3e0732bfb8071d91cf1db2ec9c6c9f1` 提取 v1.0.0 的共享与 Android 源码（`baseline4`），再构建工作区（`v5`）。两版均运行在同一款无网络权限的基准宿主。`v4.json` 和 `v5.json` 分别记录环境、耗时分布、帧、请求数、内存采样与 APK 摘要。正式打包的优化与升级另见[构建记录](../docs/v1.1/RELEASE.md)。
+
+```powershell
+python -B benchmark/run.py --offline --release-upgrade --serial $env:ANDROID_SERIAL
+```
+
+历史对照使用 `--ui-upgrade`，从 `4708c968543ec54ada76cfc91a69b1b57754347c` 提取 v0.3 共享与 Android 源码（`baseline3`），再构建工作区（`v4`），分别输出 `v3.json` 和 `v4.json`。
 
 ```powershell
 python -B benchmark/run.py --offline --ui-upgrade --serial emulator-5554
 ```
 
-仍可单独选择 `--reader-upgrade` 从 `68e138b299539cc26112c2d47eecb32f70370d7b` 提取 v0.2（`baseline2`），将当前源码以 `v3` 标识打包。两个开关互斥。都不传时走原先的 v0.1 升级路径。要复现历史版本的准确对照，需检出相应时期的开发提交。旧测量见[上轮验证](../docs/PHASE_3G.md)。
+仍可单独选择 `--reader-upgrade` 从 `68e138b299539cc26112c2d47eecb32f70370d7b` 提取 v0.2（`baseline2`），将当前源码以 `v3` 标识打包。三个开关互斥。都不传时走原先的 v0.1 升级路径。要复现历史版本的准确对照，需检出相应时期的开发提交。旧测量见[上轮验证](../docs/PHASE_3G.md)。
 
 ```powershell
 python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
@@ -25,7 +31,7 @@ python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
 
 1. [run.py](run.py) 根据选项构建 `:benchApp:assembleBenchmark` 两次，并构建 `:benchmark:assembleBenchmark`。`--ui-upgrade` 依次使用 `-PkfBenchmark=baseline3` 和 `-PkfBenchmark=v4`。两次构建共享输出路径，脚本先保存独立副本，再安装。构建后检查包名、版本、非调试标志、可分析标志、联网权限与签名一致性。不要同时运行两个版本的 Gradle 打包任务。
 2. 安装 `app.kf.benchmark` 和 `app.kf.mobile.bench`。若设备已有这两个测试包中的任意一个，脚本会在安装前停止，以保留已有实验。脚本不安装、不覆盖、不清理 `app.kf.mobile`。
-3. 运行旧版四项计时与独立内存采样。随后在旧版通过界面创建一项收藏，使用 `adb install -r` 覆盖安装新版。连续两次强制停止后启动，验证收藏、会话核验次数与首页缓存可用性。
+3. 运行旧版四项计时与独立内存采样。随后在计时区外刷新首页，避免测量时长超过两分钟的缓存期限。通过界面创建一项收藏，使用 `adb install -r` 覆盖安装新版。连续两次强制停止后启动，分别检查打开收藏前的会话核验次数、打开后的单次收藏读取和原条目。测试不会提交合并。
 4. 仅清空独立目标包的样本，以相同条件运行新版，再进行 30 个主题的导航检查。完成后恢复旋转设置并卸载测试包。若主机断电或 `adb` 断开，请在同一测试设备上核对旋转设置及这两个包的状态。
 
 ## 数据与构建边界

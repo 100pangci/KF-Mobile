@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicInteger
 
 internal val requests = AtomicInteger()
+internal val favoriteReads = AtomicInteger()
 
 // Both revisions parse exactly the same HTML, save their own encrypted session and read SQLite.
 internal fun localClient() = HttpClient(MockEngine { request ->
@@ -20,6 +21,7 @@ internal fun localClient() = HttpClient(MockEngine { request ->
     when (request.url.encodedPath) {
         "/profile.php" -> {
             check(request.method == HttpMethod.Get && request.url.parameters["action"] == "favor")
+            favoriteReads.incrementAndGet()
             respond("""<div class=topmenuo><a href='profile.php?action=show&amp;uid=71'>我的资料</a></div>
                 <div class=k_fav><div class=k_fav_sub>收藏主题 0 篇</div><table class=k_fav_tbl></table></div>""")
         }

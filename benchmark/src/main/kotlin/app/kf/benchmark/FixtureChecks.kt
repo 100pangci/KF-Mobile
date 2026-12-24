@@ -26,6 +26,9 @@ class FixtureChecks {
     @Test fun createLegacyBookmark() {
         start()
         check(device.stats().saved == 0)
+        // The memory run may outlive the home TTL. Start the upgrade from a fresh snapshot.
+        device.waitForIdle()
+        if (device.hasObject(By.desc("刷新"))) device.refresh()
         device.openTopic()
         device.tap(By.desc("收藏到本机"))
         device.requireNode(By.desc("取消收藏"))
@@ -33,29 +36,26 @@ class FixtureChecks {
         check(device.stats().saved == 1)
     }
 
-    @Test fun verifyMigration() {
+    @Test fun verifyMigration() = verifySavedData(legacyTicket = true)
+
+    @Test fun verifyReaderUpgrade() = verifySavedData(legacyTicket = false)
+
+    private fun verifySavedData(legacyTicket: Boolean) {
         repeat(2) { launch ->
             start()
+            val expected = if (legacyTicket && launch == 0) 1 else 0
+            val before = device.stats()
+            check(before.calls == expected && before.favoriteReads == 0) { "Unexpected requests before opening the library: $before" }
             device.library()
             device.requireNode(By.text("我的收藏"))
             device.requireNode(By.text(TITLE))
-            val (pages, calls, saved) = device.stats()
-            check(pages == 0 && saved == 1)
-            // Exactly one session verification during migration, then a cached cold start.
-            check(calls == 1 - launch) { "Unexpected migration requests: $calls" }
-        }
-    }
-
-    @Test fun verifyReaderUpgrade() {
-        repeat(2) {
-            start()
-            device.library()
-            device.requireNode(By.text("我的收藏"))
-            device.requireNode(By.text(TITLE))
-            val sync = device.hasObject(By.desc("同步收藏"))
-            if (sync) device.requireNode(By.textContains("合并到论坛"))
-            val (pages, calls, saved) = device.stats()
-            check(pages == 0 && saved == 1 && calls == if (sync) 1 else 0)
+            device.requireNode(By.desc("同步收藏"))
+            device.requireNode(By.textContains("合并到论坛"))
+            val after = device.stats()
+            check(after.pages == 0 && after.saved == 1 && after.favoriteReads == 1 && after.calls == expected + 1) {
+                "Unexpected upgrade state on launch $launch: $after"
+            }
+            report("upgrade launch=$launch verification=$expected favorites=${after.favoriteReads} saved=${after.saved}")
         }
     }
 
