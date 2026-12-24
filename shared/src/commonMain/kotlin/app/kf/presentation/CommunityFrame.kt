@@ -28,6 +28,15 @@ internal class CommunityFrame(
     var area = SearchArea.All
     var firstIndex = 0
     var firstOffset = 0
+    var needsRefresh = false
+        private set
+
+    fun invalidateMailbox() {
+        check(route.section in messageSections)
+        cancel()
+        needsRefresh = true
+    }
+
     fun results(page: CommunityPage) { current.value = CommunityState(page = page) }
     fun append(page: CommunityPage) {
         val old = current.value
@@ -89,7 +98,10 @@ internal class CommunityFrame(
         request = scope.launch {
             try {
                 val page = action()
-                if (token == generation) current.value = CommunityState(page, query = query, version = old.version + 1)
+                if (token == generation) {
+                    needsRefresh = false
+                    current.value = CommunityState(page, query = query, version = old.version + 1)
+                }
             } catch (e: Exception) {
                 val issue = e.problem()
                 if (token != generation) return@launch

@@ -84,6 +84,50 @@ class CommunityDeviceTest {
         assertEquals(0, forum.submissions.get())
     }
 
+    @Test fun confirmedMailUpdatesTrackingAndRefreshesTheSameOutboxOnlyWhenVisible() {
+        val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        forum.mailboxFixture = { action ->
+            requests += action ?: "submit"
+            when (action) {
+                "sendbox" -> if (forum.submissions.get() == 1) app.kf.site.sentBox else app.kf.site.emptySentBox
+                "readsnd" -> app.kf.site.viewerMenu + """<div class=k_msg_read><div class=k_msg_read_tit>星空</div>
+                    <div class=k_msg_read_body>周末一起出发</div></div>"""
+                null -> "已处理"
+                else -> null
+            }
+        }
+        val reader = open()
+        ui.onNodeWithText("消息").performClick(); panel(reader, Section.Inbox)
+        ui.onNodeWithText("发件箱").performClick(); panel(reader, Section.Outbox)
+        val outbox = checkNotNull(reader.navigation.value.panel)
+        ui.onNodeWithText("跟踪").performClick(); panel(reader, Section.Tracking)
+        val tracking = checkNotNull(reader.navigation.value.panel)
+        ui.onNodeWithContentDescription("写私信").performClick(); editor(reader)
+        ui.runOnIdle {
+            val draft = checkNotNull(reader.composer.state.value).draft
+            reader.composer.edit(draft.copy(title = "星空", body = "周末一起出发", recipient = "小川", saveCopy = true))
+            reader.composer.send(accepted = true)
+        }
+        ui.waitUntil(12_000) { tracking.state.value.version == 2 }
+        assertEquals(1, outbox.state.value.version)
+        ui.runOnIdle { reader.composer.close() }
+        ui.onNodeWithText("发件箱").performClick()
+        ui.waitUntil(12_000) { outbox.state.value.version == 2 }
+        assertSame(outbox, reader.navigation.value.panel)
+        ui.onNodeWithText("星空").assertIsDisplayed()
+        ui.runOnIdle { reader.composer.open(Target(Operation.DeleteMail, message = 14, box = Section.Outbox)) }
+        editor(reader)
+        ui.runOnIdle { reader.composer.send(accepted = true) }
+        ui.waitUntil(12_000) { outbox.state.value.version == 3 }
+        ui.runOnIdle { reader.composer.close() }
+        ui.onNodeWithText("发件箱里还没有副本").assertIsDisplayed()
+        assertEquals(2, forum.submissions.get())
+        assertEquals(1, requests.count { it == "readsnd" })
+        assertEquals(1, requests.count { it == "receivebox" })
+        assertEquals(2, requests.count { it == "scout" })
+        assertEquals(0, forum.detailReads.get())
+    }
+
     @Test fun shortcutsRetainTheReturnTabAndSelectTheRequestedLibrary() {
         val reader = open()
         ui.onNodeWithText("我的").performClick()

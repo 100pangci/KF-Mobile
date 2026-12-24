@@ -11,7 +11,7 @@ import kotlin.test.*
 
 internal const val emptySentBox = viewerMenu + """<a class=k_msg_tab_on href='message.php?action=sendbox'>发件箱</a>
     <table class=k_msg_tbl><tr><td colspan=6>暂无消息</td></tr></table>"""
-private const val sentBox = viewerMenu + """<a class=k_msg_tab_on href='message.php?action=sendbox'>发件箱</a>
+internal const val sentBox = viewerMenu + """<a class=k_msg_tab_on href='message.php?action=sendbox'>发件箱</a>
     <form method=post action=message.php><input name=action value=del><input name=towhere value=sendbox>
     <table class=k_msg_tbl><tr><td><input name='delid[]' value=14></td><td class=tl><a href='message.php?action=readsnd&mid=14'>星空</a></td>
     <td>远山</td><td><a href='profile.php?action=show&uid=82'>小川</a></td><td>周六</td><td>否</td></tr></table></form>"""

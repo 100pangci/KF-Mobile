@@ -67,9 +67,13 @@ internal class Reader(
         if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) reading.invalidate()
         if (target.operation == Operation.Mail || target.operation == Operation.DeleteMail) {
             val affected = if (target.operation == Operation.Mail) setOf(Section.Outbox, Section.Tracking) else setOf(target.box)
-            mailboxes.entries.removeAll { it.key in affected && it.value !== current.panel }
-        }
-        if (current.panel?.route?.section in setOf(Section.Favorites, Section.Inbox, Section.Outbox, Section.Member, Section.Banned)) {
+            // Keep each mailbox's page and position. A hidden list refreshes on return only.
+            mailboxes.filterKeys { it in affected }.values.forEach { it.invalidateMailbox() }
+            current.panel?.takeIf { it.route.section in affected }?.let {
+                if (it !== mailboxes[it.route.section]) it.invalidateMailbox()
+                it.load()
+            }
+        } else if (current.panel?.route?.section in setOf(Section.Favorites, Section.Member, Section.Banned)) {
             current.panel?.load()
         }
     }
@@ -135,7 +139,7 @@ internal class Reader(
         }
         route.value = Navigation(Tab.Messages, panel = frame)
         val state = frame.state.value
-        if (state.page == null && state.issue == null) frame.load()
+        if (frame.needsRefresh || state.page == null && state.issue == null) frame.load()
     }
 
     fun show(section: Section) = show(CommunityRoute(section))
@@ -248,6 +252,7 @@ internal class Reader(
                 if (journey.back()) return
                 route.value = current.copy(topic = null, step = 0)
                 if (current.panel == null) resumeParent(current)
+                else if (current.panel.needsRefresh) current.panel.load()
             }
             current.messageRoot -> select(Tab.Feed)
             current.panel != null -> {
@@ -257,6 +262,7 @@ internal class Reader(
                 val origin = frame.origin
                 route.value = origin.copy(topic = null)
                 if (origin.topic != null) journey.back(fromBoard = true)
+                else if (origin.panel?.needsRefresh == true) origin.panel.load()
                 // A cancelled or interrupted detail request may already have marked the message read.
                 else if (frame.route.section == Section.Message &&
                     origin.panel?.route?.section == Section.Inbox && origin.panel.state.value.page?.rows?.any {

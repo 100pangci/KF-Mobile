@@ -43,6 +43,7 @@ internal class OfflineForum : AutoCloseable {
     val submissions = java.util.concurrent.atomic.AtomicInteger()
     val resultPages = java.util.concurrent.atomic.AtomicInteger()
     val detailReads = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile var mailboxFixture: ((String?) -> String?)? = null
     @Volatile var onMessage: suspend () -> Unit = {}
     var model = newModel()
         private set
@@ -52,6 +53,7 @@ internal class OfflineForum : AutoCloseable {
             if (request.url.encodedPath == "/login.php") loginRequests.incrementAndGet()
             if (community && request.url.encodedPath != "/login.php" && request.method == HttpMethod.Post) {
                 submissions.incrementAndGet()
+                if (request.url.encodedPath == "/message.php") mailboxFixture?.invoke(null)?.let { return@MockEngine respond(it) }
                 if (request.url.encodedPath == "/search.php") return@MockEngine respond(fixtureResults(1))
                 return@MockEngine respond("结果待核对")
             }
@@ -86,6 +88,9 @@ internal class OfflineForum : AutoCloseable {
                 }
                 else -> {
                     check(community)
+                    if (request.url.encodedPath == "/message.php") mailboxFixture?.invoke(request.url.parameters["action"])?.let {
+                        return@MockEngine respond(it)
+                    }
                     if (request.url.parameters["action"] == "read") {
                         detailReads.incrementAndGet()
                         onMessage()
