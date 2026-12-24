@@ -1,10 +1,10 @@
 # Android 离线性能对照
 
-在一台解锁、竖屏、默认字号的专用 Android 测试手机上，按顺序测量 v0.1 和当前工作区。使用 Git 完整检出、Python 3.10 以上、可用的 `adb` 和 [Android 构建环境](../README.md#从源码构建)。建议使用 API 34 以上，测试 APK 最低要求 API 31。首次构建需要下载依赖。让设备维持相同的刷新率、供电和温度，关掉会抢占前台的应用，测量期间暂停其他构建与分析工具。
+在一台解锁、竖屏、默认字号的专用 Android 测试手机上，按顺序测量指定基线和当前工作区。使用 Git 完整检出、Python 3.10 以上、可用的 `adb` 和 [Android 构建环境](../README.md#从源码构建)。建议使用 API 34 以上，测试 APK 最低要求 API 31。首次构建需要下载依赖。让设备维持相同的刷新率、供电和温度，关掉会抢占前台的应用，计时期间暂停其他构建与分析工具。
 
 ```powershell
 adb devices
-python benchmark/run.py --serial emulator-5554
+python benchmark/run.py --ui-upgrade --serial emulator-5554
 ```
 
 当前开发版使用 `--ui-upgrade`。脚本从 `4708c968543ec54ada76cfc91a69b1b57754347c` 提取 v0.3 共享与 Android 源码（`baseline3`），再构建工作区（`v4`）。两版都通过实际界面暂停历史。计时后创建收藏、覆盖安装，检查两次冷启动的会话、收藏与首页。输出目录下的两份结果为 `v3.json` 和 `v4.json`，含环境、耗时分布、帧、请求数、内存采样与 APK 摘要。
@@ -23,7 +23,7 @@ python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
 
 ## 执行顺序
 
-1. [run.py](run.py) 分别使用 `-PkfBenchmark=v1` 和 `-PkfBenchmark=v2` 构建 `:benchApp:assembleBenchmark`，并构建 `:benchmark:assembleBenchmark`。两次构建共享输出路径，脚本先保存独立副本，再安装。构建后检查包名、版本、非调试标志、可分析标志、联网权限与签名一致性。不要同时运行两个版本的 Gradle 打包任务。
+1. [run.py](run.py) 根据选项构建 `:benchApp:assembleBenchmark` 两次，并构建 `:benchmark:assembleBenchmark`。`--ui-upgrade` 依次使用 `-PkfBenchmark=baseline3` 和 `-PkfBenchmark=v4`。两次构建共享输出路径，脚本先保存独立副本，再安装。构建后检查包名、版本、非调试标志、可分析标志、联网权限与签名一致性。不要同时运行两个版本的 Gradle 打包任务。
 2. 安装 `app.kf.benchmark` 和 `app.kf.mobile.bench`。若设备已有这两个测试包中的任意一个，脚本会在安装前停止，以保留已有实验。脚本不安装、不覆盖、不清理 `app.kf.mobile`。
 3. 运行旧版四项计时与独立内存采样。随后在旧版通过界面创建一项收藏，使用 `adb install -r` 覆盖安装新版。连续两次强制停止后启动，验证收藏、会话核验次数与首页缓存可用性。
 4. 仅清空独立目标包的样本，以相同条件运行新版，再进行 30 个主题的导航检查。完成后恢复旋转设置并卸载测试包。若主机断电或 `adb` 断开，请在同一测试设备上核对旋转设置及这两个包的状态。
@@ -32,7 +32,7 @@ python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
 
 - [基准应用](../benchApp/build.gradle.kts)在 `release` 配置基础上构建，关闭调试，允许 shell 采集性能数据，使用本机调试签名。两版都使用当前依赖和构建工具。`v1` 从 Git 提交 `3e9db0d1df0e0711d887387cd4e97244f0474518` 取共享 Kotlin 代码和原 Android 存储实现。只有生成副本中的客户端构造处增加了进程内传输。`v2` 直接引用当前共享代码和 Android 实现。
 - [目标清单](../benchApp/src/main/AndroidManifest.xml)移除了 `INTERNET`。两版共用[固定响应](../benchApp/src/main/kotlin/app/kf/bench/Site.kt)，首页有 30 个虚构主题，每个主题一页 64 楼。正常经过解析、Android Keystore、SQLite 和 Compose。自动填写的虚构登录、会话建立和首次开帖都在计时前完成。新版从阅读历史页暂停记录，保证两版都能直接点开同一帖子。
-- 旧版只能顺序向后读，首页进入首屏是两个版本都能复现的路径。跳页、百页回读、图片和故障注入由 `:shared:connectedAndroidDeviceTest` 分开检查。滚动基准没有图片下载、真实论坛延迟或进度写入。
+- 早期 v0.1 只能顺序向后读，首页进入首屏是各版本都能复现的路径。跳页、百页回读、图片和故障注入由 `:shared:connectedAndroidDeviceTest` 分开检查。滚动基准没有图片下载、真实论坛延迟或进度写入。两版均通过同一 `AndroidKfApp` 宿主和顶栏返回按钮计时，预测性返回另做设备测试。
 
 ## 指标含义
 
@@ -55,8 +55,8 @@ python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
 
 ```powershell
 $run = Get-ChildItem .local/benchmarks -Directory | Sort-Object Name -Descending | Select-Object -First 1
-python benchmark/summarize.py "$($run.FullName)/v1/app.kf.benchmark-benchmarkData.json"
-python benchmark/summarize.py "$($run.FullName)/v2/app.kf.benchmark-benchmarkData.json"
+python benchmark/summarize.py "$($run.FullName)/v3/app.kf.benchmark-benchmarkData.json"
+python benchmark/summarize.py "$($run.FullName)/v4/app.kf.benchmark-benchmarkData.json"
 ```
 
 [汇总脚本](summarize.py)拒绝重复或缺失场景、轮数不足、计时缺失、帧数不匹配及计时期间出现样本请求的结果。执行完整对照时，`run.py` 还逐轮核对 Perfetto 文件，拒绝缺失、空文件和重复引用，并核对每个内存采样点的顺序、阅读页数和请求数。独立汇总只需要原始 JSON。
@@ -64,6 +64,15 @@ python benchmark/summarize.py "$($run.FullName)/v2/app.kf.benchmark-benchmarkDat
 在仓库根目录运行 `python -B -m unittest discover -s benchmark` 可离线检查[脚本测试](test_benchmark.py)，包括异常数据、已有包保护、v0.2 到 v0.3 的安装与校验顺序、安装中断和卸载失败后的恢复。无需连接设备。真机验收前应重复同版本测量，确认自然波动，再做版本差异与 Profile 对照。参阅 [v0.2 历史基准](../docs/PHASE_2G.md)与[社区开发版对照](../docs/PHASE_3G.md)。
 
 ### 排查滚动退化
+
+可选的 [trace_summary.py](trace_summary.py) 使用本地 Perfetto Python 库和 `trace_processor_shell`，本次使用 `perfetto 0.60.0`。先结束设备测量。在已安装依赖的终端中把 `$processor` 指向本地可执行文件，`$run` 取上文的实验目录。原始轨迹留在本机。
+
+```powershell
+python -B benchmark/trace_summary.py "$($run.FullName)/v3/app.kf.benchmark-benchmarkData.json" --processor $processor
+python -B benchmark/trace_summary.py "$($run.FullName)/v4/app.kf.benchmark-benchmarkData.json" --processor $processor
+```
+
+脚本先按 JSON 核对轮次、请求、帧和轨迹，再逐份查询目标进程主线程的 `Choreographer#doFrame`、`traversal` 以及渲染线程的 `DrawFrame` 或 `DrawFrames`。每轮先计次数和总时长，再分别取跨轮中位数。缺失切片时报错。该统计覆盖整份轨迹，包含手势和后续绘制。首帧提交耗时与超时帧率仍用上面的 Macrobenchmark 指标。
 
 用本地 Perfetto Trace Processor 打开 `ReaderBenchmark_scrollTopic_iter*.perfetto-trace`。以下查询按线程展开 Compose 和渲染切片。合并多轮时，用总时长除以总次数。切片可能互相嵌套，也可能包含等待时间，不能相加得到帧时长。
 
@@ -87,7 +96,7 @@ WHERE p.name = 'app.kf.mobile.bench' AND s.dur > 0 AND (
 GROUP BY thread_name, section
 ```
 
-只在独立测试包上分析堆。允许 `am dumpheap` 的测试系统可在 `run.py` 命令末尾加 `--heaps`。脚本在每版最后一个 PSS 采样结束后执行 `adb shell am dumpheap -g`，取回 `v1.hprof` 和 `v2.hprof` 并删除设备副本。用 Android Studio 分别检查 `ReadingSession`、`ReadingViewport`、`ReadingMedia` 和 `ForumPage.Reading` 的实例及引用。前几项属于已离开的阅读路径，最后一项可能由页面仓库正常保留。堆文件只能在本机分析，检查完删除。
+只在独立测试包上分析堆。允许 `am dumpheap` 的测试系统可在 `run.py` 命令末尾加 `--heaps`。脚本在每版最后一个 PSS 采样结束后执行 `adb shell am dumpheap -g`，取回按版本命名的堆文件并删除设备副本。用 Android Studio 分别检查 `ReadingSession`、`ReadingViewport`、`ReadingMedia` 和 `ForumPage.Reading` 的实例及引用。前几项属于已离开的阅读路径，最后一项可能由页面仓库正常保留。堆文件只能在本机分析，检查完删除。
 
 ### 图片内存专项
 
