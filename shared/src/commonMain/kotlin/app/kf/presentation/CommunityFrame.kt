@@ -27,7 +27,7 @@ internal class CommunityFrame(
     private var generation = 0
     var keyword = ""
     var author = ""
-    var forum = route.id != null && route.section == Section.Local
+    var forum = client?.viewer != null && route.member == null && route.section == Section.Local
     var area = SearchArea.All
     var firstIndex = 0
     var firstOffset = 0

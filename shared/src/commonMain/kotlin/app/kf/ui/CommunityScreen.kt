@@ -196,6 +196,7 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
         if (page != null) {
             if (page.title.isNotEmpty() || page.detail.isNotEmpty()) item { CommunityHeader(route.section, page) }
             if (page.content.isNotEmpty()) item { CommunityContent(reader, page.content) }
+            else if (route.section == Section.Message) item { Hint("这封私信没有可显示的内容") }
             if (page.recipient != null || page.searchableMember != null) item {
                 FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (page.recipient != null) FilledTonalButton({ reader.composer.open(Target(Operation.Mail, member = page.recipient)) }) {
@@ -296,7 +297,7 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                         listOfNotNull(entry.topic.author, entry.topic.activity, "定位回复").joinToString(" · ")) { reader.openReply(entry.topic, entry.reply) }
                     entry.topic != null -> TopicItem(entry.topic, reader)
                     entry.target != null -> MenuRow(entry.title, entry.subtitle, icon = Symbol.User) { reader.show(entry.target) }
-                    route.section == Section.Message || route.section == Section.Help || route.section == Section.GameHelp -> SelectionContainer {
+                    route.section == Section.Help || route.section == Section.GameHelp -> SelectionContainer {
                         Text(entry.title, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyLarge)
                     }
                     else -> MenuRow(entry.title, entry.subtitle)
@@ -441,8 +442,8 @@ private fun SearchBox(reader: Reader, frame: CommunityFrame, state: CommunitySta
     }
     Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
         if (reader.viewer != null && frame.route.member == null) Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            TabLabel("本机", !forum) { if (forum) { forum = false; frame.switchSearch(false) } }
             TabLabel(if (frame.route.id == null) "论坛" else "版内", forum) { if (!forum) { forum = true; frame.switchSearch(true) } }
+            TabLabel("本机", !forum) { if (forum) { forum = false; frame.switchSearch(false) } }
         }
         SearchField(value, if (forum) "标题关键词" else if (frame.route.member == null) "搜索本机内容" else "筛选该作者的缓存主题", "清空关键词",
             { value = it.take(120); frame.keyword = value }, Modifier.fillMaxWidth(), ::submit)

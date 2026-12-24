@@ -248,7 +248,7 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             IconButton({ reader.composer.open(Target(Operation.Mail)) }) { Glyph(Symbol.Write, "写私信", 22, colors.primary) }
         } else if (root) {
             if (nav.tab == Tab.Feed) IconButton({ reader.openLibrary() }) { Glyph(Symbol.Save, "收藏", 22) }
-            IconButton({ reader.show(Section.Local) }, Modifier.size(48.dp)) { Glyph(Symbol.Search, "本机搜索", 22) }
+            IconButton({ reader.show(Section.Local) }, Modifier.size(48.dp)) { Glyph(Symbol.Search, "搜索", 22) }
         }
         if (nav.topic == null && nav.board != null && reader.viewer != null) {
             val page = load.value as? app.kf.domain.ForumPage.Threads

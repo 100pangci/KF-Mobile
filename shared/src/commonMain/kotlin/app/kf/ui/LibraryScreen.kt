@@ -150,8 +150,8 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
                 for (mode in LibraryOrder.entries) DropdownMenuItem({ Text(mode.label) }, { sorting = false; order = mode })
             }
         }
-        if (!history && !filtering) IconButton({ reader.favoriteSync.refresh() }, enabled = !sync.busy) { Glyph(Symbol.Refresh, "同步收藏", 21) }
-        IconButton({ selection = emptySet() }, enabled = topics.isNotEmpty() && (history || !sync.busy)) { Glyph(Symbol.Select, "批量移除", 21) }
+        if (!history && !filtering && reader.viewer != null) IconButton({ reader.favoriteSync.refresh() }, enabled = !sync.busy) { Glyph(Symbol.Refresh, "同步收藏", 21) }
+        IconButton({ selection = emptySet() }, enabled = topics.isNotEmpty() && (history || reader.viewer != null && !sync.busy)) { Glyph(Symbol.Select, "批量移除", 21) }
     }
     if (!history && !editing && !filtering && reader.viewer != null) {
         if (sync.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -210,7 +210,7 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
                     if (!history && id in data.confirmedBookmarks) IconButton({ reader.composer.open(Target(Operation.Move, topic = topic.ref)) }, enabled = !sync.busy) {
                         Glyph(Symbol.Folder, "移动分类", size = 19)
                     }
-                    IconButton({ if (history) remove = setOf(id) else reader.toggle(topic) }, enabled = history || !sync.busy) {
+                    IconButton({ if (history) remove = setOf(id) else reader.toggle(topic) }, enabled = history || reader.viewer != null && !sync.busy) {
                         if (history) Glyph(Symbol.Close, "删除这条历史", size = 19)
                         else if (id !in data.confirmedBookmarks) Glyph(Symbol.Save, "合并到论坛", size = 19)
                         else Glyph(Symbol.Saved, "取消收藏", tint = colors.primary)

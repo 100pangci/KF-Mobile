@@ -76,7 +76,7 @@ internal fun SignIn(state: AppState.SignIn, submit: (String, String) -> Unit, de
             }
             Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 Glyph(Symbol.Shield, size = 16, tint = colors.secondary)
-                Text("KF Mobile 非官方客户端\n登录状态和收藏在本机加密保存，不保存密码。",
+                Text("KF Mobile 非官方客户端\n收藏同步到论坛。登录状态和离线副本在本机加密保存，不保存密码。",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             if (state.accounts.isNotEmpty() || state.isolated) AccountManager(state, deleteLocal)

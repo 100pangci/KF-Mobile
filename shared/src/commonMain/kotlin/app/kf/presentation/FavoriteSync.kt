@@ -37,8 +37,12 @@ internal class FavoriteSync(private val scope: CoroutineScope, private val libra
         apply(api.community(CommunityRoute(Section.Favorites)))
         for (topic in topics.distinctBy { it.ref.id }) {
             val id = topic.ref.id
-            if (id in library.data.value.confirmedBookmarks == add) {
-                if (!add) library.removeBookmarks(setOf(id))
+            if ((id in library.data.value.confirmedBookmarks) == add) {
+                if (!add) {
+                    library.removeBookmarks(setOf(id))
+                    library.awaitWrites()
+                    library.problem.value?.let { throw ForumFailure(it) }
+                }
                 continue
             }
             val target = Target(if (add) Operation.Favorite else Operation.Unfavorite, topic = topic.ref)
@@ -52,7 +56,7 @@ internal class FavoriteSync(private val scope: CoroutineScope, private val libra
 
     private suspend fun apply(page: CommunityPage) {
         library.syncBookmarks(page.rows.mapNotNull { it.topic }, page.complete)
-        current.value = current.value.copy(tabs = page.tabs, category = null, subset = null, refreshed = true)
+        current.value = current.value.copy(tabs = page.tabs, category = null, subset = null, refreshed = page.complete)
         if (!page.complete) throw ForumFailure(Problem.Changed)
     }
 

@@ -35,8 +35,8 @@ class CommunityDeviceTest {
 
     @Test fun keyboardSearchAndPagingHaveNoDialogOrDraftAndReturnWithoutReplaying() {
         val reader = open()
-        ui.onNodeWithContentDescription("本机搜索").performClick()
-        ui.onNodeWithText("论坛").performClick()
+        ui.onNodeWithContentDescription("搜索").performClick()
+        ui.onNodeWithText("论坛").assertIsSelected()
         ui.onAllNodes(hasSetTextAction())[0].performTextInput("星")
         assertEquals(0, forum.submissions.get())
         ui.onAllNodes(hasSetTextAction())[0].performImeAction()
