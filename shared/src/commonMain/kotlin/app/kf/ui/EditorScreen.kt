@@ -128,16 +128,11 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                 val failure = edit.issue
                 if (failure != null) Failure(failure, composer::prepare)
                 if (edit.saveIssue) Text("草稿保存失败，内容仍在编辑器中。请检查本机空间后重试。", Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
-                val scroll = key(preview, edit.receipt, edit.checkCurrent, compact) { rememberScrollState() }
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = if (compact) 8.dp else 16.dp),
+                val scroll = rememberScrollState()
+                LaunchedEffect(edit.receipt, edit.checkCurrent, compact) { scroll.scrollTo(0) }
+                if (preview) EditorPreview(previewTitle, edit, Modifier.weight(1f))
+                else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = if (compact) 8.dp else 16.dp),
                     verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)) {
-                    if (preview) {
-                        if (previewTitle.isNotBlank()) Text(previewTitle, style = MaterialTheme.typography.titleLarge)
-                        Text(remember(draft.body) { previewText(draft.body) }, style = MaterialTheme.typography.bodyLarge)
-                        Text("仅预览基础排版，不会访问远程图片。", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                        edit.extras.uploads.forEachIndexed { index, file -> AttachmentRow(index, file, null) }
-                        return@Column
-                    }
                     if (edit.waitingForSearch) {
                         Text("查询已经开始，停止等待后仍可能计费。请先核对站内结果。")
                         OutlinedButton(composer::stopWaiting) { Text("停止等待") }
@@ -337,6 +332,18 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
             } },
             confirmButton = { Button({ confirm = false; if (draft.pending) composer.reviewed() else composer.send(accepted) }, enabled = !risky || accepted) { Text(action) } },
             dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+    }
+}
+
+@Composable
+private fun EditorPreview(title: String, edit: Editing, modifier: Modifier) {
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(remember(edit.draft.body) { previewText(edit.draft.body) }, style = MaterialTheme.typography.bodyLarge)
+        edit.extras.uploads.forEachIndexed { index, file -> AttachmentRow(index, file, null) }
+        HorizontalDivider(thickness = .5.dp)
+        Text("仅预览基础排版，不会访问远程图片。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
