@@ -7,8 +7,11 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.edit
+import androidx.core.view.WindowCompat
 import app.kf.presentation.ForumModel
 
 internal class AndroidAppearance(context: Context) {
@@ -52,7 +55,21 @@ fun AndroidKfApp(
         }
     }
     val dialog = remember { DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false) }
-    CompositionLocalProvider(LocalShare provides share, LocalEditorDialog provides dialog) { WithAttachmentPicker {
+    CompositionLocalProvider(LocalShare provides share, LocalEditorDialog provides dialog,
+        LocalEditorBars provides { compact -> EditorSystemBars(compact) }) { WithAttachmentPicker {
         KfApp(model, palette, appearance, { appearance = it; store.write(it) }, Build.VERSION.SDK_INT >= 31, handleBack)
     } }
+}
+
+@Composable
+private fun EditorSystemBars(compact: Boolean) {
+    // This window owns its own insets. Above the reply sheet the status bar sits on the dimmed reader.
+    val view = LocalView.current
+    val window = (view.parent as? DialogWindowProvider)?.window ?: return
+    val dark = LocalAppearance.current.isDark()
+    SideEffect {
+        val bars = WindowCompat.getInsetsController(window, view)
+        bars.isAppearanceLightStatusBars = !compact && !dark
+        bars.isAppearanceLightNavigationBars = !dark
+    }
 }

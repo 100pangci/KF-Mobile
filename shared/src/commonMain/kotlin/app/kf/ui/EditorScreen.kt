@@ -40,6 +40,7 @@ internal val LocalPicker = staticCompositionLocalOf<((Boolean, (Upload?) -> Unit
 internal val LocalEditorDialog = staticCompositionLocalOf {
     DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
 }
+internal val LocalEditorBars = staticCompositionLocalOf<@Composable (compact: Boolean) -> Unit> { {} }
 
 @Composable
 internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
@@ -95,6 +96,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     }
     fun close() { if (preview) preview = false else composer.close() }
     Dialog(::close, properties = LocalEditorDialog.current) {
+        LocalEditorBars.current(compact)
         val colors = MaterialTheme.colorScheme
         BoxWithConstraints(Modifier.fillMaxSize().background(if (compact) androidx.compose.ui.graphics.Color.Transparent else colors.surface)
             .safeDrawingPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
