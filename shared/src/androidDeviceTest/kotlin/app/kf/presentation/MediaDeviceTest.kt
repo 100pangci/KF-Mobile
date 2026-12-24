@@ -227,6 +227,7 @@ class MediaDeviceTest {
         val ciAvd = InstrumentationRegistry.getArguments().getString("kfCiAvd") == "true"
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         if (ciAvd && !ui.runOnUiThread { host.hasWindowFocus() }) {
+            automation.waitForSystemProcess()
             // The disposable emulator can leave the launcher or notification shade on top
             // of a resumed activity. Only move this instrumentation's own task to the front.
             val collapse = automation.executeShellCommand("cmd statusbar collapse")
@@ -257,7 +258,8 @@ class MediaDeviceTest {
                     else -> "other"
                 }
                 val anr = root?.findAccessibilityNodeInfosByViewId("android:id/aerr_wait")?.isNotEmpty()
-                throw AssertionError("Clipboard window lost focus ($state, foreground=$window, anr=$anr)", e)
+                val owner = if (ciAvd && anr == true) automation.focusedAnrOwner() else "unavailable"
+                throw AssertionError("Clipboard window lost focus ($state, foreground=$window, anr=$anr, owner=$owner)", e)
             }
             val clipboard = ui.runOnIdle { requireNotNull(host.context.getSystemService(ClipboardManager::class.java)) }
             val previous = ui.runOnIdle { clipboard.primaryClipDescription?.timestamp }

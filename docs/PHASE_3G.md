@@ -19,6 +19,7 @@ Windows 使用 JDK 21、Gradle 9.9.3、Kotlin 2.5.0、AGP 9.5.3、Compose 1.13.0
 
 ```powershell
 python -B -m unittest discover -s benchmark
+python -B -m unittest discover -s .github/scripts
 .\gradlew.bat --offline '-Pkotlin.compiler.execution.strategy=in-process' --continue :shared:check :shared:testAndroidHostTest :shared:compileCommonMainKotlinMetadata :shared:compileKotlinIosArm64 :shared:compileKotlinIosSimulatorArm64 :shared:compileTestKotlinIosSimulatorArm64 :androidApp:check :androidApp:assembleDebug :shared:assembleAndroidDeviceTest
 .\gradlew.bat --offline '-Pkotlin.compiler.execution.strategy=in-process' :shared:connectedAndroidDeviceTest
 python -B .github/scripts/test_summary.py host

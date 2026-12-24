@@ -25,8 +25,10 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/build-tools
         id: tools
-      - name: Benchmark script tests
-        run: python3 -B -m unittest discover -s benchmark
+      - name: Benchmark and CI script tests
+        run: |
+          python3 -B -m unittest discover -s benchmark
+          python3 -B -m unittest discover -s .github/scripts
       - name: Android host tests, Lint, APK and Kotlin libraries
         id: host
         run: >-
@@ -134,6 +136,10 @@ jobs:
           adb shell wm dismiss-keyguard
           adb shell cmd statusbar collapse
           adb shell input keyevent KEYCODE_HOME
+          # sys.boot_completed can arrive before package scans and the boot broadcasts finish.
+          timeout 120 adb shell cmd package wait-for-handler --timeout 90000
+          timeout 120 adb shell cmd package wait-for-background-handler --timeout 90000
+          timeout 120 adb shell cmd activity wait-for-broadcast-idle
           adb shell dumpsys power | grep -F 'mWakefulness=Awake'
           adb shell getprop ro.build.version.sdk | grep -w 36
       - name: Run full Android device suite
@@ -144,6 +150,9 @@ jobs:
       - name: Check Android device test counts
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         run: python3 -B .github/scripts/test_summary.py device
+      - name: Check for application ANRs on the disposable AVD
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: python3 -B .github/scripts/check_emulator.py
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
