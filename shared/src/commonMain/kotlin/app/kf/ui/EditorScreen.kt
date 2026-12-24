@@ -32,7 +32,6 @@ import app.kf.domain.*
 import app.kf.domain.Operation.*
 import app.kf.presentation.Editing
 import app.kf.presentation.Reader
-import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
@@ -164,7 +163,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                 if (edit.saveIssue) Text("草稿保存失败，内容仍在编辑器中。请检查本机空间后重试。", Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
                 val scroll = rememberScrollState()
                 LaunchedEffect(edit.receipt, edit.checkCurrent, compact) { scroll.scrollTo(0) }
-                if (preview) EditorPreview(previewTitle, edit, Modifier.weight(1f))
+                if (preview) EditorPreview(reader, previewTitle, edit, Modifier.weight(1f))
                 else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = if (compact || inlineTools) 8.dp else 16.dp),
                     verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)) {
                     if (edit.sending) Text(if (op.writing) "正在发送…" else "正在提交…")
@@ -373,14 +372,14 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
 }
 
 @Composable
-private fun EditorPreview(title: String, edit: Editing, modifier: Modifier) {
+private fun EditorPreview(reader: Reader, title: String, edit: Editing, modifier: Modifier) {
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleLarge)
-        Text(remember(edit.draft.body) { previewText(edit.draft.body) }, style = MaterialTheme.typography.bodyLarge)
+        DraftText(reader, edit.draft.body)
         edit.extras.uploads.forEachIndexed { index, file -> AttachmentRow(index, file, null) }
         HorizontalDivider(thickness = .5.dp)
-        Text("仅预览基础排版，不会访问远程图片。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("预览基础排版、站内表情和本机附件。外链图片仅显示地址。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -572,10 +571,10 @@ private fun AttachmentRow(index: Int, file: Upload, remove: (() -> Unit)?) {
         Box(Modifier.size(56.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
             var failed by remember(file) { mutableStateOf(false) }
             if (file.extension == "torrent" || failed) Glyph(Symbol.Attach, size = 20)
-            else AsyncImage(remember(context, file) {
+            else InlineImage(remember(context, file) {
                 ImageRequest.Builder(context).data(file.bytes).size(168).diskCachePolicy(CachePolicy.DISABLED)
                     .memoryCachePolicy(CachePolicy.DISABLED).networkCachePolicy(CachePolicy.DISABLED).build()
-            }, "附件 ${index + 1} 预览", Modifier.fillMaxSize(), onError = { failed = true })
+            }, "附件 ${index + 1} 预览") { failed = true }
         }
         Text("${index + 1} · ${file.extension.uppercase()}  ${file.bytes.size.toLong().byteSize()}", Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium)
         if (remove != null) IconButton(remove) { Glyph(Symbol.Close, "移除附件 ${index + 1}", 18) }

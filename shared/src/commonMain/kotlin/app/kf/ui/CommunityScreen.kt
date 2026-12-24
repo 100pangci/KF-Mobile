@@ -195,6 +195,7 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
         }
         if (page != null) {
             if (page.title.isNotEmpty() || page.detail.isNotEmpty()) item { CommunityHeader(route.section, page) }
+            if (page.content.isNotEmpty()) item { CommunityContent(reader, page.content) }
             if (page.recipient != null || page.searchableMember != null) item {
                 FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (page.recipient != null) FilledTonalButton({ reader.composer.open(Target(Operation.Mail, member = page.recipient)) }) {
@@ -237,7 +238,7 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
             }
             val rows = when (route.section) {
                 Section.Local, Section.GameRank, Section.Auras -> page.rows.take(state.limit)
-                Section.Member, Section.Bank -> emptyList()
+                Section.Member, Section.Bank, Section.Message -> emptyList()
                 else -> page.rows
             }
             items(rows, key = if (route.section == Section.Results) ({ entry: Entry -> "${entry.topic?.ref?.id}/${entry.reply?.id}" }) else null) { entry ->

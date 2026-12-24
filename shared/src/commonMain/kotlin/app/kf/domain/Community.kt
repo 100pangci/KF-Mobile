@@ -35,6 +35,7 @@ internal class CommunityPage(
     val searchableMember: MemberRef? = null,
     val complete: Boolean = false, val activeCategory: Long? = null,
     val searchNext: SearchCursor? = null,
+    val content: List<Block> = emptyList(),
 )
 
 /** Opaque, non-serializable. Only the issuing session can resolve this pagination handle. */

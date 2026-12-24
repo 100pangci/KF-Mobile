@@ -142,10 +142,9 @@ internal object CommunityPages {
             if (label !in setOf("发帖数量", "神秘等级", "神秘系数", "论坛货币", "贡献数值", "日均发帖")) return@mapNotNull null
             Entry(label, row.selectFirst("b")?.text() ?: return@mapNotNull null)
         }
-        val detail = listOfNotNull(card.selectFirst(".k_prf_badge")?.text(), card.selectFirst(".k_prf_sign")?.text())
-            .filter { it.isNotBlank() }.joinToString("\n")
+        val detail = card.selectFirst(".k_prf_badge")?.text().orEmpty()
         return CommunityPage(name, detail, stats, recipient = ref.takeIf { recipients.isNotEmpty() },
-            searchableMember = ref.takeIf { authors.size == 1 })
+            searchableMember = ref.takeIf { authors.size == 1 }, content = card.selectFirst(".k_prf_sign")?.let(::bodyBlocks).orEmpty())
     }
 
     private fun messages(doc: Document, route: CommunityRoute): CommunityPage {
@@ -194,8 +193,9 @@ internal object CommunityPages {
             a.attr("href").route("message.php")?.takeIf { it.only("action", "touid") && it.parameters["action"] == "write" }
                 ?.number("touid")?.let { MemberRef(it) }
         }.singleOrNull()
+        val blocks = bodyBlocks(body)
         return CommunityPage(item.selectFirst(".k_msg_read_tit")?.text().orEmpty(), item.selectFirst(".k_msg_read_meta")?.text().orEmpty(),
-            listOf(Entry(bodyBlocks(body).plainText())), recipient = contact)
+            listOf(Entry(blocks.plainText())), recipient = contact, content = blocks)
     }
 
     private fun topics(doc: Document, route: CommunityRoute): CommunityPage {

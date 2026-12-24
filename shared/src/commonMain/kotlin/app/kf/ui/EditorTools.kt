@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -110,6 +112,35 @@ private fun FaceGrid(reader: Reader, choose: (Int) -> Unit) {
 private val tags = Regex("""\[(/?)(b|i|u|s|strike|quote|url|img|code|sell|hide|align|list|li|size|color|backcolor|hr)(?:=([^\[\]\n]{1,512}))?]""", RegexOption.IGNORE_CASE)
 private val faceTag = Regex("""\[s:\d+]""", RegexOption.IGNORE_CASE)
 private val excerptSpaces = Regex("[\\s\u3000]+")
+
+@Composable
+internal fun DraftText(reader: Reader, input: String) {
+    val formatted = remember(input) { previewText(input) }
+    val media = rememberMedia(reader, emptyList())
+    var faces by remember(reader) { mutableStateOf(emptyMap<Int, String>()) }
+    LaunchedEffect(reader, media.policy, input) {
+        if (media.policy != ImagePolicy.TextOnly && faceTag.containsMatchIn(input)) {
+            try { faces = reader.composer.emoticons() } catch (e: Exception) { e.problem() }
+        }
+    }
+    val icons = remember(media, faces) {
+        if (media.policy == ImagePolicy.TextOnly) emptyMap() else faces.entries.associate { (id, url) ->
+            id.toString() to InlineTextContent(Placeholder(1.45.em, 1.4.em, PlaceholderVerticalAlign.TextCenter)) { Emoticon(url, media) }
+        }
+    }
+    val annotated = remember(formatted, icons) { buildAnnotatedString {
+        var start = 0
+        for (match in faceTag.findAll(formatted).take(120)) {
+            val id = match.value.drop(3).dropLast(1)
+            if (id !in icons) continue
+            append(formatted.subSequence(start, match.range.first))
+            appendInlineContent(id, "[表情]")
+            start = match.range.last + 1
+        }
+        append(formatted.subSequence(start, formatted.length))
+    } }
+    Text(annotated, inlineContent = icons, style = MaterialTheme.typography.bodyLarge)
+}
 
 /** Keep list excerpts short even for a long, formatted draft. Never change the editing buffer. */
 internal fun Draft.excerpt(): String {

@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
 import app.kf.data.ImagePolicy
 import app.kf.domain.Block
 import app.kf.domain.Post
@@ -144,8 +145,30 @@ internal fun Emoticon(address: String, media: ReadingMedia) {
             .memoryCacheKey(key).diskCacheKey(key).build()
     }
     var failed by remember(model) { mutableStateOf(false) }
-    if (model == null || failed) Text("表情", fontSize = 10.sp, maxLines = 1)
-    else AsyncImage(model, "表情", Modifier.fillMaxSize(), contentScale = ContentScale.Fit, onError = { failed = true })
+    if (model == null || failed || media.policy == ImagePolicy.TextOnly) Text("表情", fontSize = 10.sp, maxLines = 1)
+    else InlineImage(model, "表情") { failed = true }
+}
+
+/** AsyncImage releases the drawable when it leaves composition. Transfer playback to the visible surface. */
+@Composable
+private fun Playback(painter: Painter) {
+    val observer = painter as? RememberObserver ?: return
+    LifecycleStartEffect(observer) {
+        observer.onRemembered()
+        onStopOrDispose { observer.onForgotten() }
+    }
+}
+
+@Composable
+internal fun InlineImage(model: ImageRequest, label: String, error: () -> Unit) {
+    var loaded by remember(model) { mutableStateOf<Painter?>(null) }
+    val painter = loaded
+    if (painter == null) AsyncImage(model, label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
+        onError = { error() }, onSuccess = { loaded = it.painter })
+    else {
+        Playback(painter)
+        Image(painter, label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+    }
 }
 
 @Composable
@@ -165,6 +188,7 @@ internal fun Picture(picture: Block.Picture, media: ReadingMedia) {
                 val remove = media.register(picture, painter)
                 onDispose { remove() }
             }
+            if (media.preview == null) Playback(painter)
             Image(painter, "预览图片", Modifier.fillMaxSize().clickable { media.show(picture, painter) }, contentScale = ContentScale.Fit)
         }
     }
@@ -258,6 +282,7 @@ internal fun Gallery(preview: Preview, media: ReadingMedia, close: () -> Unit) {
                     var requested by remember(index) { mutableStateOf(media.policy == ImagePolicy.Automatic) }
                     val display: @Composable (Painter) -> Unit = { painter ->
                         SideEffect { ready = true }
+                        Playback(painter)
                         ZoomImage(painter, zoom) { zoom = it }
                     }
                     val loaded = preview.loaded(index) ?: media.displayed(picture)

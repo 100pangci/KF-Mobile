@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
@@ -66,6 +67,36 @@ class MediaDeviceTest {
     }
 
     private fun external() = images.paths.filterNot { it.startsWith("/000/post/") }
+
+    private fun assertAnimated(label: String) {
+        val node = ui.onNodeWithContentDescription(label, useUnmergedTree = true)
+        var red = false
+        var blue = false
+        ui.waitUntil(8_000) {
+            val pixels = node.captureToImage().toPixelMap()
+            val sample = pixels[pixels.width / 2, pixels.height / 2]
+            red = red || sample.red > .85f && sample.blue < .15f
+            blue = blue || sample.blue > .85f && sample.red < .15f
+            red && blue
+        }
+    }
+
+    @Test fun changingGifFramesInQuoteBodyAndGalleryReuseTheSameDownload() {
+        forum.customPage = { _, _ -> """<h1 class=k_head_title>动图</h1><div class=k_flr id=pidtpc><div class=k_flr_body>
+            <blockquote>表情<img src='000/post/motion.gif'></blockquote><img src='https://images.example.org/motion.gif'></div></div>""" }
+        start()
+        ui.waitUntil(10_000) { "/000/post/motion.gif" in images.paths }
+        assertAnimated("表情")
+        assertTrue(external().isEmpty())
+        ui.onNodeWithText("加载图片").performClick()
+        waitFor(hasContentDescription("预览图片"))
+        assertAnimated("预览图片")
+        ui.onNodeWithContentDescription("预览图片").performClick()
+        waitFor(hasContentDescription("大图"))
+        assertAnimated("大图")
+        assertEquals(listOf("/motion.gif"), external())
+        assertFalse(images.receivedCredentials)
+    }
 
     @Test fun longPressSharesOnlyTheVisibleFloorTextWithoutFollowingLinks() {
         val shared = mutableListOf<String>()
