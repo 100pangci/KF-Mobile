@@ -139,9 +139,10 @@ internal object ForumParser {
             val number = floor.selectFirst(".k_flr_no")?.attr("data-no")?.toIntOrNull()?.takeIf { it >= 0 }
             val author = floor.select("a.k_flr_name[href]").singleOrNull { it.closest(".k_flr_body") == null }
             val member = author?.attr("href")?.memberRef()
-            Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body),
+            val sales = if (body.selectFirst("fieldset > legend") != null) mutableListOf<Post.Sale>() else null
+            Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body, sales),
                 floor.attr("id").postId(), member?.uid, member, floor.floorControls(key.topic, controls, number, member),
-                body.children().filter { it.tagName() == "fieldset" }.mapNotNull { it.unlockedPrice() })
+                sales.orEmpty())
         }
         if (posts.isEmpty()) {
             // A permission notice inside a damaged post is not a denial for the whole topic.

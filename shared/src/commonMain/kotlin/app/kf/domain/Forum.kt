@@ -104,8 +104,11 @@ data class Post(
     val id: PostId? = null, val authorId: Long? = null,
     val member: MemberRef? = null,
     val controls: FloorControls = FloorControls(),
-    val salePrices: List<Int> = emptyList(),
-)
+    // Only fresh verification pages need the boundaries. Cached reading uses the ordinary blocks.
+    @kotlinx.serialization.Transient val sales: List<Sale> = emptyList(),
+) {
+    data class Sale(val price: Int, val start: Int, val endExclusive: Int)
+}
 
 @Serializable
 data class FloorControls(val quote: Boolean = false, val edit: Boolean = false, val author: Boolean = false,

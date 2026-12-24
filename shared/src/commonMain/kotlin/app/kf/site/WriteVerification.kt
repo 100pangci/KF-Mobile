@@ -42,7 +42,6 @@ private fun String.normal() = replace(spaces, " ").trim()
 private data class Piece(val kind: String, val value: Any? = null)
 private class Semantics {
     val pieces = mutableListOf<Piece>()
-    val prices = mutableListOf<Int>()
     private val text = StringBuilder()
     fun append(s: String) { text.append(s) }
     fun flush() {
@@ -82,7 +81,7 @@ private class Semantics {
                 }
                 "quote" -> mark(slash + tag)
                 "fold", "hide" -> if (slash.isEmpty()) mark("fold", argument.ifEmpty { "折叠内容" }) else mark("/fold")
-                "sell" -> if (slash.isEmpty()) prices += argument.toIntOrNull() ?: return false
+                "sell" -> if (slash.isEmpty()) mark("sell", argument.toIntOrNull() ?: return false) else mark("/sell")
                 "li", "list", "hr" -> append(" ")
                 else -> if (tag.startsWith("s:")) mark("face", faces[tag.drop(2).toIntOrNull()] ?: return false)
             }
@@ -146,8 +145,19 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, uploads: List
         parts = parts.drop(1)
     }
     val expected = Semantics()
-    if (!expected.expected(raw, faces, draft.files) || expected.prices != salePrices) return null
-    val actual = Semantics().apply { rendered(parts) }.pieces
+    if (!expected.expected(raw, faces, draft.files)) return null
+    val actual = Semantics().apply {
+        var start = content.size - parts.size
+        for (sale in sales) {
+            if (sale.start < start || sale.endExclusive !in (sale.start + 1)..content.size) return null
+            rendered(content.subList(start, sale.start))
+            mark("sell", sale.price)
+            rendered(content.subList(sale.start, sale.endExclusive))
+            mark("/sell")
+            start = sale.endExclusive
+        }
+        rendered(content.subList(start, content.size))
+    }.pieces
     val matched = mutableMapOf<Int, Long>()
     var position = 0
     var depth = 0

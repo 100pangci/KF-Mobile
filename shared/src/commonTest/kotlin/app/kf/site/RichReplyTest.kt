@@ -32,9 +32,51 @@ class RichReplyTest {
         assertTrue(render(html).matchesBody(draft, emptyMap()))
         for (bad in listOf(html.replace("path", "other"), html.replace("x  =", "x ="), html.replace("更多", "收起"), html.replace("风", "雷")))
             assertFalse(render(bad).matchesBody(draft, emptyMap()))
-        val sale = Draft(target, body = "[sell=7]海与山[/sell]")
-        assertTrue(render("海与山").copy(salePrices = listOf(7)).matchesBody(sale, emptyMap()))
-        assertFalse(render("海与山").copy(salePrices = listOf(8)).matchesBody(sale, emptyMap()))
+    }
+
+    @Test fun saleRequiresTheExactPaidSectionBetweenPublicParagraphs() {
+        val draft = Draft(target, body = "公开摘要[sell=7]海与山[/sell]文末补充")
+        val sale = "<fieldset><legend>此帖售价 7 KFB<select><option>名单</option></select></legend>海与山</fieldset>"
+        fun matches(html: String): Boolean {
+            val doc = "<div class=k_flr id=pid52><div class=k_flr_body>$html</div></div>"
+            return (ForumParser.parse(PageKey.Read(topic), doc) as ForumPage.Reading).posts.single().matchesBody(draft, emptyMap())
+        }
+        val expected = "公开摘要${sale}文末补充"
+        assertTrue(matches(expected))
+        assertFalse(matches(expected.replace("7 KFB", "8 KFB")))
+        assertFalse(matches(sale.replace("海与山", "公开摘要") + "海与山<br>文末补充"))
+        assertFalse(matches("公开摘要海与山文末补充"))
+    }
+
+    @Test fun confirmedBodySeparatelyReportsMissingFileAndUnprovenPacketWithoutAnotherWrite() = runTest {
+        val new = Target(Operation.New, board = 1)
+        val draft = Draft(new, "夏夜的山峰", "留一份观星记录", category = "2", files = 1)
+        val extras = Extras(listOf(Upload("png", byteArrayOf(1))), packet = "1", count = "2", packetEnabled = true, accepted = true)
+        val html = viewerMenu + """<h1 class=k_head_title>夏夜的山峰</h1>
+            <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pidtpc><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>留一份观星记录</div></div>"""
+        var posts = 0
+        val engine = MockEngine { request -> when {
+            request.method == HttpMethod.Post -> {
+                posts++
+                respond("<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;sf=abc'>发帖成功，红包结果未知")
+            }
+            request.url.encodedPath == "/post.php" -> respond(newExample)
+            request.url.encodedPath == "/hack.php" -> respond(bankExample)
+            request.url.encodedPath == "/read.php" -> respond(html)
+            else -> fail()
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val form = api.prepare(new)
+            assertEquals(Receipt.Confirmed, api.submit(form, draft, extras))
+            assertEquals(PostId.Original, form.verifiedPost?.post)
+            val partial = assertNotNull(form.partial)
+            for (text in listOf("正文已发表", "0 / 1", "红包", "请勿重复发送")) assertContains(partial, text)
+            assertFailsWith<ForumFailure> { api.submit(form, draft, extras) }
+            assertEquals(1, posts)
+        }
     }
 
     @Test fun issuedAttachmentIdsAndPartialResultsAreSeparateFromBodyEvidence() {

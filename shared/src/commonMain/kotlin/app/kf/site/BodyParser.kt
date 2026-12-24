@@ -3,15 +3,18 @@ package app.kf.site
 import app.kf.domain.Block
 import app.kf.domain.BodyLink
 import app.kf.domain.InlineSpan
+import app.kf.domain.Post
 import com.fleeksoft.ksoup.nodes.Element
 import com.fleeksoft.ksoup.nodes.Node
 import com.fleeksoft.ksoup.nodes.TextNode
 
-internal fun bodyBlocks(body: Element): List<Block> = if (body.excluded() || body.parents().any { it.invisible() })
-    emptyList() else Body(0).read(body)
+internal fun bodyBlocks(body: Element, sales: MutableList<Post.Sale>? = null): List<Block> =
+    if (body.excluded() || body.parents().any { it.invisible() }) emptyList() else Body(0, sales).read(body)
 
 /** The site keeps the price and purchaser list after unlocking. Never include that list in a snapshot. */
-internal fun Element.unlockedPrice(): Int? {
+internal fun Element.unlockedPrice(): Int? = unlockedSale()?.first
+
+private fun Element.unlockedSale(): Pair<Int, List<Block>>? {
     if (tagName() != "fieldset" || parent()?.hasClass("k_flr_body") != true || excluded() || parents().any { it.invisible() }) return null
     val legend = children().singleOrNull { it.tagName() == "legend" } ?: return null
     if (legend.excluded()) return null
@@ -19,7 +22,7 @@ internal fun Element.unlockedPrice(): Int? {
     if (legend.selectFirst("select") == null || selectFirst("input,button,fieldset fieldset,form,[hidden],.hidden") != null ||
         gated.containsMatchIn(text()) || "购买后可见本内容" in text()) return null
     val content = Body(1).read(this, legend)
-    return price.takeIf { content.any { it is Block.Text && it.value.isNotBlank() || it is Block.Picture } }
+    return (price to content).takeIf { content.any { it is Block.Text && it.value.isNotBlank() || it is Block.Picture } }
 }
 
 private const val MAX_CONTAINERS = 3
@@ -65,7 +68,7 @@ private fun Element.visibleLabel(preformatted: Boolean = false): String {
 private data class Format(val strike: Boolean = false, val link: BodyLink? = null,
                           val bold: Boolean = false, val italic: Boolean = false, val code: Boolean = false)
 
-private class Body(private val level: Int) {
+private class Body(private val level: Int, private val sales: MutableList<Post.Sale>? = null) {
     private val blocks = mutableListOf<Block>()
     private val text = StringBuilder()
     private val icons = mutableListOf<String>()
@@ -177,9 +180,10 @@ private class Body(private val level: Int) {
         // A malformed/hidden caption must never make a locked fieldset look like normal body text.
         val sale = !fold && node.children().any { it.tagName() == "legend" &&
             ("此帖售价" in it.text() || it.selectFirst("input[onclick]") != null) }
-        if (sale && node.unlockedPrice() != null) {
+        if (sale) node.unlockedSale()?.let { (price, content) ->
             flush()
-            blocks.addAll(Body(level + 1).read(node, caption))
+            sales?.add(Post.Sale(price, blocks.size, blocks.size + content.size))
+            blocks.addAll(content)
             return true
         }
         if (sale || !quote && (gated.containsMatchIn(label) || gated.containsMatchIn(node.ownText().take(96)) || "此帖售价" in label)) {
