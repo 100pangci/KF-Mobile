@@ -177,9 +177,14 @@ private fun LoadButton(picture: Block.Picture, modifier: Modifier, load: () -> U
     else Row(modifier.clickable(onClick = load).heightIn(min = 58.dp).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Glyph(Symbol.Picture, size = 21, tint = MaterialTheme.colorScheme.primary)
-        Text("加载图片", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-        Text(host, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (LocalDensity.current.fontScale >= 1.5f) Column(Modifier.weight(1f)) {
+            Text("加载图片", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+            Text(host, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text("加载图片", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+            Text(host, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

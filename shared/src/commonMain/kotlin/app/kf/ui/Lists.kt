@@ -21,6 +21,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -255,21 +258,34 @@ internal fun TopicItem(topic: Topic, reader: Reader, added: Boolean = false, pro
                 Modifier.clickable(onClickLabel = "查看用户主页", onClick = ::author))) { Avatar(topic.author, 37) }
         }
         Column(Modifier.weight(1f)) {
-        Text(topic.title, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold,
-            style = MaterialTheme.typography.titleMedium, color = if (progress != null) colors.onSurfaceVariant else colors.onSurface)
-        FlowRow(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(9.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            topic.category?.let {
-                Text(it, color = colors.secondary, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(topic.title, maxLines = 3, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleMedium, color = if (progress != null) colors.onSurfaceVariant else colors.onSurface)
+            if (topic.member == null && LocalDensity.current.fontScale < 1.5f && progress == null && !added) {
+                // A plain byline has no separate touch targets. Measure and draw it as one paragraph.
+                val byline = remember(topic.category, topic.author, topic.activity, colors.secondary) {
+                    buildAnnotatedString {
+                        topic.category?.let { withStyle(SpanStyle(color = colors.secondary, fontWeight = FontWeight.Medium)) { append(it) } }
+                        for (part in listOfNotNull(topic.author, topic.activity)) {
+                            if (length > 0) append("\u2002 ")
+                            append(part)
+                        }
+                    }
+                }
+                if (byline.isNotEmpty()) Text(byline, Modifier.padding(top = 6.dp), color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            } else FlowRow(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                topic.category?.let {
+                    Text(it, color = colors.secondary, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (topic.member != null && topic.author != null) Text(topic.author,
+                    Modifier.clickable(onClickLabel = "查看用户主页", onClick = ::author),
+                    color = colors.primary, style = MaterialTheme.typography.bodySmall)
+                for (text in listOfNotNull(topic.author.takeIf { topic.member == null }, topic.activity)) Text(text, color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (added) Text("新动态", style = MaterialTheme.typography.labelMedium, color = colors.unread)
+                if (progress != null) Text("读到$progress", color = colors.primary, style = MaterialTheme.typography.labelMedium)
             }
-            if (topic.member != null && topic.author != null) Text(topic.author,
-                Modifier.clickable(onClickLabel = "查看用户主页") { reader.show(CommunityRoute(Section.Member, topic.member)) },
-                color = colors.primary, style = MaterialTheme.typography.bodySmall)
-            for (text in listOfNotNull(topic.author.takeIf { topic.member == null }, topic.activity)) Text(text, color = colors.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (added) Text("新动态", style = MaterialTheme.typography.labelMedium, color = colors.unread)
-            if (progress != null) Text("读到$progress", color = colors.primary, style = MaterialTheme.typography.labelMedium)
-        }
         }
         topic.replies?.let {
             Row(Modifier.padding(start = 10.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically,
