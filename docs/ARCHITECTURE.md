@@ -15,7 +15,7 @@ Compose 1.13 的 Android 依赖要求编译 SDK 至少为 37.1。图片库选择
 
 ## 维护约束
 
-避免把个人信息、会话值和完整 HTML 带入日志与测试。书签写入本机，站内收藏由独立操作处理，允许用户主动合并到本机。站点没有返回的字段保持未知。整页关键结构消失时返回可见错误，保留上次成功数据。iOS 仍需要在 macOS 上编译与验证，补齐凭据保护、文件生命周期和系统交互。
+避免把个人信息、会话值和完整 HTML 带入日志与测试。书签写入本机，站内收藏由独立操作处理，允许用户主动合并到本机。站点没有返回的字段保持未知。整页关键结构消失时返回可见错误，保留上次成功数据。iOS 共享测试已在 macOS 上链接并运行，应用宿主仍需补齐凭据保护、文件生命周期和系统交互。
 
 ## 实际数据路径
 
@@ -73,23 +73,31 @@ Android 在免备份目录用 Keystore 分别管理会话、页、临时记录�
 
 [PageRows](../shared/src/commonMain/kotlin/app/kf/presentation/PageRows.kt) 将窗口投影为主题和楼层行。主题以编号为键，楼层以主题内的首楼或回复标识为键，缺失时用楼号。两者都缺失时仅在本页内分配独立序号，不跨页合并。重叠、缺口或相邻链接变化先在本地核对。无法确认衔接时由用户选择是否重新加载相邻两页。`PagedColumn` 记录旧布局中首个仍存在的可见条目和像素偏移，用新索引恢复位置。确认单帖无权访问时移除这个主题的正文窗口、内存页和 SQLite 快照，其他主题和账号记录保留。
 
+单页没有相邻入口时仍在数据更新时核对锚点，但不逐帧计算分页范围。刷新得到下一页入口时恢复范围跟踪。页尾提示与加载行共用 56 dp 的最小高度，避免贴底阅读时因切换加载状态而移动楼层。
+
 每个页键的读取者共用一个延迟任务，最后一个订阅者离开时取消。同一会话的站点页面串行，发起间隔至少 900 毫秒。Android 在前台监听系统已验证的网络，连接恢复时只重试标记为断网失败的页面。
 
 ### 原生正文与图片
 
-[BodyParser](../shared/src/commonMain/kotlin/app/kf/site/BodyParser.kt) 在楼层正文中按顺序收集文字、换行和表情占位。链接和删除线是文字中互不重叠的区间，排版时才把表情展开为可复制的替代文本。引用和普通折叠共享三层嵌套上限，更深的引用展平后继续过滤。异常 DOM 深度达到 40 时用显式栈提取安全文字，未展开容器只取标题。权限提示不保存内部资源和动作。旧版扁平引用、独立链接和没有区间的文字仍可解码。
+[BodyParser](../shared/src/commonMain/kotlin/app/kf/site/BodyParser.kt) 在楼层正文中按顺序收集文字、换行和表情占位。同一文字区间可以携带链接、删除线、粗体、斜体及代码样式。预格式段落保留缩进，旧快照缺少的样式默认关闭。引用和普通折叠共享三层嵌套上限，更深的引用展平后继续过滤。异常 DOM 深度达到 40 时用显式栈提取安全文字，未展开容器只取标题。权限提示不保存内部资源和动作。旧版扁平引用、独立链接和没有区间的文字仍可解码。
 
 [Routes](../shared/src/commonMain/kotlin/app/kf/site/Routes.kt) 把正文链接分为可靠的版块、主题或回复目标、需确认的外部 HTTPS 地址和不可操作的文字。Compose 只分派这些操作，外链不直接交给自动打开 URL 的文本组件。检测到损坏楼层结构时报告页面变化，避免把单楼提示误读为整帖撤权。
 
 [ReadingMedia](../shared/src/commonMain/kotlin/app/kf/ui/ReadingMedia.kt) 给 Coil 指定[独立的 Ktor 客户端](../shared/src/commonMain/kotlin/app/kf/site/MediaClient.kt)，关闭自动重定向，不注入会话或来源页。站内表情的内存与磁盘缓存键包含随机会话命名空间。独立图片禁用 Coil 内存与磁盘缓存，界面持有已解码的当前图片。按需模式下，预览复用入口图片，翻页停稳后仍需点按才能加载其他图片。收起的折叠区不参加图库。图片偏好随账号记录加密，读取偏好之前使用纯文字模式。
 
+图片和折叠项按正文对象区分。同地址图片可以有不同位置与加载授权。`TopicScreen` 在缓存核验只改变时间戳时沿用原行，组合成功后才更新媒体列表。复制与分享按展开状态取楼层文字，分享只增加主题标题，系统分享器由 Android 宿主提供。
+
 ### 阅读位置与返回
+
+[AndroidReaderHost](../shared/src/androidMain/kotlin/app/kf/ui/AndroidReaderHost.kt) 接收系统返回进度，取消时复位，完成时调用最新的返回动作。应用和测试宿主共用实现。普通导航让列表直接在最终坐标布局。`Reader` 记录书架的来源，首页与「我的」共用书架，`SaveableStateHolder` 分别保留各一级入口的列表与筛选状态。
 
 宿主 ViewModel 在配置变更时保留控制器。页面从可感知生命周期的 StateFlow 收集状态，版块和标签页列表使用 Compose 可保存状态。[ReadingJourney](../shared/src/commonMain/kotlin/app/kf/presentation/ReadingJourney.kt) 在当前阅读路径内为跳转保留最多 24 个出发位置，每个位置记录主题、实际页入口和定位信息。从正文进入版块时额外记录父版块及其页入口。打开该版块中的主题再返回，先显示版块，再恢复原文。返回栈不保留正文。进程终止后从首页恢复会话，可点击「继续阅读」恢复最近一次停留。
 
 [ReadingViewport](../shared/src/commonMain/kotlin/app/kf/ui/ReadingViewport.kt) 只在界面层持有已排版楼层的坐标。正文块和显式换行构成段落索引，记录段落内比例与楼层像素偏移。视口落在段间留白时另存 `gap`，按新布局的实际间距限制恢复范围，旧记录默认 0。恢复时按回复标识、唯一楼号和邻近位置依次定位。恢复完成前暂停边缘预取，用户开始滚动后停止追踪旧目标。顶栏折叠状态随位置保存，返回和跨进程续读时复用，从头打开时默认展开。预取和程序定位不会触发折叠。
 
-[Library](../shared/src/commonMain/kotlin/app/kf/presentation/Library.kt) 串行更新同一账号的收藏、历史、最近位置和最远位置。停稳 750 毫秒后合并写入，离开主题或进入后台时立即尝试提交待写位置。`AccountData` 版本仍为 1，新增字段提供兼容默认值。数据库按页原子替换，无法解码的快照视为未命中。采样缓存与真实登录都不是构建输入。验证过程见 [D 阶段记录](PHASE_2D.md)。
+只有主动跳转且精确命中的楼层才显示定位标记。读取跳转后的实际坐标，拖动、无障碍滚动导致坐标变化或目标离屏时收起标记。这项临时状态不写入历史和返回栈。
+
+[Library](../shared/src/commonMain/kotlin/app/kf/presentation/Library.kt) 串行更新同一账号的收藏、历史、最近位置和最远位置。常规阅读停稳 750 毫秒后合并写入，离开主题或进入后台时立即尝试提交待写位置。短暂查看引用时保留原位置，停留 5 秒或主动滚动后才作为新进度。`AccountData` 版本仍为 1，新增字段提供兼容默认值。数据库按页原子替换，无法解码的快照视为未命中。采样缓存与真实登录都不是构建输入。验证过程见 [D 阶段记录](PHASE_2D.md)。
 
 ### 内容发现与社区页面
 
@@ -97,9 +105,13 @@ Android 在免备份目录用 Keystore 分别管理会话、页、临时记录�
 
 [CommunityFrame](../shared/src/commonMain/kotlin/app/kf/presentation/CommunityFrame.kt) 保存来源、查询、滚动位置、加载任务和代数。取消或离开后拒收迟到结果。同一栏目的翻页替换当前层，跨栏目保留来源，进入主题复用阅读导航。收发件箱、私信、资料、评分、银行、活动和远端结果不写入页面库。只有用户主动打开的普通主题会继续走正常缓存和阅读记录路径。
 
+消息的五个栏目在当前 `Reader` 内按需建立和保留。只有明确未读的收件标记色点，状态未知时仍要确认。离开发件或删除流程后，已失效的可见邮箱立即刷新，隐藏邮箱只在下次打开时刷新。离开可能改变已读状态的详情时重读对应收件箱。切换栏目不会提前打开详情。
+
 [LocalSearch](../shared/src/commonMain/kotlin/app/kf/data/LocalSearch.kt) 在后台按需解密收藏、历史和按时间排列的至多 241 份快照，按主题编号去重。搜索不占阅读窗口、不创建明文全文索引。论坛查询在 `Composer` 确认后发出，结果页句柄与请求地址的映射只保存在当前 `ForumClient`，最多 12 项，退出清空。校验同源、相同结果标识和连续页码，每个句柄仅用一次。查询和续页不进入自动联网恢复。
 
 ### 写入、结果与恢复
+
+快捷回复、完整编辑和本机预览使用同一次 `Composer` 编辑。`EditorScreen` 在内存中保存输入法组合与选区，配置变化只额外保存起止下标。预览使用独立子树，避免关闭输入框时的选区回调覆盖原范围。缩略图只读取本次选择的字节，禁用图片请求的内存、磁盘及网络缓存。
 
 1. [Composer](../shared/src/commonMain/kotlin/app/kf/presentation/Composer.kt) 等待账号记录恢复，优先展示同一目标的待核对标记。每次只保留一个编辑器。创作草稿编辑后约 550 毫秒保存，离开或转后台立即请求写入。密码、附件字节、搜索词和交易选项不进入长期记录。
 2. [WriteForms](../shared/src/commonMain/kotlin/app/kf/site/WriteForms.kt) 解析当前账号可见的表单、链接与有限的脚本模式，不执行脚本。`Prepared` 绑定客户端、账号和目标，校验操作、路径、字段与权限。超过 120 秒、交易或关键设置变化时重新取表单核对条件。过期的续页句柄拒绝提交。
@@ -111,4 +123,4 @@ Android 文件选择与导出位于 [AttachmentPicker](../shared/src/androidMain
 
 ## Android 基准隔离
 
-仅当显式传入 `-PkfBenchmark` 并选择 `v1`、`v2`、`baseline2` 或 `v3` 时，[Gradle 设置](../settings.gradle.kts)加入 `benchApp` 与 `benchmark`。同组前后两个版本在同一个独立包名下运行，拥有自己的 Android UID、Keystore 和 SQLite 文件。[基准宿主](../benchApp/src/main/kotlin/app/kf/bench/BenchActivity.kt)只接收进程内的虚构响应，清单移除了联网权限。另一个包通过 UI Automator 操作真实界面。常规客户端和共享库不依赖这两个模块。构建方法和计量范围见[基准说明](../benchmark/README.md)。
+仅当显式传入 `-PkfBenchmark` 并选择 `v1`、`v2`、`baseline2`、`v3`、`baseline3` 或 `v4` 时，[Gradle 设置](../settings.gradle.kts)加入 `benchApp` 与 `benchmark`。`--ui-upgrade` 配对 `baseline3` 和 `v4`，从 `4708c96` 取出旧源码。同组前后两个版本在同一个独立包名下运行，拥有自己的 Android UID、Keystore 和 SQLite 文件。[基准宿主](../benchApp/src/main/kotlin/app/kf/bench/BenchActivity.kt)只接收进程内的虚构响应，清单移除了联网权限。另一个包通过 UI Automator 操作真实界面。常规客户端和共享库不依赖这两个模块。构建方法和计量范围见[基准说明](../benchmark/README.md)。
