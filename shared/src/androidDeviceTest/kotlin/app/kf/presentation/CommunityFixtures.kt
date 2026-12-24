@@ -55,7 +55,7 @@ internal fun communityFixture(url: Url): String = when (url.encodedPath) {
         "modify" -> settingsExample
         else -> viewerMenu + profileCard.replace("82", url.parameters["uid"] ?: "71")
             .replace("<div class=k_prf_sign>", "<div class=k_prf_item><span>神秘等级</span><b>7</b></div>" +
-                "<div class=k_prf_item><span>日均发帖</span><b>1.6</b></div><div class=k_prf_sign>")
+                "<div class=k_prf_item><span>日均发帖</span><b>1.6</b></div><div class=k_prf_sign><img src='000/post/motion.gif'>")
     }
     "/message.php" -> when (url.parameters["action"]) {
         "receivebox" -> fixtureInbox
@@ -64,7 +64,7 @@ internal fun communityFixture(url: Url): String = when (url.encodedPath) {
             <table class=k_msg_tbl><tr><td></td><td class=tl><a href='message.php?action=readscout&mid=4'>周末山顶见</a></td>
             <td>远山</td><td>半夏</td><td>昨天 15:36</td><td>否</td></tr></table>"""
         "read", "readscout" -> viewerMenu + """<div class=k_msg_read><div class=k_msg_read_tit>周六观星的集合时间</div>
-            <div class=k_msg_read_meta>小川 · 今天 09:30</div><div class=k_msg_read_body>我们下午五点在北站碰头，记得带三脚架。</div>
+            <div class=k_msg_read_meta>小川 · 今天 09:30</div><div class=k_msg_read_body>我们下午五点在北站碰头，记得带三脚架。<img src='000/post/motion.gif'></div>
             <div class=k_msg_read_ops><a href='message.php?action=write&touid=82'>回复</a></div></div>"""
         "write" -> mailExample
         else -> error("Unexpected mailbox")

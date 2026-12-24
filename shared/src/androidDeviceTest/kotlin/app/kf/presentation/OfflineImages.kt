@@ -21,7 +21,7 @@ internal class OfflineImages {
             }
             paths.add(path)
             when {
-                path.endsWith("/motion.gif") -> respond(motionGif(), headers = headersOf(HttpHeaders.ContentType, "image/gif"))
+                path.endsWith("/motion.gif") || path.endsWith("/em01.gif") -> respond(motionGif(), headers = headersOf(HttpHeaders.ContentType, "image/gif"))
                 path == "/retry.png" && paths.count { it == path } == 1 -> respond("", HttpStatusCode.ServiceUnavailable)
                 path == "/redirect.png" -> respond("", HttpStatusCode.Found,
                     headersOf(HttpHeaders.Location, "https://example.org/unrequested.png"))

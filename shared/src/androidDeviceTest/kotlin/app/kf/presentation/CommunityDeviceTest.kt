@@ -324,7 +324,7 @@ class CommunityDeviceTest {
         ui.onNodeWithText("打开盒子").performClick(); editor(reader)
         ui.onNodeWithText("提交").performClick()
         ui.onNode(isToggleable() and hasAnyAncestor(isDialog())).assertDoesNotExist()
-        ui.onNode(isDialog()).assertExists()
+        ui.onNodeWithText("物品会被消耗，操作可能无法撤销。请核对以下物品。").assertIsDisplayed()
         ui.onNodeWithText("取消").performClick()
         assertEquals(0, forum.submissions.get())
     }

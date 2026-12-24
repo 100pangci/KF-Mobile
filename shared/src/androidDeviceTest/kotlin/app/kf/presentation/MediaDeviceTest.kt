@@ -81,6 +81,41 @@ class MediaDeviceTest {
         }
     }
 
+    // The full-screen dialog continuously redraws while playing. Sample the display independently
+    // of Compose's idle detection so a live animation cannot hold the test open indefinitely.
+    private fun assertDialogPlays(centerOnly: Boolean = false) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val deadline = android.os.SystemClock.elapsedRealtime() + 12_000
+        val colors = mutableSetOf<Int>()
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            val screen = automation.takeScreenshot() ?: continue
+            try {
+                val readable = if (screen.config == android.graphics.Bitmap.Config.HARDWARE)
+                    screen.copy(android.graphics.Bitmap.Config.ARGB_8888, false) else screen
+                val w = readable.width
+                val h = readable.height
+                val pixels = IntArray(w * h)
+                readable.getPixels(pixels, 0, w, 0, 0, w, h)
+                if (readable !== screen) readable.recycle()
+                val x = if (centerOnly) w / 2 - 20 else 0
+                val y = if (centerOnly) h / 2 - 20 else 0
+                var red = 0
+                var blue = 0
+                for (row in y until h - y step 4) for (col in x until w - x step 4) {
+                    when (pixels[row * w + col]) {
+                        android.graphics.Color.RED -> red++
+                        android.graphics.Color.BLUE -> blue++
+                    }
+                }
+                if (red >= 24 && blue == 0) colors.add(1)
+                if (blue >= 24 && red == 0) colors.add(2)
+                if (colors.size == 2) return
+            } finally { screen.recycle() }
+            android.os.SystemClock.sleep(83)
+        }
+        fail("Expected two visible GIF frames in dialog, saw ${colors.size}")
+    }
+
     @Test fun changingGifFramesInQuoteBodyAndGalleryReuseTheSameDownload() {
         forum.customPage = { _, _ -> """<h1 class=k_head_title>动图</h1><div class=k_flr id=pidtpc><div class=k_flr_body>
             <blockquote>表情<img src='000/post/motion.gif'></blockquote><img src='https://images.example.org/motion.gif'></div></div>""" }
@@ -92,9 +127,58 @@ class MediaDeviceTest {
         waitFor(hasContentDescription("预览图片"))
         assertAnimated("预览图片")
         ui.onNodeWithContentDescription("预览图片").performClick()
-        waitFor(hasContentDescription("大图"))
-        assertAnimated("大图")
+        assertDialogPlays(centerOnly = true)
+        InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         assertEquals(listOf("/motion.gif"), external())
+        assertFalse(images.receivedCredentials)
+    }
+
+    @Test fun editorPlaysTheSelectedFaceAndLocalGifWithoutSubmittingOrFetchingExternalMedia() {
+        forum.community = true
+        forum.customPage = null
+        val reader = start()
+        ui.runOnIdle {
+            reader.back()
+            reader.composer.open(app.kf.domain.Target(app.kf.domain.Operation.New, board = 1))
+        }
+        ui.waitUntil(12_000) { reader.composer.state.value?.defaults != null }
+        ui.onNodeWithContentDescription("表情").performClick()
+        ui.waitUntil(12_000) { images.paths.any { it.endsWith("/em01.gif") } }
+        assertDialogPlays()
+        ui.onNodeWithContentDescription("插入表情 10").performClick()
+        ui.onNodeWithText("预览").performClick()
+        waitFor(hasText("继续编辑"))
+        ui.onAllNodesWithContentDescription("表情", useUnmergedTree = true).apply {
+            ui.waitUntil(10_000) { fetchSemanticsNodes().size == 1 }
+        }
+        assertDialogPlays()
+        ui.onNodeWithText("继续编辑").performClick()
+        ui.runOnIdle {
+            val draft = checkNotNull(reader.composer.state.value).draft
+            assertEquals(" [s:10] ", draft.body)
+            reader.composer.edit(draft.copy(body = "本机附件", files = 1),
+                app.kf.domain.Extras(uploads = listOf(app.kf.domain.Upload("gif", motionGif()))))
+        }
+        ui.onNodeWithText("预览").performClick()
+        ui.onNodeWithContentDescription("附件 1 预览").assertIsDisplayed()
+        assertDialogPlays()
+        assertTrue(images.paths.all { it.startsWith("/0000000000/post/smile/") })
+        assertFalse(images.receivedCredentials)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun messageAndMemberSignaturePlayEmoticonsWithoutFetchingExternalImages() {
+        forum.community = true
+        val reader = start()
+        ui.runOnIdle { reader.back(); reader.select(Tab.Messages) }
+        waitFor(hasText("周六观星的集合时间"))
+        ui.onNodeWithText("周六观星的集合时间").performClick()
+        ui.waitUntil(12_000) { reader.navigation.value.panel?.state?.value?.page?.content?.isNotEmpty() == true }
+        assertAnimated("表情")
+        ui.runOnIdle { reader.show(app.kf.domain.CommunityRoute(app.kf.domain.Section.Member, app.kf.domain.MemberRef(82))) }
+        ui.waitUntil(12_000) { reader.navigation.value.panel?.state?.value?.page?.content?.isNotEmpty() == true }
+        assertAnimated("表情")
+        assertTrue(external().isEmpty())
         assertFalse(images.receivedCredentials)
     }
 
