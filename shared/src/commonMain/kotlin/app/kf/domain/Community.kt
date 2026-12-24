@@ -34,6 +34,8 @@ internal class CommunityPage(
     val recipient: MemberRef? = null,
     val searchableMember: MemberRef? = null,
     val complete: Boolean = false, val activeCategory: Long? = null,
+    /** A paginated tracking head can prove an insertion, never an absence. */
+    val trackingHead: Boolean = false,
     val searchNext: SearchCursor? = null,
     val content: List<Block> = emptyList(),
 )

@@ -172,22 +172,25 @@ internal object CommunityPages {
                 refreshOnReturn = route.section == Inbox && status != "是" && status != "已读")
         }
         if (rows.isEmpty() && table.selectFirst("td.tl") != null) ForumParser.fail(doc)
-        val pages = doc.select(".k_msg_pages a[href]").mapNotNull { a ->
+        val pager = doc.select(".k_msg_pages a[href],.pages a[href]")
+        val pages = pager.mapNotNull { a ->
+            if (a.invisible() || a.parents().any { it.invisible() } || a.closest(".k_msg_tbl,.k_msg_read_body,.k_flr,blockquote,.signature") != null) return@mapNotNull null
             val link = a.attr("href").route("message.php") ?: return@mapNotNull null
             if (!link.only("action", "page") || link.parameters["action"] != box) return@mapNotNull null
             link.number("page")?.takeIf { it <= Int.MAX_VALUE }?.toInt()
         }
         fun neighbor(n: Int) = route.copy(page = n).takeIf { n in pages }
-        val complete = route.page == 1 && doc.selectFirst(".k_msg_pages a[href],.pages a[href]") == null &&
-            doc.select("a[href]").none { it.attr("href").route("message.php")?.let { u ->
-                u.parameters["action"] == box && "page" in u.parameters
-            } == true } &&
-            rows.distinctBy { it.target?.id }.size == rows.size &&
+        val validFirst = route.page == 1 && rows.distinctBy { it.target?.id }.size == rows.size &&
             table.select("tr").filter { it.selectFirst("td") != null }.let { data ->
                 data.size == rows.size && data.isNotEmpty() || data.size == 1 && data.single().selectFirst("td[colspan]")?.text() in setOf("暂无消息", "暂无短消息")
             }
+        val complete = validFirst && pager.isEmpty() && doc.select("a[href]").none { it.attr("href").route("message.php")?.let { u ->
+            u.parameters["action"] == box && "page" in u.parameters
+        } == true }
+        val trackingHead = validFirst && route.section == Tracking && 2 in pages && rows.size >= 2 &&
+            rows.zipWithNext().all { (a, b) -> checkNotNull(a.target?.id) > checkNotNull(b.target?.id) }
         return CommunityPage(detail = doc.selectFirst(".k_msg_sttxt")?.text().orEmpty(), rows = rows, complete = complete,
-            next = neighbor(route.page + 1), previous = neighbor(route.page - 1))
+            trackingHead = trackingHead, next = neighbor(route.page + 1), previous = neighbor(route.page - 1))
     }
 
     private fun message(doc: Document): CommunityPage {

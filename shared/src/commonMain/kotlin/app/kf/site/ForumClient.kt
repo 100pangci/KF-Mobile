@@ -386,7 +386,7 @@ internal class ForumClient(
             } else prepared
             // Tracking shows outgoing records without storing a sent copy or accessing a received message.
             val sentBefore = if (op == Operation.Mail) {
-                try { outgoing(uid, draft.saveCopy).takeIf { it.complete }?.rows?.mapNotNull { it.target?.id }?.toSet() }
+                try { outgoing(uid, draft.saveCopy).takeIf { it.complete || it.trackingHead } }
                 catch (e: ForumFailure) {
                     if (e.problem == Problem.Expired) throw e
                     if (!draft.saveCopy && e.problem == Problem.Changed) null
@@ -455,7 +455,7 @@ internal class ForumClient(
         return request(route.address()) { CommunityPages.parse(route, it, uid) }
     }
 
-    private suspend fun confirmState(draft: Draft, extras: Extras, uid: Long, returned: PostLink?, sentBefore: Set<Long>?,
+    private suspend fun confirmState(draft: Draft, extras: Extras, uid: Long, returned: PostLink?, sentBefore: CommunityPage?,
                                      before: ForumPage.Reading?, prepared: Prepared): Boolean {
         val target = draft.target
         val op = target.operation
@@ -519,13 +519,19 @@ internal class ForumClient(
             Operation.Mail -> {
                 if (sentBefore == null || draft.recipient.isBlank() || draft.body.isBlank()) return false
                 val after = outgoing(uid, draft.saveCopy)
-                val high = sentBefore.maxOrNull() ?: 0L
+                val previous = sentBefore.rows.mapNotNull { it.target?.id }
+                val high = previous.maxOrNull() ?: 0L
                 val newCopy = after.rows.singleOrNull { entry ->
                     entry.target?.id != null && entry.target.id > high && entry.title == draft.title &&
                         entry.correspondent == draft.recipient && (target.member == null || target.member.uid == entry.member?.uid)
                 }?.target ?: return false
                 if (!draft.saveCopy) {
-                    if (!after.complete || newCopy.section != Section.Message || newCopy.selector != "readscout") return false
+                    if (newCopy.section != Section.Message || newCopy.selector != "readscout") return false
+                    if (!sentBefore.complete || !after.complete) {
+                        // A full first page loses its last row when exactly one new record is inserted.
+                        if (!after.trackingHead || previous.size < 2 || after.rows.size != previous.size ||
+                            after.rows.first().target != newCopy || after.rows.drop(1).map { it.target?.id } != previous.dropLast(1)) return false
+                    }
                     prepared.verifiedMailbox = Section.Tracking to after
                     return true
                 }

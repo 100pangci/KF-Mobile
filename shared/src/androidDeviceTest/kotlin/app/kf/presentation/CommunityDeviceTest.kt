@@ -167,13 +167,25 @@ class CommunityDeviceTest {
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 
-    @Test fun accountShortcutVerifiesANewTrackingRowWithoutReadingAnyMessageOrSavingACopy() {
+    @Test fun accountShortcutVerifiesANewTrackingRowWithoutReadingAnyMessageOrSavingACopy() = checkTracking(false)
+
+    @Test fun pagedTrackingCanReturnToAccountWithoutReadingOtherPages() = checkTracking(true)
+
+    private fun checkTracking(paged: Boolean) {
+        fun tracking(): String {
+            val sent = forum.submissions.get() != 0
+            if (!paged) return if (sent) app.kf.site.trackingRow else app.kf.site.emptyTracking
+            val template = app.kf.site.trackingRow
+            val row = template.substringAfter("<table class=k_msg_tbl>").substringBefore("</table>")
+            val rows = (if (sent) listOf(19, 14, 12) else listOf(14, 12, 10)).joinToString("") { row.replace("14", it.toString()) }
+            return template.replace(row, rows) + "<div class=k_msg_pages><a href='message.php?action=scout&amp;page=2'>下页</a></div>"
+        }
         val actions = java.util.concurrent.CopyOnWriteArrayList<String>()
         forum.mailboxFixture = { action ->
             actions += action ?: "submit"
             when (action) {
                 "write" -> app.kf.site.mailExample.replace("value=小川", "")
-                "scout" -> if (forum.submissions.get() == 0) app.kf.site.emptyTracking else app.kf.site.trackingRow
+                "scout" -> tracking()
                 null -> "处理结束"
                 else -> error("Unexpected mailbox request")
             }

@@ -20,6 +20,52 @@ internal val emptyTracking = emptySentBox.replace("sendbox", "scout").replace("�
 internal val trackingRow = sentBox.replace("sendbox", "scout").replace("readsnd", "readscout").replace("发件箱", "消息跟踪")
 
 class AccountActionsTest {
+    @Test fun pagedTrackingRequiresOneNewHeadAndTheSameDescendingPrefixWithoutOpeningMessages() = runTest {
+        val pager = "<div class=k_msg_pages><a href='message.php?action=scout&amp;page=2'>下一页</a></div>"
+        fun page(vararg ids: Int): String {
+            val rows = ids.joinToString("") { id -> """<tr><td><input type=checkbox></td>
+                <td class=tl><a href='message.php?action=readscout&amp;mid=$id'>星空</a></td>
+                <td><a href='profile.php?action=show&amp;uid=71'>小川</a></td>
+                <td><a href='profile.php?action=show&amp;uid=71'>小川</a></td>
+                <td>今天</td><td>否</td><td></td><td><a href='#'>操作</a></td></tr>""" }
+            return emptyTracking.substringBefore("<tr>") + rows + "</table>" + pager
+        }
+        val before = page(14, 12, 10)
+        val after = page(17, 14, 12)
+        val cases = listOf(before to after, before to before, before to page(17, 16, 14), before to page(17, 14, 10),
+            before to page(17, 14, 14), page(14, 10, 12) to after, before to page(17), before to page(17, 12, 14),
+            before to after.replaceFirst("星空", "不同标题"), before to after.replace("小川", "别人"),
+            before to after.replace(pager, "<div class=pages><a href='#'>2</a></div>"),
+            before.replace("action=scout&amp;page", "action=receivebox&amp;page") to after,
+            before to after.replace("</table>", "<tr><td>结构变化</td></tr></table>"))
+        for ((index, pair) in cases.withIndex()) {
+            var writes = 0
+            val engine = MockEngine { req -> when (req.url.parameters["action"]) {
+                "write" -> respond(mailExample)
+                "scout" -> {
+                    assertNull(req.url.parameters["page"])
+                    respond(if (writes == 0) pair.first else pair.second)
+                }
+                null -> { assertEquals(HttpMethod.Post, req.method); writes++; respond("处理结束") }
+                else -> fail("Unexpected inbox or detail request")
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { client ->
+                client.bindOwner(71)
+                val target = Target(Operation.Mail)
+                val form = client.prepare(target)
+                val outcome = client.submit(form, Draft(target, "星空", "下周出发", recipient = "小川"), Extras())
+                assertEquals(if (index == 0) Receipt.Accepted else Receipt.Unknown, outcome, "case $index")
+                assertEquals(1, writes)
+                if (index == 0) {
+                    assertEquals(4, engine.requestHistory.size)
+                    val verified = assertNotNull(form.verifiedMailbox?.second)
+                    assertFalse(verified.complete)
+                    assertEquals(2, verified.next?.page)
+                }
+            }
+        }
+    }
+
     @Test fun trackingNeedsOneNewOutgoingRecordAndNeverRetrievesTheBody() = runTest {
         for (case in listOf("new", "old", "other", "duplicate", "partial", "lower", "missing")) {
             var writes = 0
