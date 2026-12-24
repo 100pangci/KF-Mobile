@@ -120,7 +120,7 @@ internal val dailyReading = viewerMenu + """<div class=k_head_acts><a href='post
     MEDIA_PAGE.replace("<a class=k_flr_name>远山", "<a class=k_flr_name href='profile.php?action=show&uid=82'>远山")
         .replace("<a class=k_flr_name>云岚", "<a class=k_flr_name href='profile.php?action=show&uid=83'>云岚")
         .replace("<div class=k_flr_body>沿着", """<div class=k_floormenu><a href='post.php?action=quote&fid=1&tid=4&pid=tpc&article=0'>引用</a></div><div class=k_flr_body>沿着""")
-        .replace("不可执行", "拍摄地点") + """
+        .replace("不可执行", "拍摄地点").replace("inside.png", "panorama.png") + """
         <div class=k_flr id=pid46><div class=k_flr_no data-no=2></div><a class=k_flr_name>小川</a>
         <span class=k_flr_time>昨天 20:30</span><div class=k_flr_body>第一张的云层太美了。你用的是哪支镜头？</div></div>
         <div class=k_flr id=pid47><div class=k_flr_no data-no=3></div><a class=k_flr_name href='profile.php?action=show&uid=82'>远山</a>

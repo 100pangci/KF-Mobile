@@ -33,7 +33,8 @@ internal class OfflineImages {
 private fun png(path: String): ByteArray {
     val icon = path.startsWith("/000/post/") || path.startsWith("/0000000000/post/smile/")
     val dusk = path.endsWith("dusk.png")
-    val bitmap = Bitmap.createBitmap(if (icon) 80 else 1200, if (icon) 80 else 800, Bitmap.Config.ARGB_8888)
+    val tall = path == "/panorama.png"
+    val bitmap = Bitmap.createBitmap(if (icon) 80 else if (tall) 360 else 1200, if (icon) 80 else if (tall) 3200 else 800, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     if (icon) {
@@ -49,6 +50,14 @@ private fun png(path: String): ByteArray {
             1 -> canvas.drawCircle(40f, 52f, 6f, paint)
             2 -> canvas.drawLine(30f, 51f, 50f, 51f, paint)
             else -> canvas.drawArc(26f, 34f, 54f, 58f, 15f, 150f, false, paint)
+        }
+    } else if (tall) {
+        paint.textSize = 36f
+        for (i in 0 until 16) {
+            paint.color = Color.HSVToColor(floatArrayOf(254f - 10f * i, .38f, .45f + i * .02f))
+            canvas.drawRect(0f, i * 200f, 360f, (i + 1) * 200f, paint)
+            paint.color = Color.WHITE
+            canvas.drawText("${i + 1} / 16", 32f, 110f + i * 200f, paint)
         }
     } else {
         val palette = if (dusk) listOf("#242449", "#9b6483", "#feac84", "#9d617b", "#603857", "#32253e", "#18182e")

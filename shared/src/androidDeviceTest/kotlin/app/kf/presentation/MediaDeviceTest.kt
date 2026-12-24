@@ -83,6 +83,25 @@ class MediaDeviceTest {
         assertEquals(forum.topic.ref, reader.navigation.value.topic?.ref)
     }
 
+    @Test fun tallImageFillsWidthOnDoubleTapAndVerticalPanningDoesNotDismiss() {
+        forum.customPage = { _, _ -> MEDIA_PAGE.replace("dusk.png", "panorama.png") }
+        start()
+        ui.onAllNodesWithText("加载图片")[0].performClick()
+        waitFor(hasContentDescription("预览图片"))
+        ui.onNodeWithContentDescription("预览图片").performClick()
+        val image = ui.onNodeWithContentDescription("大图")
+        image.performTouchInput { doubleClick() }
+        ui.onNodeWithText("100%").assertDoesNotExist()
+        ui.onNodeWithText("200%").assertDoesNotExist()
+        image.performTouchInput { swipeDown() }
+        image.assertIsDisplayed().performTouchInput { swipeUp() }
+        image.performTouchInput { doubleClick() }
+        ui.onNodeWithText("100%").assertIsDisplayed()
+        ui.onNodeWithContentDescription("关闭预览").performClick()
+        assertEquals(listOf("/panorama.png"), external())
+        assertFalse(images.receivedCredentials)
+    }
+
     @Test fun savingAnOriginalRequiresFreshConsentAndReportsTheDestinationResult() {
         var writes = 0
         start(export = { file, bytes, report ->

@@ -126,6 +126,22 @@ class CleanupTest(unittest.TestCase):
         self.assertRaisesRegex(RuntimeError, "install failed", Device.run, self.device)
         self.assertEqual(self.device.adb.call_args_list[2:], [call("uninstall", TEST)])
 
+    def test_ui_upgrade_measures_both_revisions_and_verifies_saved_data_before_reset(self):
+        self.device.shell.side_effect = ["package:app.kf.mobile", "free", "1", "Success", "", ""]
+        self.device.instrument.return_value = []
+        with unittest.mock.patch('builtins.print'):
+            Device.run(self.device, ui_upgrade=True)
+        self.device.assert_has_calls([
+            call.adb('install', '-t', self.device.folder / 'v3.apk'),
+            call.measure('v3'),
+            call.instrument('bookmark', 'FixtureChecks#createLegacyBookmark'),
+            call.adb('install', '-t', '-r', self.device.folder / 'v4.apk'),
+            call.instrument('migration', 'FixtureChecks#verifyReaderUpgrade'),
+            call.shell('pm', 'clear', TARGET),
+            call.measure('v4'),
+            call.instrument('navigation', 'FixtureChecks#thirtyTopicsWithRefreshRotationAndSlowResponses'),
+        ])
+
     def test_failed_uninstall_still_attempts_other_cleanup(self):
         self.device.measure.side_effect = RuntimeError("measurement failed")
         self.device.adb.side_effect = ["Success", "Success", RuntimeError("uninstall failed"), "Success"]

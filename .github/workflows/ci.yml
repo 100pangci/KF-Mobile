@@ -44,6 +44,8 @@ jobs:
           ./gradlew -PkfBenchmark=v2 :benchApp:lintBenchmark :benchmark:check
           ./gradlew -PkfBenchmark=baseline2 :benchApp:assembleBenchmark
           ./gradlew -PkfBenchmark=v3 :benchApp:assembleBenchmark :benchmark:assembleBenchmark
+          ./gradlew -PkfBenchmark=baseline3 :benchApp:assembleBenchmark
+          ./gradlew -PkfBenchmark=v4 :benchApp:assembleBenchmark :benchmark:assembleBenchmark
       - name: Verify and package Debug
         env:
           BUILD_ID: ${{ steps.tools.outputs.id }}

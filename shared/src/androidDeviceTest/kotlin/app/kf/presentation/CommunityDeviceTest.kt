@@ -84,6 +84,27 @@ class CommunityDeviceTest {
         assertEquals(0, forum.submissions.get())
     }
 
+    @Test fun shortcutsRetainTheReturnTabAndSelectTheRequestedLibrary() {
+        val reader = open()
+        ui.onNodeWithText("我的").performClick()
+        for ((choice, tab) in listOf("收藏" to "我的收藏", "历史" to "阅读历史", "收藏" to "我的收藏")) {
+            ui.onNodeWithText(choice).performClick()
+            ui.onNodeWithText(tab).assertIsSelected()
+            ui.onNodeWithContentDescription("返回").performClick()
+            ui.onNodeWithText("我的").assertIsSelected()
+        }
+        ui.onNodeWithText("草稿箱").performClick()
+        ui.onNodeWithText("没有保存的草稿或待核对操作").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.onNodeWithText("设置").performClick()
+        ui.onNodeWithText("阅读预览").assertIsDisplayed()
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.onNodeWithText("我的").assertIsSelected()
+        assertEquals(0, forum.detailReads.get())
+        assertEquals(0, forum.submissions.get())
+        assertEquals(Tab.Account, reader.navigation.value.tab)
+    }
+
     @Test fun cancellingAnInFlightMessageOnlyRefreshesTheListAndNeverReplaysTheDetail() {
         forum.onMessage = { awaitCancellation() }
         val reader = open()
