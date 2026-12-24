@@ -79,6 +79,12 @@ internal class Library(
         store.update { data -> data.withBookmarks((data.bookmarks + topics).distinctBy { it.ref.id }) }
     }
 
+    suspend fun syncBookmarks(topics: List<Topic>, complete: Boolean) = lock.withLock {
+        val updated = store.update { it.syncBookmarks(topics, complete) }
+        profile.value = updated
+        saved.value = updated.bookmarks
+    }
+
     fun forget(id: Long?) = forgetTopics(id?.let { setOf(it) })
 
     fun forgetTopics(ids: Set<Long>?) {

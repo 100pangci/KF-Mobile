@@ -21,7 +21,7 @@ class AccountDeviceTest {
         val ticket = files.readSession()
         reader.open(topic)
         val original = state.first { it.value != null && !it.busy }.value
-        reader.toggle(topic)
+        reader.library.toggle(topic)
         reader.library.awaitWrites()
         val checkpoint = readRequests.size
         onRead = { throw kotlinx.io.IOException("offline fixture") }
@@ -67,7 +67,7 @@ class AccountDeviceTest {
         reader.back()
         reader.library.pin(board, true)
         reader.library.visit(board)
-        reader.toggle(topic)
+        reader.library.toggle(topic)
         reader.library.observed(topic, ReadingPosition(1, 1, 0, 0, 1))
         reader.library.flush()
         files.imageBytes = 500
@@ -114,7 +114,7 @@ class AccountDeviceTest {
             AccountData(1, positions = mapOf(2L to position), history = listOf(Visit(topic, 100)),
                 boards = listOf(board), preferences = AccountPreferences(false))
         }
-        reader.toggle(topic)
+        reader.library.toggle(topic)
         reader.favorites.first { it.isNotEmpty() }
         reader.open(topic)
         reader.reading.state.first { it.value != null && !it.busy }
@@ -137,7 +137,7 @@ class AccountDeviceTest {
         val second = signIn()
         assertNotEquals(restored.imageKey("example"), second.imageKey("example"))
         val other = topic.copy(ref = topic.ref.copy(id = 3), title = "另一条记录")
-        second.toggle(other)
+        second.library.toggle(other)
         assertEquals(listOf(other), second.favorites.first { it.isNotEmpty() })
         val secondData = AccountRecords(files, files.accountSlot(82)).read()
         assertTrue(secondData.history.isEmpty() && secondData.positions.isEmpty() && secondData.boards.isEmpty())
@@ -162,7 +162,7 @@ class AccountDeviceTest {
 
     @Test fun logoutWaitsForInFlightRequestBeforeClearing() = scenario {
         val reader = signIn()
-        reader.toggle(topic)
+        reader.library.toggle(topic)
         reader.favorites.first { it.isNotEmpty() }
         val previousTicket = assertNotNull(files.readSession())
         val started = CompletableDeferred<Unit>()
@@ -183,7 +183,7 @@ class AccountDeviceTest {
         val next = signIn("另一示例")
         assertFalse(previousTicket.contentEquals(files.readSession()))
         val different = topic.copy(ref = topic.ref.copy(id = 3))
-        next.toggle(different)
+        next.library.toggle(different)
         assertEquals(listOf(different), next.favorites.first { it.isNotEmpty() })
     }
 
@@ -218,7 +218,7 @@ class AccountDeviceTest {
         AccountRecords(files, other).set(topic, true)
         for (failure in listOf(Failure.BeforeClear, Failure.ClearPages, Failure.DeleteAccount, Failure.Complete)) {
             val reader = signIn()
-            reader.toggle(topic)
+            reader.library.toggle(topic)
             reader.favorites.first { it.isNotEmpty() }
             files.failAt = failure
             model.logout(deleteRecords = true)
@@ -236,7 +236,7 @@ class AccountDeviceTest {
 
     @Test fun failedCacheRemovalAndUnidentifiedRefreshDoNotDestroyRecordsOrCredentials() = scenario {
         val reader = signIn()
-        reader.toggle(topic)
+        reader.library.toggle(topic)
         reader.favorites.first { it.isNotEmpty() }
         val ticket = files.readSession()
         files.failAt = Failure.ClearPages
@@ -255,7 +255,7 @@ class AccountDeviceTest {
 
     @Test fun clearCacheKeepsLoginAndRecordsButNotTopicSnapshots() = scenario {
         val reader = signIn()
-        reader.toggle(topic)
+        reader.library.toggle(topic)
         reader.favorites.first { it.isNotEmpty() }
         reader.open(topic)
         reader.reading.state.first { it.value != null && !it.busy }
@@ -273,7 +273,7 @@ class AccountDeviceTest {
 
     @Test fun changedIdentityEndsTheSessionWithoutReassigningItsRecords() = scenario {
         val reader = signIn()
-        reader.toggle(topic)
+        reader.library.toggle(topic)
         reader.favorites.first { it.isNotEmpty() }
         reader.home.state.first { !it.busy && it.value != null }
         uid = 82
@@ -292,7 +292,7 @@ class AccountDeviceTest {
         uid = null
         val reader = signIn()
         assertNull(assertIs<AppState.Active>(model.state.value).slot)
-        reader.toggle(topic)
+        reader.library.toggle(topic)
         reader.favorites.first { it.isNotEmpty() }
         assertTrue(files.listAccounts().isEmpty())
         val restored = assertIs<AppState.Active>(recreate())

@@ -203,7 +203,8 @@ class ResumeDeviceTest {
         val reader = start()
         val a = ReadingPosition(11, 328, 4, 425, 0, PostId.Reply(1028), key, .3f)
         ui.runOnIdle {
-            reader.toggle(forum.topic)
+            forum.saved.add(forum.topic.ref.id)
+            reader.library.toggle(forum.topic)
             reader.library.observed(forum.topic, a)
             forum.model.onBackground()
         }
@@ -215,6 +216,7 @@ class ResumeDeviceTest {
         ui.onNodeWithContentDescription("收藏").performClick()
         ui.onNodeWithText("可离线阅读", substring = true).assertIsDisplayed()
         ui.onNodeWithText("从头阅读").assertIsDisplayed()
+        ui.waitUntil(10_000) { !reader.favoriteSync.state.value.busy && 2L in reader.library.data.value.confirmedBookmarks }
         ui.onNodeWithContentDescription("取消收藏").performClick()
         ui.waitUntil(10_000) { reader.favorites.value.isEmpty() }
         ui.onNodeWithText("阅读历史").performClick()

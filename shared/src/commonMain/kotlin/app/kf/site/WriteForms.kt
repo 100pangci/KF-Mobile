@@ -25,6 +25,7 @@ internal class Prepared internal constructor(
     private var issuer: ForumClient? = null
     private var account: Long? = null
     var verifiedPost: PostLink? = null
+    var verifiedFavorites: CommunityPage? = null
     fun bind(client: ForumClient): Prepared {
         checkForm(issuer == null && client.viewer != null)
         issuer = client

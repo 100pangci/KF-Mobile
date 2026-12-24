@@ -121,9 +121,6 @@ internal fun ReadingActions(reader: Reader, topic: Topic, save: (Appearance) -> 
                 controls.replyBoard?.let { fid -> DropdownMenuItem({ Text("回复帖子") }, {
                     expanded = false; reader.composer.open(Target(Operation.Reply, fid, topic.ref))
                 }, leadingIcon = { Glyph(Symbol.Chat, size = 19) }) }
-                if (controls.favorite) DropdownMenuItem({ Text("加入站内收藏") }, {
-                    expanded = false; reader.composer.open(Target(Operation.Favorite, topic = topic.ref))
-                }, leadingIcon = { Glyph(Symbol.Bookmark, size = 19) })
                 if (controls.promote) DropdownMenuItem({ Text("推帖") }, {
                     expanded = false; reader.composer.open(Target(Operation.Promote, topic = topic.ref))
                 }, leadingIcon = { Glyph(Symbol.Up, size = 19) })

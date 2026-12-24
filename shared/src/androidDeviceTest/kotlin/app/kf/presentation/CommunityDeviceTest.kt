@@ -157,22 +157,19 @@ class CommunityDeviceTest {
         assertEquals(0, forum.submissions.get())
     }
 
-    @Test fun mergingFavoritesReportsTheCountAndPreservesLocalEntriesOnDisk() {
+    @Test fun favoritesMergeByIdAndDoNotUploadLegacyEntriesWithoutAGesture() {
         val reader = open()
         val local = Topic(TopicRef(9, "abc"), "仅保留在本机")
         ui.runOnIdle {
             reader.library.importTopics(listOf(forum.topic, local))
-            reader.show(Section.Favorites)
+            reader.openLibrary()
         }
-        panel(reader, Section.Favorites)
-        ui.onNodeWithText("本页 2 个主题，已有 1 个在本机收藏中。").assertIsDisplayed()
-        ui.onNodeWithText("将本页合并到本机收藏").performClick()
         ui.waitUntil(8_000) { reader.favorites.value.size == 3 }
-        ui.onNodeWithText("本页 2 个主题，已有 2 个在本机收藏中。").assertIsDisplayed()
-        ui.onNodeWithText("将本页合并到本机收藏").assertDoesNotExist()
+        ui.onNodeWithText("将旧版的 1 项收藏合并到论坛").assertIsDisplayed()
+        ui.onNodeWithText("站内的新标题").assertExists()
         val stored = runBlocking { app.kf.data.AccountRecords(forum.files, forum.files.accountSlot(71)).read() }
-        assertEquals(listOf(forum.topic, local), stored.bookmarks.take(2))
-        assertEquals(5L, stored.bookmarks.last().ref.id)
+        assertEquals(listOf(2L, 5L, 9L), stored.bookmarks.map { it.ref.id })
+        assertEquals(setOf(2L, 5L), stored.confirmedBookmarks)
         assertEquals(0, forum.submissions.get())
     }
 

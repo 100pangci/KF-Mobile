@@ -180,7 +180,7 @@ class PreferencesDeviceTest {
         val data = reader.library.data
         ui.runOnIdle {
             for (topic in topics) {
-                reader.toggle(topic)
+                reader.library.toggle(topic)
                 reader.library.observed(topic, ReadingPosition(1, 0, 0, 0, 0))
                 reader.library.flush()
             }
@@ -188,6 +188,7 @@ class PreferencesDeviceTest {
         ui.waitUntil(10_000) { data.value.history.size == 3 }
         icon("收藏").performClick()
         for (history in listOf(false, true)) {
+            ui.waitUntil(10_000) { !reader.favoriteSync.state.value.busy }
             if (history) text("阅读历史").performClick()
             icon("排序").performClick()
             text("最早在前").performClick()
@@ -256,7 +257,7 @@ class PreferencesDeviceTest {
         list.performTouchInput { swipeUp() }
         ui.waitForIdle()
         assertTrue(reader.journey.session!!.compactBar.value)
-        for (name in listOf("返回", "刷新", "收藏到本机", "阅读操作")) {
+        for (name in listOf("返回", "刷新", "加入收藏", "阅读操作")) {
             icon(name).assertIsDisplayed().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
         }
         list.performTouchInput { swipeDown() }

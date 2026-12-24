@@ -69,7 +69,7 @@ internal fun AccountScreen(reader: Reader, settings: () -> Unit) {
                 reader.show(Section.Drafts)
             }
         }
-        val groups = listOf("论坛" to listOf(Section.Favorites to Symbol.Bookmark, Section.Shared to Symbol.Share,
+        val groups = listOf("论坛" to listOf(Section.Shared to Symbol.Share,
             Section.Rank to Symbol.Trophy, Section.Help to Symbol.Help),
             "等级、资产与活动" to listOf(Section.Bank to Symbol.Bank, Section.Account to Symbol.Star, Section.Progress to Symbol.Timer,
                 Section.Growth to Symbol.Sparkles, Section.Game to Symbol.Game))
@@ -183,9 +183,6 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
         if (route.section == Section.Local) item {
             SearchBox(reader, frame, state)
         }
-        if (route.section == Section.Favorites) item {
-            MenuRow("新建站内分类", icon = Symbol.Folder) { reader.composer.open(Target(Operation.Folder)) }
-        }
         if (route.section == Section.Inbox && !mailbox) item {
             MenuRow("写私信", icon = Symbol.Mail) { reader.composer.open(Target(Operation.Mail)) }
         }
@@ -217,20 +214,6 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
             if (route.section == Section.Member) item {
                 MenuRow("该用户的主题 · 本机", "仅显示已确认作者的本机主题", icon = Symbol.Read) {
                     reader.show(CommunityRoute(Section.Local, member = route.member))
-                }
-            }
-            if (route.section == Section.Favorites && page.rows.isNotEmpty()) item {
-                val saved by reader.favorites.collectAsStateWithLifecycle()
-                val topics = remember(page) { page.rows.mapNotNull { it.topic }.distinctBy { it.ref.id } }
-                val present = remember(saved, topics) {
-                    val ids = saved.mapTo(mutableSetOf()) { it.ref.id }
-                    topics.count { it.ref.id in ids }
-                }
-                Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
-                    Text("本页 ${topics.size} 个主题，已有 $present 个在本机收藏中。", style = MaterialTheme.typography.bodyMedium)
-                    if (present < topics.size) TextButton({ reader.library.importTopics(topics) }) {
-                        Text("将本页合并到本机收藏")
-                    }
                 }
             }
             if (page.tabs.isNotEmpty()) item {
@@ -310,12 +293,6 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                     }
                     entry.reply != null && entry.topic != null -> MenuRow(entry.title,
                         listOfNotNull(entry.topic.author, entry.topic.activity, "定位回复").joinToString(" · ")) { reader.openReply(entry.topic, entry.reply) }
-                    entry.topic != null && route.section == Section.Favorites -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) { TopicItem(entry.topic, reader) }
-                        ItemActions("管理站内收藏", listOf(Operation.Move, Operation.Unfavorite)) { op ->
-                            reader.composer.open(Target(op, topic = entry.topic.ref))
-                        }
-                    }
                     entry.topic != null -> TopicItem(entry.topic, reader)
                     entry.target != null -> MenuRow(entry.title, entry.subtitle, icon = Symbol.User) { reader.show(entry.target) }
                     route.section == Section.Message || route.section == Section.Help || route.section == Section.GameHelp -> SelectionContainer {

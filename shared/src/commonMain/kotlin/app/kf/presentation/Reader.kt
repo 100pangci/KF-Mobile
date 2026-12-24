@@ -60,6 +60,7 @@ internal class Reader(
     private val warning = MutableStateFlow<Problem?>(null)
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
+    val favoriteSync = FavoriteSync(scope, library, client, expired, ::warn)
     val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified ->
         val current = route.value
         val profile = target.operation == Operation.Profile
@@ -81,7 +82,9 @@ internal class Reader(
                 if (it !== mailboxes[it.route.section]) it.invalidateMailbox()
                 it.load()
             }
-        } else if (current.panel?.route?.section in setOf(Section.Favorites, Section.Member, Section.Banned)) {
+        } else if (target.operation in setOf(Operation.Move, Operation.Folder, Operation.Favorite, Operation.Unfavorite)) {
+            favoriteSync.refresh()
+        } else if (current.panel?.route?.section in setOf(Section.Member, Section.Banned)) {
             current.panel?.load()
         }
     }
@@ -169,7 +172,7 @@ internal class Reader(
         val target = draft.target
         target.operation.activity?.let { show(if (target.operation == Operation.BuyItem) Section.Inventory else it); return }
         when (target.operation) {
-            Operation.Favorite, Operation.Unfavorite, Operation.Folder, Operation.Move -> show(Section.Favorites)
+            Operation.Favorite, Operation.Unfavorite, Operation.Folder, Operation.Move -> favoriteSync.refresh()
             Operation.Mail -> show(Section.Outbox)
             Operation.DeleteMail -> show(CommunityRoute(target.box ?: Section.Inbox, page = target.page))
             Operation.Profile -> viewer?.let { show(CommunityRoute(Section.Member, app.kf.domain.MemberRef(it))) }
@@ -329,7 +332,7 @@ internal class Reader(
     }
     fun dismiss() { warning.value = null }
     fun warn(problem: Problem) { warning.value = problem }
-    fun toggle(topic: Topic) = library.toggle(topic)
+    fun toggle(topic: Topic) = favoriteSync.change(listOf(topic), topic.ref.id !in library.data.value.confirmedBookmarks)
     fun retryBookmarks() = library.reload()
     fun imageKey(address: String) = "$imageNamespace:$address"
 

@@ -79,7 +79,7 @@ class MigrationDeviceTest {
         uid = 71
         val reader = signIn()
         val other = topic.copy(ref = topic.ref.copy(id = 3))
-        reader.toggle(other)
+        reader.library.toggle(other)
         assertEquals(listOf(other), reader.favorites.first { it.isNotEmpty() })
         model.logout()
         model.state.first { it is AppState.SignIn }

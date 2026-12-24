@@ -1,6 +1,8 @@
 package app.kf.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,6 +23,8 @@ import app.kf.data.AccountData
 import app.kf.data.CachedPages
 import app.kf.data.ReadingPosition
 import app.kf.domain.Topic
+import app.kf.domain.Target
+import app.kf.domain.Operation
 import app.kf.presentation.*
 import kotlin.time.Clock
 
@@ -100,7 +104,12 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
     var filtering by rememberSaveable(history) { mutableStateOf(false) }
     var order by rememberSaveable(history) { mutableStateOf(LibraryOrder.Recent) }
     var sorting by remember { mutableStateOf(false) }
-    val topics = remember(history, data, query, order, cached) { data.listTopics(history, query, order, cached) }
+    val sync by reader.favoriteSync.state.collectAsStateWithLifecycle()
+    LaunchedEffect(reader, history) { if (!history) reader.favoriteSync.refresh() }
+    val topics = remember(history, data, query, order, cached, sync.subset) {
+        data.listTopics(history, query, order, cached).filter { history || sync.subset?.contains(it.ref.id) != false }
+    }
+    val legacy = remember(data) { data.bookmarks.filter { it.ref.id !in data.confirmedBookmarks } }
     val selected = selection
     val editing = selected != null
     fun closeFilter() { query = ""; filtering = false }
@@ -141,7 +150,22 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
                 for (mode in LibraryOrder.entries) DropdownMenuItem({ Text(mode.label) }, { sorting = false; order = mode })
             }
         }
-        IconButton({ selection = emptySet() }, enabled = topics.isNotEmpty()) { Glyph(Symbol.Select, "批量移除", 21) }
+        if (!history && !filtering) IconButton({ reader.favoriteSync.refresh() }, enabled = !sync.busy) { Glyph(Symbol.Refresh, "同步收藏", 21) }
+        IconButton({ selection = emptySet() }, enabled = topics.isNotEmpty() && (history || !sync.busy)) { Glyph(Symbol.Select, "批量移除", 21) }
+    }
+    if (!history && !editing && !filtering && reader.viewer != null) {
+        if (sync.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (sync.problem != null) Text("同步未完成，已保留上次的收藏。", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            TabLabel("全部", sync.category == null) { reader.favoriteSync.refresh() }
+            for ((label, route) in sync.tabs) if (route.id != null) TabLabel(label, sync.category == route.id) { reader.favoriteSync.refresh(route.id) }
+            TextButton({ reader.composer.open(Target(Operation.Folder)) }, enabled = !sync.busy) { Text("新建分类") }
+        }
+        if (legacy.isNotEmpty() && sync.refreshed && sync.category == null) {
+            TextButton({ reader.favoriteSync.change(legacy, add = true) }, Modifier.padding(horizontal = 8.dp), enabled = !sync.busy) {
+                Text("将旧版的 ${legacy.size} 项收藏合并到论坛")
+            }
+        }
     }
     val state = if (history) visits else bookmarks
     var prior by remember(history) { mutableStateOf(query to order) }
@@ -183,8 +207,12 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
                         TextButton({ reader.resume(topic) }) { Glyph(Symbol.Read, size = 17); Spacer(Modifier.width(6.dp)); Text(if (id in data.positions) "继续阅读" else "打开主题") }
                         if (id in data.positions) TextButton({ reader.open(topic) }) { Text("从头阅读") }
                     }
-                    IconButton({ if (history) remove = setOf(id) else reader.toggle(topic) }) {
+                    if (!history && id in data.confirmedBookmarks) IconButton({ reader.composer.open(Target(Operation.Move, topic = topic.ref)) }, enabled = !sync.busy) {
+                        Glyph(Symbol.Folder, "移动分类", size = 19)
+                    }
+                    IconButton({ if (history) remove = setOf(id) else reader.toggle(topic) }, enabled = history || !sync.busy) {
                         if (history) Glyph(Symbol.Close, "删除这条历史", size = 19)
+                        else if (id !in data.confirmedBookmarks) Glyph(Symbol.Save, "合并到论坛", size = 19)
                         else Glyph(Symbol.Saved, "取消收藏", tint = colors.primary)
                     }
                 }
@@ -200,11 +228,11 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
             text = { Text(when {
                 clearing -> "同时删除全部续读位置、最远已读记录和最近访问的版块。保留收藏、固定版块、缓存和设置。"
                 history -> "同时删除对应的续读位置和最远已读记录。保留收藏、版块和缓存。"
-                else -> "只移除选中的本机收藏。保留历史、续读位置和缓存。"
+                else -> "所选收藏会从论坛和本机移除。保留历史、续读位置和缓存。"
             }) },
             dismissButton = { TextButton(::dismiss) { Text("取消") } },
             confirmButton = { TextButton({
-                if (history) library.forgetTopics(remove) else library.removeBookmarks(ids)
+                if (history) library.forgetTopics(remove) else reader.favoriteSync.change(topics.filter { it.ref.id in ids }, add = false)
                 selection = null
                 dismiss()
             }) { Text(when { clearing -> "确认清空"; history -> "确认删除"; else -> "确认移除" }) } })

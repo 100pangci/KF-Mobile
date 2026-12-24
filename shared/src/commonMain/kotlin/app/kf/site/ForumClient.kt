@@ -340,6 +340,7 @@ internal class ForumClient(
             Operation.Folder, Operation.Move, Operation.Favorite, Operation.Unfavorite -> {
                 val category = if (op == Operation.Move) draft.category.toLongOrNull() ?: return false else null
                 val favorites = communityPage(CommunityRoute(Section.Favorites, id = category))
+                if (category == null) prepared.verifiedFavorites = favorites
                 val present = favorites.rows.any { it.topic?.ref?.id == target.topic?.id }
                 when (op) {
                     Operation.Favorite -> present

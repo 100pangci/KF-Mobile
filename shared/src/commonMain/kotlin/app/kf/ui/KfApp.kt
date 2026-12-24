@@ -110,7 +110,7 @@ private fun ReaderShell(
         if (title == null) origin else origin.copy(title = title)
     }
     editor?.let { editing -> key(editing.draft.target.key) { EditorScreen(reader, editing, topic) } }
-    val selected = nav.topic?.let { topic -> favorites.any { it.ref.id == topic.ref.id } } ?: false
+    val selected = if (nav.topic == null) false else nav.topic.ref.id in reader.library.data.collectAsStateWithLifecycle().value.confirmedBookmarks
     CompositionLocalProvider(LocalReselect provides reselect) {
     Scaffold(
         modifier = Modifier.safeDrawingPadding(), contentWindowInsets = WindowInsets(0),
@@ -152,7 +152,7 @@ private fun ReaderShell(
                     else -> holder.SaveableStateProvider(nav.tab.name) {
                         when (nav.tab) {
                             Tab.Saved -> {
-                                if (slot == null) Text("本次登录未确认账号身份，收藏、历史和进度将在退出后清除。",
+                                if (slot == null) Text("本次登录未确认账号身份，暂时无法同步收藏。历史和进度将在退出后清除。",
                                     Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyMedium)
@@ -258,11 +258,15 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             IconButton({ reader.show(app.kf.domain.CommunityRoute(Section.Local, id = nav.board.id)) }) { Glyph(Symbol.Search, "版内搜索") }
         }
         if (nav.topic != null) {
+            val sync by reader.favoriteSync.state.collectAsStateWithLifecycle()
+            LaunchedEffect(reader, load.value != null) {
+                if (load.value != null && !sync.refreshed && sync.problem == null) reader.favoriteSync.refresh()
+            }
             val haptic = LocalHapticFeedback.current
             val scale by animateFloatAsState(if (saved) 1.09f else 1f)
-            IconButton({ reader.toggle(nav.topic); haptic.performHapticFeedback(HapticFeedbackType.ContextClick) }, Modifier.size(48.dp)) {
+            IconButton({ reader.toggle(nav.topic); haptic.performHapticFeedback(HapticFeedbackType.ContextClick) }, Modifier.size(48.dp), enabled = reader.viewer != null && !sync.busy) {
                 Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
-                    if (saved) Glyph(Symbol.Saved, "取消收藏", 22, colors.primary) else Glyph(Symbol.Save, "收藏到本机", 22)
+                    if (saved) Glyph(Symbol.Saved, "取消收藏", 22, colors.primary) else Glyph(Symbol.Save, "加入收藏", 22)
                 }
             }
             key(nav.step) { ReadingActions(reader, nav.topic, save) }
