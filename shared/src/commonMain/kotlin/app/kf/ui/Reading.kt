@@ -142,18 +142,20 @@ private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, by
                 onClickLabel = if (member != null) "查看用户主页" else "楼层操作", onClick = {
                     if (member != null) reader.show(CommunityRoute(Section.Member, member)) else menu = true
                 }).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                Avatar(post.author, 36)
-                Column(Modifier.padding(start = 10.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(post.author ?: "佚名", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall,
+                val showAvatar = LocalDensity.current.fontScale < 1.7f
+                if (showAvatar) Avatar(post.author, 36)
+                Column(Modifier.padding(start = if (showAvatar) 10.dp else 0.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(post.author ?: "佚名", Modifier.weight(1f, fill = false).semantics { heading() }, style = MaterialTheme.typography.titleSmall,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (byOriginal || post.id == PostId.Original || post.number == 0) Text("楼主",
                             Modifier.background(colors.primaryContainer, MaterialTheme.shapes.extraSmall).padding(horizontal = 5.dp, vertical = 1.dp),
                             style = MaterialTheme.typography.labelSmall, color = colors.onPrimaryContainer)
                     }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         post.number?.takeIf { it > 0 }?.let { Text("$it 楼", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
-                        post.time?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
+                        post.time?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis) }
                     }
                 }
             }

@@ -17,10 +17,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,9 +78,14 @@ private val shapes = Shapes(RoundedCornerShape(4.dp), RoundedCornerShape(7.dp), 
 
 @Composable
 internal fun Theme(system: ColorScheme?, content: @Composable () -> Unit) {
-    MaterialExpressiveTheme(colorScheme = system ?: if (LocalAppearance.current.isDark()) night else day,
-        typography = typeScale, shapes = shapes, content = content)
+    val initials = rememberTextMeasurer(cacheSize = 48)
+    CompositionLocalProvider(LocalInitials provides initials) {
+        MaterialExpressiveTheme(colorScheme = system ?: if (LocalAppearance.current.isDark()) night else day,
+            typography = typeScale, shapes = shapes, content = content)
+    }
 }
+
+private val LocalInitials = staticCompositionLocalOf<TextMeasurer> { error("Theme is required") }
 
 // Derived only from the visible label. The tint is decorative and never used as an identity key.
 @Composable
@@ -91,18 +98,22 @@ internal fun Avatar(name: String?, size: Int = 36, mark: Symbol? = null) {
         3 -> c.warning
         else -> if (c.surface.luminance() > .5f) Color(0xFF73508D) else Color(0xFFD8B3F7)
     }
-    val initial = name?.trim()?.firstOrNull()?.takeIf { it.isLetterOrDigit() }
-    Box(Modifier.size(size.dp).clearAndSetSemantics { }.background(ink.copy(.115f), CircleShape)
+    val initial = if (mark == null) name?.trim()?.firstOrNull()?.takeIf { it.isLetterOrDigit() } else null
+    val measurer = LocalInitials.current
+    Box(Modifier.size(size.dp).clearAndSetSemantics { }
         .drawWithCache {
             val radius = this.size.width / 2
+            val glyph = initial?.let {
+                measurer.measure(it.uppercase(), style = TextStyle(fontWeight = FontWeight.Bold, fontSize = (radius * .90f).toSp()), maxLines = 1)
+            }
             onDrawBehind {
+                drawCircle(ink.copy(.115f), radius)
                 drawCircle(ink.copy(.09f), radius * .36f, Offset(radius * 1.35f, radius * .51f))
                 drawCircle(ink.copy(.13f), radius * .12f, Offset(radius * .44f, radius * 1.51f))
+                if (glyph != null) drawText(glyph, color = ink, topLeft = Offset(radius - glyph.size.width / 2f, radius - glyph.size.height / 2f))
             }
         }, contentAlignment = Alignment.Center) {
         if (mark != null || initial == null) Glyph(mark ?: Symbol.User, size = size / 2, tint = ink)
-        else Text(initial.uppercase(), color = ink, fontWeight = FontWeight.Bold,
-            fontSize = with(LocalDensity.current) { (size * .45f).dp.toSp() }, maxLines = 1)
     }
 }
 

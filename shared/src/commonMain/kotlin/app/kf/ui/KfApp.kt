@@ -208,6 +208,7 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             }
         } else IconButton(reader::back, Modifier.size(48.dp)) { Glyph(Symbol.Back, "返回") }
         val title = when {
+            nav.topic != null && compact -> nav.topic.title
             nav.topic != null -> (load.value as? app.kf.domain.ForumPage.Reading)?.board ?: nav.board?.title ?: nav.topic.category ?: "阅读"
             nav.board != null -> nav.board.title
             nav.tab == Tab.Feed -> "绯月"
@@ -218,8 +219,9 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
         }
         val retry = !nav.atRoot && load.value != null && load.problem != null
         val paged = !nav.atRoot && (load.focus > 1 || load.next != null || load.pages.size > 1)
-        if (!retry && !compact && !(paged && nav.topic != null && largeText)) {
-            Text(title, Modifier.weight(1f).then(if (!root) Modifier.arrive(title) else Modifier), fontWeight = FontWeight.SemiBold, fontSize = if (nav.atRoot) 21.sp else 18.sp,
+        if (!retry && !(paged && nav.topic != null && largeText)) {
+            Text(title, Modifier.weight(1f).then(if (!root && nav.topic == null) Modifier.arrive(title) else Modifier), fontWeight = FontWeight.SemiBold,
+                fontSize = if (nav.atRoot) 21.sp else if (compact) 15.sp else 18.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         } else if (!retry) Spacer(Modifier.weight(1f))
         if (retry) {
