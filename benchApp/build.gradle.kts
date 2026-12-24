@@ -8,8 +8,9 @@ plugins {
 
 val target = providers.gradleProperty("kfBenchmark").get()
 val legacy = target == "v1"
-val pinnedReader = target in setOf("baseline2", "baseline3", "baseline4")
+val pinnedReader = target in setOf("baseline2", "baseline3", "baseline4", "baseline5")
 val baseline = when (target) {
+    "baseline5" -> "1b07d0742e3b4ed4ce96a855876b94fe09da5133"
     "baseline4" -> "13ae43eab3e0732bfb8071d91cf1db2ec9c6c9f1"
     "baseline3" -> "4708c968543ec54ada76cfc91a69b1b57754347c"
     "baseline2" -> "68e138b299539cc26112c2d47eecb32f70370d7b"
@@ -76,7 +77,8 @@ android {
             "v1" -> 1
             "v3", "baseline3" -> 3
             "v4", "baseline4" -> 4
-            "v5" -> 5
+            "v5", "baseline5" -> 5
+            "v6" -> 6
             else -> 2
         }
         versionName = "0.$versionCode.0-bench"

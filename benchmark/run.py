@@ -40,7 +40,9 @@ def check_memory(samples):
     return values
 
 
-def versions_for(reader_upgrade=False, ui_upgrade=False, release_upgrade=False):
+def versions_for(reader_upgrade=False, ui_upgrade=False, release_upgrade=False, v12=False):
+    if v12:
+        return {5: "baseline5", 6: "v6"}
     if release_upgrade:
         return {4: "baseline4", 5: "v5"}
     if ui_upgrade:
@@ -48,13 +50,13 @@ def versions_for(reader_upgrade=False, ui_upgrade=False, release_upgrade=False):
     return {2: "baseline2", 3: "v3"} if reader_upgrade else {1: "v1", 2: "v2"}
 
 
-def build(folder, offline, reader_upgrade=False, ui_upgrade=False, release_upgrade=False):
+def build(folder, offline, reader_upgrade=False, ui_upgrade=False, release_upgrade=False, v12=False):
     wrapper = [ROOT / "gradlew.bat"] if os.name == "nt" else ["sh", "gradlew"]
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools" / "37.0.0"
     aapt = tools / ("aapt2.exe" if os.name == "nt" else "aapt2")
     signer = tools / ("apksigner.bat" if os.name == "nt" else "apksigner")
     certificates = set()
-    versions = versions_for(reader_upgrade, ui_upgrade, release_upgrade)
+    versions = versions_for(reader_upgrade, ui_upgrade, release_upgrade, v12)
     for version, source in versions.items():
         print(f"Building v{version}", flush=True)
         args = [*wrapper, "--no-daemon", "-Pkotlin.compiler.execution.strategy=in-process", "--console=plain", "--quiet",
@@ -147,8 +149,8 @@ class Device:
             finally:
                 self.shell("rm", "-f", remote)
 
-    def run(self, reader_upgrade=False, ui_upgrade=False, release_upgrade=False, *, new_first=False):
-        old, new = (f"v{i}" for i in versions_for(reader_upgrade, ui_upgrade, release_upgrade))
+    def run(self, reader_upgrade=False, ui_upgrade=False, release_upgrade=False, v12=False, *, new_first=False):
+        old, new = (f"v{i}" for i in versions_for(reader_upgrade, ui_upgrade, release_upgrade, v12))
         installed = self.shell("pm", "list", "packages", "app.kf").splitlines()
         if any(f"package:{pkg}" in installed for pkg in (TARGET, TEST)):
             raise RuntimeError(f"Remove the previous isolated test packages {TARGET} and {TEST} before measuring")
@@ -190,6 +192,7 @@ if __name__ == "__main__":
     upgrade.add_argument("--reader-upgrade", action="store_true", help="Compare pinned v0.2 with the workspace")
     upgrade.add_argument("--ui-upgrade", action="store_true", help="Compare pinned v0.3 with the workspace")
     upgrade.add_argument("--release-upgrade", action="store_true", help="Compare pinned v1.0.0 sources with the workspace")
+    upgrade.add_argument("--v12", action="store_true", help="Compare pinned v1.1.0 sources with the workspace")
     parser.add_argument("--new-first", action="store_true", help="Measure the workspace first, then run the old-to-new upgrade check")
     parser.add_argument("--heaps", action="store_true", help="Capture post-GC heaps on supported test systems")
     options = parser.parse_args()
@@ -197,5 +200,5 @@ if __name__ == "__main__":
     folder.mkdir(parents=True)
     print(folder, flush=True)
     device = Device(options.serial, folder, options.heaps)
-    build(folder, options.offline, options.reader_upgrade, options.ui_upgrade, options.release_upgrade)
-    device.run(options.reader_upgrade, options.ui_upgrade, options.release_upgrade, new_first=options.new_first)
+    build(folder, options.offline, options.reader_upgrade, options.ui_upgrade, options.release_upgrade, options.v12)
+    device.run(options.reader_upgrade, options.ui_upgrade, options.release_upgrade, options.v12, new_first=options.new_first)
