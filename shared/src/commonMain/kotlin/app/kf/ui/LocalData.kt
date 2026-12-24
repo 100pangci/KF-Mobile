@@ -1,11 +1,12 @@
 package app.kf.ui
 
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import app.kf.presentation.AppState
 
 internal enum class LocalAction(val label: String) {
@@ -26,10 +27,14 @@ internal fun ConfirmLocalAction(
             else (if (active) "将退出登录并清除缓存。" else "") +
                 "永久删除${slot.accountLabel()} 的收藏、历史、草稿、待核对操作、进度、固定和最近访问的版块及账号偏好。设备外观保留。不会更改论坛账号，此操作无法撤销。"
     }
-    AlertDialog(onDismissRequest = dismiss, title = { Text("${action.label}？") }, text = { Text(explanation, Modifier.verticalScroll(rememberScrollState())) },
+    val destructive = action == LocalAction.Delete
+    AlertDialog(onDismissRequest = dismiss, title = { Text("${action.label}？") },
+        icon = { Glyph(if (destructive) Symbol.Warning else Symbol.Shield, tint = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) },
+        text = { Text(explanation, Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
-            TextButton(confirm) {
-                if (action == LocalAction.Delete) Text("永久删除", color = MaterialTheme.colorScheme.error)
+            Button(confirm, colors = if (destructive) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error,
+                contentColor = MaterialTheme.colorScheme.onError) else ButtonDefaults.buttonColors()) {
+                if (destructive) Text("永久删除")
                 else Text(if (action == LocalAction.Cache) "清理" else "退出")
             }
         }, dismissButton = { TextButton(dismiss) { Text("取消") } })
@@ -39,7 +44,7 @@ internal fun ConfirmLocalAction(
 internal fun AccountManager(state: AppState.SignIn, delete: (String?) -> Unit) {
     var open by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<String?>(null) }
-    TextButton({ open = true }, enabled = !state.busy) { Text("管理本机数据") }
+    TextButton({ open = true }, enabled = !state.busy) { Glyph(Symbol.Folder, size = 18); Spacer(Modifier.width(8.dp)); Text("管理本机数据") }
     if (!open) return
     val choice = selected
     if (choice != null) {
@@ -51,7 +56,9 @@ internal fun AccountManager(state: AppState.SignIn, delete: (String?) -> Unit) {
     } else AlertDialog(onDismissRequest = { open = false }, title = { Text("管理本机数据") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             Text("选择要删除的本机记录。登录后可在「更多」中核对账号编号。")
-            for (slot in state.accounts) TextButton({ selected = slot }) { Text(slot.accountLabel()) }
+            for (slot in state.accounts) OutlinedButton({ selected = slot }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                Text(slot.accountLabel(), Modifier.weight(1f)); Glyph(Symbol.Next, size = 16)
+            }
             if (state.isolated) TextButton({ selected = "" }) { Text("已隔离的旧版数据") }
         }
     }, confirmButton = { TextButton({ open = false }) { Text("关闭") } })

@@ -41,7 +41,7 @@ internal fun growthPage(doc: Document): CommunityPage {
     val stats = root.children().firstOrNull { it.tagName() == "div" }?.children() ?: ForumParser.fail(doc)
     val rows = root.select(".gro_divlv,.gro_divhui").map { Entry(it.text()) }.toMutableList()
     for ((target, link) in doc.rewardLinks()) {
-        if (target.operation == Claim) rows.add(0, Entry(link.text(), actions = listOf(target)))
+        if (target.operation == Claim) rows.add(0, Entry(link.text().removeSuffix("请点击这里").trimEnd(), actions = listOf(target)))
         else {
             val color = colorStyle.matchEntire(link.attr("style"))!!.groupValues[1]
             rows.add(Entry("颜色 ${target.item} · #$color", actions = listOf(target), color = color.toInt(16)))
@@ -117,7 +117,11 @@ internal fun gamePage(doc: Document, section: Section): CommunityPage {
                 val cells = row.cells()
                 if (cells.isEmpty()) continue
                 val actions = row.select("a[onclick]").mapNotNull { it.command() }.filter { it.operation.activity == section }
-                if (boxes.isNotEmpty() && boxes.first().parent() === row && openable.isNotEmpty()) {
+                if (section == Shop && cells.map { it.text() } == listOf("物品", "标价", "购买", "说明")) continue
+                if (section == Shop && cells.size == 4 && actions.singleOrNull()?.operation == BuyItem &&
+                    cells[2].selectFirst("a[onclick]")?.command() == actions.single() && cells[0].text().isNotBlank()) {
+                    add(Entry(cells[0].text(), cells[3].text(), actions = actions, priceLabel = cells[1].text().ifBlank { null }))
+                } else if (boxes.isNotEmpty() && boxes.first().parent() === row && openable.isNotEmpty()) {
                     boxes.forEachIndexed { index, box -> if (index !in openable && box.text().isNotBlank()) add(Entry(box.text())) }
                 } else if (actions.isNotEmpty() && actions.all { it.operation == OpenBox }) {
                     for (action in actions) {

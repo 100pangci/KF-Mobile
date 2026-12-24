@@ -8,6 +8,13 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class BodyParserTest {
+    @Test fun preformattedAndNestedEmphasisRespectVisibilityAndOldRecords() {
+        val blocks = parse("<b>粗<i>斜</i></b><code>id</code><pre>  x<br>    y<span hidden>secret</span></pre>")
+        val emphasis = assertIs<Block.Text>(blocks.first())
+        assertTrue(emphasis.spans[1].italic && emphasis.spans[1].bold && emphasis.spans[2].code)
+        assertEquals(Block.Text("  x\n    y", preformatted = true), blocks.last())
+        assertEquals(Block.Text("旧帖"), Json.decodeFromString<Block.Text>("""{"value":"旧帖"}"""))
+    }
     private fun parse(html: String) = bodyBlocks(Ksoup.parse("<main>$html</main>").selectFirst("main")!!)
 
     @Test fun mixedParagraphHasStableOffsetsAndCopyOrder() {

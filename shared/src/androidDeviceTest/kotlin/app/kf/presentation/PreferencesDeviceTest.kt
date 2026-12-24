@@ -10,13 +10,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import app.kf.data.*
 import app.kf.domain.*
+import app.kf.domain.Target
 import app.kf.ui.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
@@ -37,9 +40,17 @@ class PreferencesDeviceTest {
 
     @After fun close() { store.write(original); forum.close() }
 
-    private fun start(narrow: Boolean = false): Reader {
+    private fun start(narrow: Boolean = false, resume: ReadingPosition? = null): Reader {
         val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
         store.write(Appearance())
+        if (resume != null) {
+            // Seed before the first layout. Adding history above a visible feed preserves its scroll anchor.
+            ui.runOnUiThread {
+                reader.library.observed(forum.topic, resume)
+                reader.library.flush()
+            }
+            ui.waitUntil(10_000) { reader.library.data.value.positions[forum.topic.ref.id]?.floor == resume.floor }
+        }
         ui.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides if (narrow) Density(density.density, 2f) else density) {
@@ -175,7 +186,7 @@ class PreferencesDeviceTest {
             }
         }
         ui.waitUntil(10_000) { data.value.history.size == 3 }
-        text("收藏").performClick()
+        icon("收藏").performClick()
         for (history in listOf(false, true)) {
             if (history) text("阅读历史").performClick()
             icon("排序").performClick()
@@ -199,6 +210,37 @@ class PreferencesDeviceTest {
         text("确认清空").performClick()
         ui.waitUntil(10_000) { data.value.positions.isEmpty() }
         assertEquals(1, data.value.bookmarks.size)
+    }
+
+    @Test fun resumeShowsTheWholeOfflineStatusAt320DpWithDoubleFontSize() {
+        start(narrow = true, resume = ReadingPosition(11, 328, 0, 0, 0))
+        text("继续阅读").assertIsDisplayed()
+        val layouts = mutableListOf<TextLayoutResult>()
+        val status = ui.onNodeWithText("第 11 页需联网", substring = true, useUnmergedTree = true)
+        status.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+        val layout = layouts.single()
+        assertTrue("上次读到第 328 楼" in layout.layoutInput.text.text)
+        assertFalse(layout.hasVisualOverflow)
+        assertFalse(layout.isLineEllipsized(layout.lineCount - 1))
+        assertTrue(forum.readRequests.isEmpty())
+    }
+
+    @Test fun savingAQuickReplyWithDoubleFontSizeKeepsTheInputInPlace() {
+        forum.community = true
+        val reader = start(narrow = true)
+        ui.runOnIdle { reader.composer.open(Target(Operation.Reply, 1, TopicRef(4, "media"))) }
+        ui.waitUntil(12_000) { reader.composer.state.value?.defaults != null }
+        val body = text("正文")
+        fun top() = body.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+        val before = top()
+        body.performTextInput("晚风")
+        ui.waitUntil(10_000) { reader.composer.state.value?.saved == true }
+        text("回复").assertIsDisplayed()
+        val status = ui.onNodeWithText("草稿已存", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
+        assertEquals(status.size.height.toFloat(), status.boundsInRoot.height, 1f)
+        assertEquals(before, top(), 1f)
+        assertEquals("晚风", reader.library.data.value.drafts.single().body)
+        assertEquals(0, forum.submissions.get())
     }
 
     @Test fun skeletonOnlyOnFirstLoadAndCompactBarRetainsActionsOnNarrowDisplay() {

@@ -4,6 +4,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
@@ -25,6 +29,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -94,6 +99,7 @@ internal class ReadingMedia(val reader: Reader, client: Lazy<HttpClient>, val po
     }
 
     fun update(rows: List<PageRow<Post>>) {
+        if (posts === rows) return
         posts = rows
         if (changes.isEmpty() && preview == null) return
         val folds = mutableListOf<Block.Fold>()
@@ -122,7 +128,9 @@ internal fun rememberMedia(reader: Reader, rows: List<PageRow<Post>>): ReadingMe
     DisposableEffect(client) { onDispose { if (client.isInitialized()) client.value.close() } }
     val policy by reader.library.imagePolicy.collectAsStateWithLifecycle()
     val media = remember(reader, client, policy) { ReadingMedia(reader, client, policy) }
-    LaunchedEffect(media, rows) { media.update(rows) }
+    // Cache validation can deliver equal content in a new object graph. The gallery and
+    // fold state distinguish duplicate URLs by block identity, so commit the rendered rows.
+    SideEffect { media.update(rows) }
     return media
 }
 
@@ -169,9 +177,14 @@ private fun LoadButton(picture: Block.Picture, modifier: Modifier, load: () -> U
     else Row(modifier.clickable(onClick = load).heightIn(min = 58.dp).padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Glyph(Symbol.Picture, size = 21, tint = MaterialTheme.colorScheme.primary)
-        Text("加载图片", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-        Text(host, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (LocalDensity.current.fontScale >= 1.5f) Column(Modifier.weight(1f)) {
+            Text("加载图片", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+            Text(host, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text("加载图片", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+            Text(host, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -202,13 +215,41 @@ private fun LoadImage(picture: Block.Picture, media: ReadingMedia, display: @Com
 
 @Composable
 internal fun Gallery(preview: Preview, media: ReadingMedia, close: () -> Unit) {
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    var closing by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = { closing = true }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val pager = rememberPagerState(initialPage = preview.start) { preview.pictures.size }
         val scope = rememberCoroutineScope()
         val current = pager.settledPage
         var zoom by remember(current) { mutableFloatStateOf(1f) }
         var ready by remember(current) { mutableStateOf(false) }
-        Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
+        val reveal = remember { Animatable(0f) }
+        fun exit() { closing = true }
+        LaunchedEffect(closing) {
+            reveal.animateTo(if (closing) 0f else 1f, tween(if (closing) 135 else 185))
+            if (closing) close()
+        }
+        val threshold = with(LocalDensity.current) { 112.dp.toPx() }
+        var drag by remember { mutableFloatStateOf(0f) }
+        var dragging by remember { mutableStateOf(false) }
+        val distance by animateFloatAsState(drag, tween(if (dragging) 0 else 160))
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            val fraction = (distance / (threshold * 2)).coerceIn(0f, 1f)
+            alpha = (1f - fraction * .5f) * reveal.value
+            scaleX = .92f + .08f * reveal.value - fraction * .12f
+            scaleY = scaleX
+            translationY = distance
+        }.background(Color.Black).safeDrawingPadding().pointerInput(zoom == 1f, threshold) {
+            if (zoom == 1f) detectVerticalDragGestures(
+                onDragStart = { dragging = true },
+                onDragCancel = { dragging = false; drag = 0f },
+                onDragEnd = { dragging = false; if (drag > threshold) exit() else drag = 0f },
+            ) { change, dy ->
+                if (!pager.isScrollInProgress) {
+                    change.consume()
+                    drag = (drag + dy).coerceAtLeast(0f)
+                }
+            }
+        }) {
             HorizontalPager(pager, Modifier.fillMaxSize(), userScrollEnabled = zoom == 1f) { index ->
                 // Pager can compose both neighbors before a swipe settles. Only the selected
                 // page may construct an image request, with its own explicit grant.
@@ -229,11 +270,15 @@ internal fun Gallery(preview: Preview, media: ReadingMedia, close: () -> Unit) {
                         else -> LoadButton(picture, Modifier.padding(24.dp).widthIn(max = 360.dp)
                             .clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surface)) { requested = true }
                     }
+                } else {
+                    val image = preview.loaded(index) ?: media.displayed(preview.pictures[index])
+                    if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Glyph(Symbol.Picture, size = 36, tint = Color.Gray) }
                 }
             }
             Row(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .55f)).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                IconButton(close) { Glyph(Symbol.Close, "关闭预览", tint = Color.White) }
+                IconButton(::exit) { Glyph(Symbol.Close, "关闭预览", tint = Color.White) }
                 Text("${current + 1} / ${preview.pictures.size}", Modifier.weight(1f), color = Color.White)
                 if (ready) SaveFile(preview.pictures[current].source, gallery = true)
                 if (ready) TextButton({ zoom = if (zoom > 1f) 1f else 2f }) {
@@ -241,7 +286,7 @@ internal fun Gallery(preview: Preview, media: ReadingMedia, close: () -> Unit) {
                 }
             }
             if (preview.pictures.size > 1) Row(Modifier.align(Alignment.BottomCenter).padding(12.dp)
-                .clip(MaterialTheme.shapes.extraLarge).background(Color.Black.copy(alpha = .6f))) {
+                .clip(MaterialTheme.shapes.large).background(Color(0xCC262630))) {
                 for (delta in listOf(-1, 1)) {
                     val target = current + delta
                     val enabled = target in preview.pictures.indices
@@ -259,20 +304,25 @@ internal fun Gallery(preview: Preview, media: ReadingMedia, close: () -> Unit) {
 private fun ZoomImage(painter: Painter, zoom: Float, change: (Float) -> Unit) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    val transform = rememberTransformableState { centroid, factor, pan, _ ->
-        val next = (zoom * factor).coerceIn(1f, 5f)
+    val image = painter.intrinsicSize
+    val fit = if (size.width <= 0 || size.height <= 0) 1f else minOf(size.width / image.width, size.height / image.height)
+    val fillWidth = (size.width / (image.width * fit)).coerceIn(1f, 16f)
+    fun transformTo(next: Float, centroid: Offset, pan: Offset) {
         val origin = if (centroid.isSpecified) centroid - Offset(size.width / 2f, size.height / 2f) else Offset.Zero
         val shifted = origin + (offset - origin) * (next / zoom) + pan
-        val image = painter.intrinsicSize
-        val fit = minOf(size.width / image.width, size.height / image.height)
         val x = (image.width * fit * next - size.width).coerceAtLeast(0f) / 2f
         val y = (image.height * fit * next - size.height).coerceAtLeast(0f) / 2f
         offset = Offset(shifted.x.coerceIn(-x, x), shifted.y.coerceIn(-y, y))
         change(next)
     }
-    LaunchedEffect(zoom) { if (zoom == 1f) offset = Offset.Zero }
+    val transform = rememberTransformableState { centroid, factor, pan, _ ->
+        transformTo((zoom * factor).coerceIn(1f, maxOf(5f, fillWidth)), centroid, pan)
+    }
+    LaunchedEffect(zoom, size) { if (zoom == 1f) offset = Offset.Zero }
     Image(painter, "大图", Modifier.fillMaxSize().onSizeChanged { size = it }
-        .pointerInput(zoom) { detectTapGestures(onDoubleTap = { change(if (zoom > 1f) 1f else 2f) }) }
+        .pointerInput(zoom, size) { detectTapGestures(onDoubleTap = {
+            transformTo(if (zoom > 1f) 1f else maxOf(2f, fillWidth), it, Offset.Zero)
+        }) }
         .transformable(transform, canPan = { zoom > 1f })
         .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = offset.x, translationY = offset.y),
         contentScale = ContentScale.Fit)

@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,18 +40,16 @@ private fun ago(timestamp: Long): String {
     }
 }
 
-private fun progress(topic: Topic, data: AccountData, cache: CachedPages): String {
+private fun progress(topic: Topic, data: AccountData, cache: CachedPages, separateAvailability: Boolean = false): String {
     val id = topic.ref.id
     val position = data.positions[id]
     val target = position?.page ?: 1
-    return buildList {
-        if (position != null) {
-            add("上次读到${position.label()}")
-            data.furthest[id]?.takeIf { it.label() != position.label() }?.let { add("最远${it.label()}") }
-            add(ago(position.updatedAt))
-        }
-        add("第 $target 页" + if (cache.includes(id, target)) "可离线阅读" else "需联网")
-    }.joinToString("  ·  ")
+    val availability = "第 $target 页" + if (cache.includes(id, target)) "可离线阅读" else "需联网"
+    if (position == null) return availability
+    val lastRead = listOfNotNull("上次读到${position.label()}",
+        data.furthest[id]?.takeIf { it.label() != position.label() }?.let { "最远${it.label()}" },
+        ago(position.updatedAt)).joinToString("  ·  ")
+    return lastRead + (if (separateAvailability) "\n" else "  ·  ") + availability
 }
 
 @Composable
@@ -59,15 +58,24 @@ internal fun ContinueReading(reader: Reader) {
     val cached by reader.cached.collectAsStateWithLifecycle()
     val topic = data.history.firstOrNull { it.topic.ref.id in data.positions }?.topic ?: return
     val colors = MaterialTheme.colorScheme
-    Surface(onClick = { reader.resume(topic) }, shape = MaterialTheme.shapes.large,
-        color = colors.primaryContainer, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("继续阅读", color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelLarge)
-                Text(topic.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(progress(topic, data, cached), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    val large = LocalDensity.current.fontScale > 1.3f
+    Surface(onClick = { reader.resume(topic) }, shape = MaterialTheme.shapes.medium,
+        color = colors.surfaceContainerLow, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!large) {
+                Glyph(Symbol.Read, size = 21, tint = colors.primary)
+                Spacer(Modifier.width(12.dp))
             }
-            Glyph(Symbol.Next, size = 19)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("继续阅读", color = colors.primary, style = MaterialTheme.typography.labelMedium)
+                    Text(topic.title, Modifier.padding(start = 9.dp), style = MaterialTheme.typography.titleSmall,
+                        maxLines = if (large) 2 else 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(progress(topic, data, cached, separateAvailability = large), color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (!large) Glyph(Symbol.Next, size = 19)
         }
     }
 }
@@ -77,7 +85,12 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
     val library = reader.library
     val data by library.data.collectAsStateWithLifecycle()
     val cached by reader.cached.collectAsStateWithLifecycle()
-    var history by rememberSaveable { mutableStateOf(false) }
+    var history by rememberSaveable(reader.libraryVisit) { mutableStateOf(reader.historyFirst) }
+    var visit by rememberSaveable { mutableIntStateOf(reader.libraryVisit) }
+    if (visit != reader.libraryVisit) {
+        history = reader.historyFirst
+        visit = reader.libraryVisit
+    }
     val bookmarks = rememberLazyListState()
     val visits = rememberLazyListState()
     var remove by remember { mutableStateOf<Set<Long>?>(null) }
@@ -109,12 +122,12 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
             placeholder = { Text("标题、作者或来源") },
             trailingIcon = { IconButton(::closeFilter) { Glyph(Symbol.Close, "退出筛选") } })
     } else {
-        SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             listOf("我的收藏", "阅读历史").forEachIndexed { index, label ->
-                SegmentedButton(selected = history == (index == 1), onClick = { history = index == 1 },
-                    shape = SegmentedButtonDefaults.itemShape(index, 2), icon = {}) { Text(label) }
+                TabLabel(label, history == (index == 1)) { history = index == 1 }
             }
         }
+        HorizontalDivider(thickness = .5.dp)
     }
     if (!editing) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -140,15 +153,16 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
         if (history && !editing && !filtering) item("recording") {
             val recording = data.preferences.recordHistory
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton({ library.setRecording(!recording) }) { Text(if (recording) "暂停记录" else "恢复记录") }
+                TextButton({ library.setRecording(!recording) }) { Glyph(if (recording) Symbol.Hide else Symbol.History, size = 18); Spacer(Modifier.width(6.dp)); Text(if (recording) "暂停记录" else "恢复记录") }
                 Spacer(Modifier.weight(1f))
-                TextButton({ clearing = true }, enabled = data.history.isNotEmpty() || data.positions.isNotEmpty() || data.recentBoards.isNotEmpty()) { Text("清空历史") }
+                TextButton({ clearing = true }, enabled = data.history.isNotEmpty() || data.positions.isNotEmpty() || data.recentBoards.isNotEmpty(),
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text("清空历史") }
             }
             if (!recording) Text("已暂停记录，历史、阅读进度和最近访问的版块都不会更新。", Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
                 color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         if (topics.isEmpty()) item {
-            Hint(when { query.isNotBlank() -> "没有匹配的主题"; history -> "暂无阅读历史"; else -> "阅读主题时，点右上角的书签即可收藏" })
+            EmptyState(if (history) Symbol.History else Symbol.Save, when { query.isNotBlank() -> "没有匹配的主题"; history -> "暂无阅读历史"; else -> "阅读主题时，点右上角的书签即可收藏" })
         }
         items(topics, key = { it.ref.id }) { topic ->
             val id = topic.ref.id
@@ -166,7 +180,7 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 if (!editing) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     FlowRow(Modifier.weight(1f)) {
-                        TextButton({ reader.resume(topic) }) { Text(if (id in data.positions) "继续阅读" else "打开主题") }
+                        TextButton({ reader.resume(topic) }) { Glyph(Symbol.Read, size = 17); Spacer(Modifier.width(6.dp)); Text(if (id in data.positions) "继续阅读" else "打开主题") }
                         if (id in data.positions) TextButton({ reader.open(topic) }) { Text("从头阅读") }
                     }
                     IconButton({ if (history) remove = setOf(id) else reader.toggle(topic) }) {

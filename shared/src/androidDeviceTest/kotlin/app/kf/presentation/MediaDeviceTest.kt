@@ -23,6 +23,7 @@ import app.kf.ui.KfApp
 import app.kf.ui.ExportFile
 import app.kf.ui.LocalExport
 import app.kf.ui.LocalMediaClient
+import app.kf.ui.LocalShare
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -38,12 +39,12 @@ class MediaDeviceTest {
 
     @After fun close() = forum.close()
 
-    private fun start(narrow: Boolean = false, export: ExportFile? = null): Reader {
+    private fun start(narrow: Boolean = false, share: ((String) -> Unit)? = null, export: ExportFile? = null): Reader {
         val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
         ui.setContent {
             host = LocalView.current
             val density = LocalDensity.current
-            CompositionLocalProvider(LocalMediaClient provides images.client, LocalExport provides export,
+            CompositionLocalProvider(LocalMediaClient provides images.client, LocalExport provides export, LocalShare provides share,
                 LocalDensity provides if (narrow) Density(density.density, 2f) else density) {
                 Box(if (narrow) Modifier.width(320.dp) else Modifier) { KfApp(forum.model, handleBack = { _, _ -> }) }
             }
@@ -65,6 +66,83 @@ class MediaDeviceTest {
     }
 
     private fun external() = images.paths.filterNot { it.startsWith("/000/post/") }
+
+    @Test fun longPressSharesOnlyTheVisibleFloorTextWithoutFollowingLinks() {
+        val shared = mutableListOf<String>()
+        val reader = start(share = { shared.add(it) })
+        val session = reader.journey.session
+        val calls = forum.readRequests.toList()
+        val author = ui.onNodeWithText("远山")
+        val y = author.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+        author.performTouchInput { longClick() }
+        ui.onNodeWithText("分享本楼文字").assertIsDisplayed().performClick()
+        ui.waitForIdle()
+        val text = shared.single()
+        assertTrue(text.startsWith("山间的傍晚\n沿着山脊走到日落"))
+        assertTrue("[表情][表情]" in text && "[图片]" in text && "拍摄笔记" in text)
+        for (hidden in listOf("慢快门", "不可见", "喜欢第一张", "https://", "sf=")) assertFalse(hidden in text)
+        assertSame(session, reader.journey.session)
+        assertEquals(y, author.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y, 1f)
+        assertEquals(calls, forum.readRequests.toList())
+        assertTrue(external().isEmpty())
+    }
+
+    @Test fun tappingAnInlinePhotoAfterResumeAndRevalidationOpensTheSelectedOccurrence() {
+        forum.customPage = { _, _ -> MEDIA_PAGE.replace("retry.png", "dusk.png") }
+        val reader = start()
+        ui.waitUntil(10_000) { reader.journey.session?.last != null }
+        ui.runOnIdle { reader.back() }
+        ui.waitUntil(10_000) { 2L in reader.library.data.value.positions }
+        val count = forum.readRequests.size
+        ui.runOnIdle { reader.resume(forum.topic) }
+        ui.waitUntil(10_000) { forum.readRequests.size > count && !reader.reading.state.value.busy }
+        ui.onAllNodesWithText("加载图片")[1].performScrollTo().performClick()
+        waitFor(hasContentDescription("预览图片"))
+        ui.onNodeWithContentDescription("预览图片").performScrollTo().performTouchInput { click() }
+        ui.onNodeWithText("2 / 3").assertIsDisplayed()
+        ui.onNodeWithContentDescription("上一张").performClick()
+        ui.onNodeWithText("1 / 3").assertIsDisplayed()
+        ui.onNode(hasAnyAncestor(isDialog()) and hasText("加载图片")).assertIsDisplayed()
+        ui.onNodeWithContentDescription("关闭预览").performClick()
+        assertEquals(listOf("/dusk.png"), external())
+        assertFalse(images.receivedCredentials)
+    }
+
+    @Test fun draggingDownAtFitClosesOnlyTheGalleryAndKeepsTheAnchor() {
+        val reader = start()
+        ui.onAllNodesWithText("加载图片")[0].performClick()
+        waitFor(hasContentDescription("预览图片"))
+        val anchor = ui.onNodeWithText("第一张 · 暮色").fetchSemanticsNode().positionInRoot.y
+        ui.onNodeWithContentDescription("预览图片").performClick()
+        val image = ui.onNodeWithContentDescription("大图")
+        image.performTouchInput { doubleClick() }
+        image.performTouchInput { swipeDown() }
+        ui.onNodeWithText("200%").assertIsDisplayed().performClick()
+        image.performTouchInput { swipeDown() }
+        ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("大图").fetchSemanticsNodes().isEmpty() }
+        assertEquals(anchor, ui.onNodeWithText("第一张 · 暮色").fetchSemanticsNode().positionInRoot.y)
+        assertEquals(listOf("/dusk.png"), external())
+        assertEquals(forum.topic.ref, reader.navigation.value.topic?.ref)
+    }
+
+    @Test fun tallImageFillsWidthOnDoubleTapAndVerticalPanningDoesNotDismiss() {
+        forum.customPage = { _, _ -> MEDIA_PAGE.replace("dusk.png", "panorama.png") }
+        start()
+        ui.onAllNodesWithText("加载图片")[0].performClick()
+        waitFor(hasContentDescription("预览图片"))
+        ui.onNodeWithContentDescription("预览图片").performClick()
+        val image = ui.onNodeWithContentDescription("大图")
+        image.performTouchInput { doubleClick() }
+        ui.onNodeWithText("100%").assertDoesNotExist()
+        ui.onNodeWithText("200%").assertDoesNotExist()
+        image.performTouchInput { swipeDown() }
+        image.assertIsDisplayed().performTouchInput { swipeUp() }
+        image.performTouchInput { doubleClick() }
+        ui.onNodeWithText("100%").assertIsDisplayed()
+        ui.onNodeWithContentDescription("关闭预览").performClick()
+        assertEquals(listOf("/panorama.png"), external())
+        assertFalse(images.receivedCredentials)
+    }
 
     @Test fun savingAnOriginalRequiresFreshConsentAndReportsTheDestinationResult() {
         var writes = 0

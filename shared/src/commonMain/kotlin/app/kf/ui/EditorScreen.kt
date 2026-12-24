@@ -1,6 +1,10 @@
 package app.kf.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
@@ -8,23 +12,50 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.domain.*
 import app.kf.domain.Operation.*
 import app.kf.presentation.Editing
 import app.kf.presentation.Reader
+import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import androidx.compose.ui.graphics.RectangleShape
 
 internal val LocalPicker = staticCompositionLocalOf<((Boolean, (Upload?) -> Unit) -> Unit)?> { null }
+internal val LocalEditorDialog = staticCompositionLocalOf {
+    DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+}
+internal val LocalEditorBars = staticCompositionLocalOf<@Composable (compact: Boolean) -> Unit> { {} }
 
 @Composable
-internal fun EditorScreen(reader: Reader, edit: Editing) {
+private fun EditorWindow(compact: Boolean, close: () -> Unit, content: @Composable () -> Unit) {
+    // Dialog creates its own root. Honor the same font scale as the reader that opened it.
+    val density = LocalDensity.current
+    Dialog(close, properties = LocalEditorDialog.current) {
+        LocalEditorBars.current(compact)
+        CompositionLocalProvider(LocalDensity provides density, content = content)
+    }
+}
+
+@Composable
+internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     val composer = reader.composer
     val draft = edit.draft
     val op = draft.target.operation
@@ -32,10 +63,36 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
     val extras = edit.extras
     val resource = draft.resource
     val previewTitle = if (resource != null && form?.resourceDate != null) resource.title(form.resourceDate, draft.title, true) else draft.title
+    val topicTitle = currentTopic?.takeIf { it.ref.id == draft.target.topic?.id }?.title
+    val floorLabel = draft.target.floor?.let { if (it == 0) "首楼" else "第 $it 楼" }
     var confirm by remember { mutableStateOf(false) }
     var accepted by remember(confirm) { mutableStateOf(false) }
     val risky = !draft.pending && (op.needsConsent || extras.packet.isNotBlank())
     var preview by remember { mutableStateOf(false) }
+    val reply = op == Reply || op == Quote
+    var full by rememberSaveable { mutableStateOf(!reply) }
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    val hasKeywords = draft.keywords.isNotBlank()
+    val hasPacket = extras.packetEnabled || extras.packet.isNotBlank() || extras.count.isNotBlank()
+    LaunchedEffect(hasKeywords, hasPacket) { if (hasKeywords || hasPacket) advanced = true }
+    var attachments by rememberSaveable { mutableStateOf(false) }
+    val quickAllowed = reply && !draft.pending && edit.receipt == null && draft.files == 0 && !hasPacket &&
+        draft.resource == null && !hasKeywords && draft.title.isBlank() && form?.categories.isNullOrEmpty()
+    val compact = !full && !preview && quickAllowed
+    LaunchedEffect(quickAllowed) { if (!quickAllowed) full = true }
+    val focus = remember { FocusRequester() }
+    // Keep private text and IME composition in memory. Only selection indices enter saved state.
+    var start by rememberSaveable { mutableIntStateOf(-1) }
+    var end by rememberSaveable { mutableIntStateOf(-1) }
+    var input by remember { mutableStateOf<TextFieldValue?>(null) }
+    val value = input?.takeIf { it.text == draft.body } ?: TextFieldValue(draft.body,
+        if (start in 0..draft.body.length && end in 0..draft.body.length) TextRange(start, end) else TextRange(draft.body.length))
+    fun change(new: TextFieldValue) {
+        input = new
+        start = new.selection.start
+        end = new.selection.end
+        if (new.text != draft.body) composer.edit(draft.copy(body = new.text))
+    }
     val locked = edit.sending || edit.closing || !edit.restored || draft.pending || edit.receipt == Receipt.Confirmed ||
         (edit.loading && (op == Edit || op == Block || op == Profile || op == Quote))
     val issue = edit.validation()
@@ -50,31 +107,69 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
         }
     }
     fun close() { if (preview) preview = false else composer.close() }
-    Dialog(::close, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().imePadding().widthIn(max = 760.dp).fillMaxSize()) {
+    EditorWindow(compact, ::close) {
+        val colors = MaterialTheme.colorScheme
+        BoxWithConstraints(Modifier.fillMaxSize().background(if (compact) androidx.compose.ui.graphics.Color.Transparent else colors.surface)
+            .safeDrawingPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
+        val large = LocalDensity.current.fontScale > 1.3f
+        // Keep tool dialogs mounted when the IME changes the available height.
+        val inlineTools = maxWidth >= 520.dp && maxWidth > maxHeight
+        val tools = op.post && !preview && !locked
+        val draftStatus = when {
+            !op.writing || draft.pending || edit.receipt != null -> null
+            edit.saveIssue -> "保存失败"
+            edit.saved -> if (large || inlineTools) "草稿已存" else "本机草稿已保存"
+            composer.unsaved() != null -> if (large || inlineTools) "保存中…" else "正在保存草稿…"
+            else -> null
+        }
+        val draftColor = if (edit.saveIssue) colors.error else colors.onSurfaceVariant
+        val attach: (() -> Unit)? = if (form?.attachments == true && LocalPicker.current != null) {
+            { attachments = true }
+        } else null
+        val size = if (compact) Modifier.heightIn(max = if (large) 356.dp else 296.dp) else Modifier.fillMaxHeight()
+        Surface(Modifier.widthIn(max = 760.dp).fillMaxWidth().then(size),
+            shape = if (compact) RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp) else RectangleShape) {
+            Column(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(::close, enabled = !edit.sending) { Glyph(Symbol.Back, "返回") }
-                    Text(if (preview) "本机预览" else op.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    if (op.post) TextButton({ preview = !preview }) { Text(if (preview) "继续编辑" else "预览") }
+                    IconButton(::close, enabled = !edit.sending) { Glyph(if (compact) Symbol.Close else Symbol.Back, "返回") }
+                    if (tools && inlineTools) Box(Modifier.weight(1f)) {
+                        BodyTools(reader, value, form?.smileRoot != null, attach, ::change)
+                    } else Column(Modifier.weight(1f)) {
+                        val title = when {
+                            preview -> if (large) "预览" else "本机预览"
+                            large && op == Reply -> "回复"
+                            large && op == Quote -> "引用"
+                            else -> op.label
+                        }
+                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (draftStatus != null && !large && !inlineTools) {
+                            Text(draftStatus, color = draftColor, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    if (quickAllowed && !preview) {
+                        IconButton({ full = !full }) { Glyph(if (compact) Symbol.Expand else Symbol.Fold, if (compact) "完整编辑" else "快捷回复模式", 19) }
+                    }
+                    if (op.post && !compact) TextButton({ preview = !preview }) {
+                        if (large) Glyph(if (preview) Symbol.Edit else Symbol.Eye, if (preview) "继续编辑" else "预览", 20)
+                        else Text(if (preview) "继续编辑" else "预览")
+                    }
                     if (!locked && edit.receipt !is Receipt.Results && edit.receipt !is Receipt.Rejected) {
-                        Button({ preview = false; confirm = true }, enabled = !edit.loading && !edit.checkCurrent && form != null && issue == null && edit.issue == null) {
+                        Button({ preview = false; confirm = true }, shape = MaterialTheme.shapes.medium,
+                            enabled = !edit.loading && !edit.checkCurrent && form != null && issue == null && edit.issue == null) {
                             Text(if (op.search) "查询" else "提交")
                         }
                     }
                 }
+                HorizontalDivider(thickness = .5.dp)
                 if (edit.loading || edit.sending || edit.closing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val failure = edit.issue
                 if (failure != null) Failure(failure, composer::prepare)
                 if (edit.saveIssue) Text("草稿保存失败，内容仍在编辑器中。请检查本机空间后重试。", Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
-                val scroll = key(preview, edit.receipt, edit.checkCurrent) { rememberScrollState() }
-                Column(Modifier.weight(1f).verticalScroll(scroll).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (preview) {
-                        Text(previewTitle, style = MaterialTheme.typography.titleLarge)
-                        Text(remember(draft.body) { previewText(draft.body) }, style = MaterialTheme.typography.bodyLarge)
-                        Text("仅预览基础排版，图片和附件不会在此加载。", style = MaterialTheme.typography.bodySmall)
-                        return@Column
-                    }
+                val scroll = rememberScrollState()
+                LaunchedEffect(edit.receipt, edit.checkCurrent, compact) { scroll.scrollTo(0) }
+                if (preview) EditorPreview(previewTitle, edit, Modifier.weight(1f))
+                else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = if (compact || inlineTools) 8.dp else 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)) {
                     if (edit.waitingForSearch) {
                         Text("查询已经开始，停止等待后仍可能计费。请先核对站内结果。")
                         OutlinedButton(composer::stopWaiting) { Text("停止等待") }
@@ -82,14 +177,17 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     val receipt = edit.receipt
                     when (receipt) {
                         Receipt.Unknown -> {
-                            Text("结果尚未确认", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium)
+                            RiskLine("结果尚未确认")
                             Text("请求可能已送达。请先核对站内记录，避免重复发送或扣费。此操作已锁定，可在草稿箱找回。")
                             if (op.search) Text("可先查看余额变化。本站未提供已核实的查询历史入口，不能据此判断查询是否完成。")
                             if (op == Mail && !draft.saveCopy) Text("发送时没有选择保存副本，发件箱中可能没有对应记录。")
                             Button({ reader.review(draft) }) { Text("去核对结果") }
                             OutlinedButton({ confirm = true }) { Text(action) }
                         }
-                        Receipt.Confirmed -> Text("已重新读取并核对站内状态", color = MaterialTheme.colorScheme.primary)
+                        Receipt.Confirmed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Glyph(Symbol.Check, size = 20, tint = colors.success)
+                            Text("已重新读取并核对站内状态", Modifier.padding(start = 8.dp), color = colors.success)
+                        }
                         is Receipt.Rejected -> {
                             Text(receipt.reason ?: receipt.problem.message, color = MaterialTheme.colorScheme.error)
                             OutlinedButton(composer::prepare) { Text("重新读取表单") }
@@ -97,8 +195,10 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         is Receipt.Results -> return@Column
                         null -> Unit
                     }
-                    if (op.writing && edit.saved) Text("已保存到当前账号的本机草稿箱", style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary)
+                    if (reply && topicTitle != null) {
+                        Text(listOfNotNull(floorLabel, topicTitle).joinToString(" · "),
+                            style = MaterialTheme.typography.labelMedium, color = colors.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     if (!locked && !form?.notice.isNullOrBlank()) Text(form.notice, style = MaterialTheme.typography.bodySmall)
                     if (edit.checkCurrent && form != null && !locked && edit.issue == null) {
                         CurrentVersion(form) { composer.compared(form) }
@@ -120,7 +220,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                             }
                         }
                     }
-                    if (op.search) Text("论坛搜索可能消耗积分。扣费、配额和间隔尚未确认，请先核对站内规则。每次确认只发送一次。")
+                    if (op.search) RiskLine("论坛搜索可能消耗积分。扣费、配额和间隔尚未确认，请先核对站内规则。每次确认只发送一次。")
                     if (op.money && !draft.pending) {
                         if (op == Withdraw) {
                             ChoiceRow("取款类型", mapOf("1" to "活期", "2" to "定期"), extras.accountType, !locked) {
@@ -140,7 +240,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         composer.edit(draft.copy(category = it))
                     }
                     if (op == Dispute) Text("只看详情可直接返回。提交异议将进入人工审核。站点用网址参数接收理由，请勿填写个人隐私。")
-                    if (op.post || op == Mail || op == Folder || op == Search) {
+                    if (!compact && (op.post || op == Mail || op == Folder || op == Search)) {
                         Field(when (op) { Folder -> "分类名"; Search -> "标题关键词"; else -> if (resource == null) "标题" else "资源名称" }, draft.title, !locked) {
                             composer.edit(draft.copy(title = it))
                         }
@@ -150,20 +250,52 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         Text("标题预览 · $previewTitle", color = MaterialTheme.colorScheme.primary)
                     }
                     if (op.writing || op == Block || op == Profile) {
-                        BodyInput(reader, draft.body, op, !locked, form?.smileRoot != null) { composer.edit(draft.copy(body = it)) }
+                        OutlinedTextField(value, { updated ->
+                            // A field leaving composition reports a collapsed selection on blur.
+                            // Ignore that trailing event from the outgoing editor, including on preview.
+                            if (!preview && compact == (!full && quickAllowed)) change(updated)
+                        }, Modifier.fillMaxWidth().focusRequester(focus), enabled = !locked,
+                            textStyle = MaterialTheme.typography.bodyLarge,
+                            minLines = when { op == Profile || inlineTools -> 2; compact -> 3; else -> 6 }, maxLines = if (compact) 4 else 14,
+                            label = { Text(when (op) { Block -> "屏蔽名单"; Profile -> "个性签名"; Dispute -> "异议理由"; else -> "正文" }) },
+                            supportingText = {
+                                // Changing save state above a focused field would move the caret on every pause.
+                                val count = if (op.post) draft.body.forumLength() else draft.body.encodeToByteArray().size
+                                val limit = when { !op.post -> ""; large -> "/5万"; else -> " / 50000" }
+                                val style = if (large) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("$count$limit 字节", style = style)
+                                    if (draftStatus != null && (large || inlineTools)) Text(draftStatus, color = draftColor, style = style)
+                                }
+                            })
+                        LaunchedEffect(locked, compact) { if (compact && !locked) focus.requestFocus() }
                     }
                     if (op == Mail) CheckRow("保存到站内发件箱", draft.saveCopy, !locked) {
                         composer.edit(draft.copy(saveCopy = it))
                     }
                     if (op == Mail && !locked) Text(if (draft.saveCopy) "发送前后会读取发件箱，并核对新增的已发送副本。" else
                         "不保留副本时，发送后需要自行核对结果。", style = MaterialTheme.typography.bodySmall)
-                    if (op.post) {
+                    if (op.post && !compact) {
+                        val show = advanced
+                        Row(Modifier.fillMaxWidth().clickable { advanced = !show }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Glyph(Symbol.Tags, size = 19, tint = colors.secondary)
+                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                Text(if (form?.packet == true) "关键词、提醒与红包" else "关键词与提醒", style = MaterialTheme.typography.titleSmall)
+                                if (!show && hasKeywords) Text("可能通知用户 · ${draft.keywords}", style = MaterialTheme.typography.bodySmall,
+                                    color = colors.warning, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (!show && hasPacket) Text("红包 · ${extras.packet.ifBlank { "待填写" }} 贡献，${extras.count.ifBlank { "待填写" }} 个",
+                                    style = MaterialTheme.typography.bodySmall, color = colors.error)
+                            }
+                            Glyph(if (show) Symbol.Up else Symbol.Down, if (show) "收起高级选项" else "展开高级选项", 18)
+                        }
+                    }
+                    if (op.post && !compact && advanced) {
                         Field("关键词或 @ 用户", draft.keywords, !locked) { composer.edit(draft.copy(keywords = it)) }
                         Text("英文逗号分隔，最多 5 个，每个 16 字节。填写用户名可能通知对方。", style = MaterialTheme.typography.bodySmall)
                     }
                     if (op == Profile && form != null && !locked) ProfileFields(form, extras) { composer.edit(draft, it) }
-                    if (form?.attachments == true && !locked) Attachments(reader, edit)
-                    if (form?.packet == true && !locked) {
+                    if (form?.attachments == true && !locked && !compact) Attachments(reader, edit)
+                    if (form?.packet == true && !locked && !compact && advanced) {
                         CheckRow("附带贡献红包", extras.packetEnabled) {
                             composer.edit(draft, if (it) extras.copy(packetEnabled = true)
                                 else extras.copy(packetEnabled = false, packet = "", count = "", random = false))
@@ -180,10 +312,21 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     if (!locked && issue != null) Text(issue, color = if (draft == form?.draft && extras == form.extras)
                         MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
+                if (tools) {
+                    if (!inlineTools) {
+                        HorizontalDivider(thickness = .5.dp)
+                        BodyTools(reader, value, form?.smileRoot != null, attach, ::change)
+                    }
+                    if (attachments) AlertDialog({ attachments = false }, title = { Text("本次上传") }, text = {
+                        Column(Modifier.verticalScroll(rememberScrollState())) { Attachments(reader, edit) }
+                    }, confirmButton = { TextButton({ attachments = false }) { Text("完成") } })
+                }
             }
         }
+        }
         if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text(if (draft.pending) action else op.label + "？") },
-            text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            icon = { Glyph(if (risky || draft.pending) Symbol.Warning else Symbol.Shield, tint = if (risky || draft.pending) colors.warning else colors.primary) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text(when {
                     draft.pending -> "请确认已检查站内结果。解除锁定只允许手动编辑，不会自动重发。"
                     op.search -> "费用和间隔未知。只有已核实并接受可能的积分或配额消耗，才可确认。"
@@ -204,8 +347,12 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                 })
                 if (previewTitle.isNotBlank()) Text(previewTitle, fontWeight = FontWeight.SemiBold)
                 if (op.post && !draft.pending) {
-                    Text("版块 ${draft.target.board}" + (draft.target.topic?.let { " · 主题 ${it.id}" } ?: "") +
-                        (draft.target.floor?.let { " · $it 楼" } ?: ""))
+                    val board = draft.target.board?.let { id ->
+                        val home by reader.home.state.collectAsStateWithLifecycle()
+                        home.value?.boards?.singleOrNull { it.id == id }?.title ?: "版块 $id"
+                    }
+                    val topic = topicTitle ?: draft.target.topic?.let { "主题 ${it.id}" }
+                    Text(listOfNotNull(board, topic, floorLabel).joinToString(" · "))
                     if (draft.keywords.isNotBlank()) Text("关键词可能通知用户 · ${draft.keywords}")
                     if ("[sell=" in draft.body.lowercase()) Text("正文包含出售内容，请核对标价和版规。", color = MaterialTheme.colorScheme.error)
                 }
@@ -241,6 +388,18 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
 }
 
 @Composable
+private fun EditorPreview(title: String, edit: Editing, modifier: Modifier) {
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(remember(edit.draft.body) { previewText(edit.draft.body) }, style = MaterialTheme.typography.bodyLarge)
+        edit.extras.uploads.forEachIndexed { index, file -> AttachmentRow(index, file, null) }
+        HorizontalDivider(thickness = .5.dp)
+        Text("仅预览基础排版，不会访问远程图片。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
 private fun CurrentVersion(form: EditorDefaults, compared: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.large) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -272,7 +431,8 @@ private fun Editing.validation(): String? {
         op == Allocate -> defaults.pointsError(extras.points)
         op == Mail && (draft.recipient.isBlank() || draft.recipient.length > 100) -> "请填写收件人，最多 100 个字符"
         op == Mail && draft.title.length > 75 -> "私信标题最多 75 个字符"
-        op in setOf(Mail, New, Folder) && draft.title.isBlank() -> "请填写标题或分类名"
+        op == Folder && draft.title.isBlank() -> "请填写分类名"
+        op in setOf(Mail, New) && draft.title.isBlank() -> "请填写标题"
         op.writing && draft.body.isBlank() -> "请填写内容"
         op.post && (draft.keywords.length > 75 || draft.keywords.split(',').filter(String::isNotBlank).let { words ->
             words.size > 5 || words.any { it.encodeToByteArray().size > 16 }
@@ -303,15 +463,12 @@ private fun ResourceFields(value: ResourceTitle, enabled: Boolean, update: (Reso
 }
 
 @Composable
-private fun BodyInput(reader: Reader, value: String, op: Operation, enabled: Boolean, faces: Boolean, update: (String) -> Unit) {
-    var editor by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
-    val actual = if (editor.text == value) editor else TextFieldValue(value, TextRange(value.length))
-    fun change(new: TextFieldValue) { editor = new; if (new.text != value) update(new.text) }
+private fun BodyTools(reader: Reader, actual: TextFieldValue, faces: Boolean, attach: (() -> Unit)?, change: (TextFieldValue) -> Unit) {
     var restriction by remember { mutableStateOf<String?>(null) }
     var destination by remember { mutableStateOf<String?>(null) }
     fun wrap(tag: String) = change(actual.applyTag(tag))
     destination?.let { tag ->
-        var address by remember { mutableStateOf(value.substring(actual.selection.min, actual.selection.max).takeIf {
+        var address by remember { mutableStateOf(actual.text.substring(actual.selection.min, actual.selection.max).takeIf {
             it.startsWith("https://") && it.length <= 512
         }.orEmpty()) }
         val result = actual.insertAddress(tag, address)
@@ -320,7 +477,7 @@ private fun BodyInput(reader: Reader, value: String, op: Operation, enabled: Boo
                 Field("HTTPS 地址", address) { address = it }
                 Text(if (tag == "img") "发布后其他人可能直接访问图床。" else "选中的正文将作为链接文字，未选中文字时显示地址。")
                 if (result == null && address.isNotBlank()) Text("请检查地址和格式，最长 512 个字符。", color = MaterialTheme.colorScheme.error)
-            } }, confirmButton = { Button({ result?.let(::change); destination = null }, enabled = result != null) { Text("插入") } },
+            } }, confirmButton = { Button({ result?.let(change); destination = null }, enabled = result != null) { Text("插入") } },
             dismissButton = { TextButton({ destination = null }) { Text("取消") } })
     }
     restriction?.let { tag ->
@@ -333,16 +490,22 @@ private fun BodyInput(reader: Reader, value: String, op: Operation, enabled: Boo
             } }, confirmButton = { Button({ wrap("$tag=$number"); restriction = null }, enabled = number.toIntOrNull() in 1..(if (sell) 10000 else 999999)) { Text("插入") } },
             dismissButton = { TextButton({ restriction = null }) { Text("取消") } })
     }
-    if (op.post) EditorTools(reader, enabled, faces) { tag ->
+    EditorTools(reader, faces, attach) { tag ->
         when (tag) {
             "sell", "hide" -> restriction = tag
             "url", "img" -> destination = tag
             else -> wrap(tag)
         }
     }
-    OutlinedTextField(actual, ::change, Modifier.fillMaxWidth(), enabled = enabled, minLines = if (op == Profile) 2 else 6,
-        label = { Text(when (op) { Block -> "屏蔽名单"; Profile -> "个性签名"; Dispute -> "异议理由"; else -> "正文" }) },
-        supportingText = { Text("${if (op.post) value.forumLength() else value.encodeToByteArray().size} 字节") })
+}
+
+@Composable
+private fun RiskLine(text: String) {
+    val c = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().background(c.errorContainer, MaterialTheme.shapes.medium).padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Glyph(Symbol.Warning, size = 19, tint = c.onErrorContainer)
+        Text(text, color = c.onErrorContainer, style = MaterialTheme.typography.bodyMedium)
+    }
 }
 
 @Composable
@@ -359,7 +522,11 @@ private fun Field(label: String, value: String, enabled: Boolean = true, secret:
 
 @Composable
 private fun CheckRow(label: String, value: Boolean, enabled: Boolean = true, update: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(value, update, enabled = enabled); Text(label) }
+    Row(Modifier.fillMaxWidth().toggleable(value, enabled = enabled, role = Role.Checkbox, onValueChange = update).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(value, onCheckedChange = null, modifier = Modifier.padding(horizontal = 12.dp), enabled = enabled)
+        Text(label)
+    }
 }
 
 @Composable
@@ -407,10 +574,26 @@ private fun Attachments(reader: Reader, edit: Editing) {
                     }
                 }
             }
-        }) { Text(if (avatar) "选择头像" else "添加附件") }
+        }) { Glyph(Symbol.Attach, size = 17); Spacer(Modifier.width(6.dp)); Text(if (avatar) "选择头像" else "添加附件") }
         val missing = edit.draft.files - files.size
         if (missing > 0) TextButton({ update(edit, files) }) { Text("移除附件记录（还差 $missing 个）") }
-        for ((index, file) in files.withIndex()) InputChip(selected = false, onClick = { update(edit, files - file, edit.draft.files - 1) },
-            label = { Text("${index + 1} · ${file.extension} ${file.bytes.size / 1024} KB") }, trailingIcon = { Glyph(Symbol.Close, "移除", 16) })
+    }
+    files.forEachIndexed { index, file -> AttachmentRow(index, file) { update(edit, files - file, edit.draft.files - 1) } }
+}
+
+@Composable
+private fun AttachmentRow(index: Int, file: Upload, remove: (() -> Unit)?) {
+    val context = LocalPlatformContext.current
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(56.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
+            var failed by remember(file) { mutableStateOf(false) }
+            if (file.extension == "torrent" || failed) Glyph(Symbol.Attach, size = 20)
+            else AsyncImage(remember(context, file) {
+                ImageRequest.Builder(context).data(file.bytes).size(168).diskCachePolicy(CachePolicy.DISABLED)
+                    .memoryCachePolicy(CachePolicy.DISABLED).networkCachePolicy(CachePolicy.DISABLED).build()
+            }, "附件 ${index + 1} 预览", Modifier.fillMaxSize(), onError = { failed = true })
+        }
+        Text("${index + 1} · ${file.extension.uppercase()}  ${file.bytes.size.toLong().byteSize()}", Modifier.weight(1f).padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium)
+        if (remove != null) IconButton(remove) { Glyph(Symbol.Close, "移除附件 ${index + 1}", 18) }
     }
 }

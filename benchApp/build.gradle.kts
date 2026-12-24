@@ -8,8 +8,12 @@ plugins {
 
 val target = providers.gradleProperty("kfBenchmark").get()
 val legacy = target == "v1"
-val pinnedReader = target == "baseline2"
-val baseline = if (pinnedReader) "68e138b299539cc26112c2d47eecb32f70370d7b" else "3e9db0d1df0e0711d887387cd4e97244f0474518"
+val pinnedReader = target in setOf("baseline2", "baseline3")
+val baseline = when (target) {
+    "baseline3" -> "4708c968543ec54ada76cfc91a69b1b57754347c"
+    "baseline2" -> "68e138b299539cc26112c2d47eecb32f70370d7b"
+    else -> "3e9db0d1df0e0711d887387cd4e97244f0474518"
+}
 val snapshot = layout.buildDirectory.file("snapshot/$baseline.zip")
 val archive = tasks.register<Exec>("archive") {
     workingDir(rootDir)
@@ -67,7 +71,12 @@ android {
         applicationId = "app.kf.mobile.bench"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.compileSdk.get().toInt()
-        versionCode = if (legacy) 1 else if (target == "v3") 3 else 2
+        versionCode = when (target) {
+            "v1" -> 1
+            "v3", "baseline3" -> 3
+            "v4" -> 4
+            else -> 2
+        }
         versionName = "0.$versionCode.0-bench"
     }
     buildTypes {

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import app.kf.domain.Problem
 import app.kf.ui.KfApp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.io.IOException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -42,13 +43,14 @@ class ReadingDeviceTest {
         assertTrue(forum.files.listAccounts().isEmpty())
     }
 
+    // The clickable header merges the author, floor and time. Measure the floor label itself.
     // A prefetched LazyColumn item can already have non-zero bounds while its parent is unplaced.
-    private fun floorPositions() = ui.onAllNodes(hasText(" 楼", substring = true))
+    private fun floorPositions() = ui.onAllNodes(hasText(" 楼", substring = true), useUnmergedTree = true)
         .fetchSemanticsNodes().filter { node ->
             node.boundsInRoot.height > 0f && generateSequence(node.layoutInfo) { it.parentInfo }
                 .all { it.isAttached && it.isPlaced }
         }.map { node ->
-            node.config[SemanticsProperties.Text].first().text.removeSuffix(" 楼").toInt() to node.positionInRoot.y
+            node.config[SemanticsProperties.Text].single().text.removeSuffix(" 楼").toInt() to node.positionInRoot.y
         }
 
     private fun visibleNumbers() = floorPositions().map { it.first }
@@ -80,7 +82,7 @@ class ReadingDeviceTest {
         ui.waitForIdle()
     }
 
-    private fun top(number: Int) = ui.onNodeWithText("$number 楼").fetchSemanticsNode().positionInRoot.y
+    private fun top(number: Int) = ui.onNodeWithText("$number 楼", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
 
     @Test fun boardRefreshAndTopicBackPreserveAnExpandedBoardAndItsThirdPage() {
         forum.longBoard = true
@@ -218,6 +220,33 @@ class ReadingDeviceTest {
         forum.omitFloor = 1
         refresh(reader)
         assertEquals(before, floorPositions())
+    }
+
+    @Test fun refreshingASinglePageReactivatesPagingWithoutMovingTheVisibleReply() {
+        forum.pageCount = 1
+        val (reader, _) = openTopic()
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(9)
+        ui.waitForIdle()
+        val y = top(9)
+        assertTrue(9 in visibleNumbers())
+        assertEquals(listOf(1), forum.readRequests.toList())
+        assertNull(reader.reading.state.value.next)
+        forum.pageCount = 2
+        val next = CompletableDeferred<Unit>()
+        forum.onRead = { if (forum.readRequests.last() == 2) next.await() }
+        forum.revision++
+        ui.onNodeWithContentDescription("刷新").performClick()
+        ui.waitUntil(10_000) { 2 in reader.reading.state.value.loading }
+        assertEquals("版本 ${forum.revision}", reader.reading.state.value.value?.title)
+        assertEquals(y, top(9), 1f)
+        next.complete(Unit)
+        ui.waitUntil(10_000) {
+            val state = reader.reading.state.value
+            !state.busy && state.value?.title == "版本 ${forum.revision}" && state.pages.map { it.number } == listOf(1, 2)
+        }
+        assertEquals(1, reader.reading.state.value.focus)
+        assertEquals(listOf(1, 1, 2), forum.readRequests.toList())
+        assertEquals(y, top(9), 1f)
     }
 
     @Test fun evictingAndPrependingWholePagesKeepsTheSamePixelAndHitsCache() {

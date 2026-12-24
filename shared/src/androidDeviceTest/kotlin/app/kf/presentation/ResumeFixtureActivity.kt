@@ -6,7 +6,6 @@ import android.net.Network
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -20,7 +19,8 @@ import app.kf.domain.Section
 import app.kf.domain.Target
 import app.kf.site.ForumClient
 import app.kf.site.Samples
-import app.kf.ui.AndroidKfApp
+import app.kf.site.viewerMenu
+import app.kf.ui.AndroidReaderHost
 import app.kf.ui.LocalMediaClient
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -41,12 +41,13 @@ class ResumeFixtureActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        holder.offline = intent.getBooleanExtra("offlineExample", false)
         if (savedInstanceState == null && intent.getBooleanExtra("communityExamples", false)) holder.showExamples()
         setContent { CompositionLocalProvider(LocalMediaClient provides holder.images.client) {
-            AndroidKfApp(holder.model, onDarkChanged = { dark ->
+            AndroidReaderHost(holder.model) { dark ->
                 val bars = SystemBarStyle.auto(0, 0) { dark }
                 enableEdgeToEdge(bars, bars)
-            }) { enabled, back -> BackHandler(enabled, back) }
+            }
         } }
     }
     override fun onStart() {
@@ -62,22 +63,26 @@ class ResumeFixtureActivity : ComponentActivity() {
 
 class FixtureModel(app: Application) : AndroidViewModel(app) {
     internal val images = OfflineImages()
+    @Volatile var offline = false
     private val network = app.getSystemService(ConnectivityManager::class.java)!!
     private val files = AndroidFiles(app)
     private val returning = files.hasSessionData()
     val model = ForumModel(viewModelScope, files) { session, persist ->
         val engine = MockEngine { request ->
-            if (network.activeNetwork == null) throw IOException("Offline fixture")
+            if (offline || network.activeNetwork == null) throw IOException("Offline fixture")
             if (request.url.encodedPath == "/search.php") return@MockEngine respond(fixtureResults(if (request.method == HttpMethod.Post) 1 else 2))
             if (request.method == HttpMethod.Post && request.url.encodedPath != "/login.php") return@MockEngine respond("结果待核对")
             when (request.url.encodedPath) {
                 "/login.php" -> if (request.method == HttpMethod.Get) respond(Samples.Login) else respond(
                     "<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>跳转</a>",
                     headers = headersOf(HttpHeaders.SetCookie, "sample=fixture; Secure; Max-Age=3600; Path=/"))
-                "/index.php" -> respond("<div class=topmenuo><a href='profile.php?action=show&amp;uid=71'>我的资料</a></div>" + fixtureHome + fixtureSearch)
+                "/index.php" -> respond(viewerMenu + fixtureHome + fixtureSearch + accountSummary)
                 "/thread.php" -> respond(fixtureControls(request.url.parameters["fid"]!!.toLong()) + fixtureListing)
-                "/read.php" -> respond(fixturePage(request.url.parameters["tid"]!!.toLong(),
-                    request.url.parameters["page"]?.toInt() ?: 1, returning))
+                "/read.php" -> {
+                    val tid = request.url.parameters["tid"]!!.toLong()
+                    val original = fixturePage(tid, request.url.parameters["page"]?.toInt() ?: 1, returning)
+                    respond(if (tid == 4L) dailyReading else original)
+                }
                 else -> respond(communityFixture(request.url))
             }
         }
@@ -104,6 +109,23 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
         reader.show(Section.Drafts)
     }
 }
+
+private const val accountSummary = """<div class=topmenuo><a href='guanjianci.php?gjc=example'>被@记录</a></div>
+    <div class=ind_smcard><div class=ind_sm_rank>月下旅人</div><div class=ind_sm_top>
+    <div class=ind_sm_cell><small>贡献</small><span>2.5</span></div>
+    <div class=ind_sm_cell><small>发帖</small><span>128</span></div></div></div>"""
+
+internal val dailyReading = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=4&fid=1'>回复</a></div>""" +
+    MEDIA_PAGE.replace("<a class=k_flr_name>远山", "<a class=k_flr_name href='profile.php?action=show&uid=82'>远山")
+        .replace("<a class=k_flr_name>云岚", "<a class=k_flr_name href='profile.php?action=show&uid=83'>云岚")
+        .replace("<div class=k_flr_body>沿着", """<div class=k_floormenu><a href='post.php?action=quote&fid=1&tid=4&pid=tpc&article=0'>引用</a></div><div class=k_flr_body>沿着""")
+        .replace("不可执行", "拍摄地点").replace("inside.png", "panorama.png") + """
+        <div class=k_flr id=pid46><div class=k_flr_no data-no=2></div><a class=k_flr_name>小川</a>
+        <span class=k_flr_time>昨天 20:30</span><div class=k_flr_body>第一张的云层太美了。你用的是哪支镜头？</div></div>
+        <div class=k_flr id=pid47><div class=k_flr_no data-no=3></div><a class=k_flr_name href='profile.php?action=show&uid=82'>远山</a>
+        <span class=k_flr_time>昨天 21:16</span><div class=k_flr_body><fieldset><legend>Quote: <a href='#pid46'>小川</a></legend>你用的是哪支镜头？</fieldset>
+        这次只带了一支 <b>35mm 定焦</b>，下面是我记下的参数。<pre>ISO 200    f/5.6<br>1/80 s     35 mm</pre>下山的时候天已经黑了，路边几户人家刚点起灯。回头看，山脊上还有最后一点橙色。</div></div>
+        """
 
 private data class SampleTopic(val title: String, val author: String, val board: String, val time: String)
 
@@ -144,8 +166,24 @@ internal fun fixturePage(topicId: Long, page: Int, revised: Boolean) = buildStri
     if (topicId >= 5L) {
         val topic = discussions[(topicId - 5).toInt()]
         append("<h1 class=k_head_title>${topic.title}</h1>")
+        if (topicId == 7L) {
+            append("""<div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><a class=k_flr_name>小川</a>
+                <div class=k_flr_body>下雨时在巷子里找到了一间旧书店。夹在书页里的地图上，老车站还在河边。</div></div>
+                <div class=k_flr id=pid58><div class=k_flr_no data-no=1></div>
+                <div class=k_flr_body>我记得那条街。以前从教室就能听见火车的汽笛声。</div></div>
+                <div class=k_flr id=pid59><div class=k_flr_no data-no=2></div><a class=k_flr_name>半夏</a>
+                <div class=k_flr_body><fieldset><legend>权限不足</legend>不可见</fieldset></div></div>""")
+            return@buildString
+        }
         append("<div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><a class=k_flr_name>${topic.author}</a>")
-        append("<span class=k_flr_time>${topic.time}</span><div class=k_flr_body>欢迎大家在这里分享自己的体验。</div></div>")
+        append("<span class=k_flr_time>${topic.time}</span><div class=k_flr_body>")
+        if (topicId == 5L) append("""<p>三月的时候，我第一次背着相机走到北山顶。天还没黑，山下的路灯已经亮了。我在观景台上等了三个小时，带回来的照片只有一片雾。</p>
+            <p>后来才学会看云图和月相。比起设备，我更在意那天有没有风，回去的路好不好走。下面是几次出门的笔记。</p>
+            <p><strong>先找前景，再等天黑</strong></p><p>把三脚架架在小路旁，留一点树影。天色还亮时拍一张地景，再把焦点移到远处最亮的星星上。记得放大检查一下画面的边缘。</p>
+            <blockquote>山里没有信号，提前把回程路线存好。夜间不要单独去陌生的山路。</blockquote>
+            <p><strong>参数和后期</strong></p><p>这张用的是 20mm 镜头，光圈 f/2.8，曝光 15 秒。降噪时保留了一些颗粒，把山脚下的暖光留在画面里。</p>
+            <p>九月底的那次，刚收起相机就看见一颗流星划过头顶。虽然没有拍到，还是觉得那一趟很值得。</p>""")
+        append("欢迎大家在这里分享自己的体验。</div></div>")
         return@buildString
     }
     if (topicId == 4L) {

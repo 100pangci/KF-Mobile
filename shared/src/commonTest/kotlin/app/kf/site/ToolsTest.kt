@@ -5,6 +5,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import app.kf.domain.*
 import app.kf.domain.Target
 import app.kf.ui.applyTag
+import app.kf.ui.excerpt
 import app.kf.ui.insertAddress
 import app.kf.ui.previewText
 import io.ktor.client.HttpClient
@@ -14,6 +15,17 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class ToolsTest {
+    @Test fun draftExcerptsRespectLiteralTitlesAndKeepTheOriginalForumText() {
+        val body = "[quote][b]山谷[/b][/quote]\n\n [s:10]  谢谢"
+        val draft = Draft(Target(Operation.Quote), body = body)
+        assertEquals("引用 山谷 [表情] 谢谢", draft.excerpt())
+        assertEquals(body, draft.body)
+        assertEquals("[b]原题[/b]", draft.copy(title = "[b]原题[/b]").excerpt())
+        assertEquals("[s:10]", Draft(Target(Operation.Mail), body = "[s:10]").excerpt())
+        val start = "月".repeat(65)
+        assertEquals("$start…", draft.copy(body = start + "🌙还有下文").excerpt())
+    }
+
     @Test fun linksPreserveTheSelectedLabelAndImagesUseTheSuppliedAddress() {
         val paragraph = TextFieldValue("点击这里", TextRange(4, 2))
         val url = "https://example.org/day.png"

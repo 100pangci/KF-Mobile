@@ -7,7 +7,6 @@ import android.net.NetworkCapabilities
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -15,7 +14,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.kf.data.AndroidFiles
 import app.kf.site.androidForum
-import app.kf.ui.AndroidKfApp
+import app.kf.ui.AndroidReaderHost
 
 internal class ReaderViewModel(app: Application) : AndroidViewModel(app) {
     val model = androidForum(viewModelScope, AndroidFiles(app))
@@ -56,11 +55,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            AndroidKfApp(reader.model, onDarkChanged = { dark ->
+            AndroidReaderHost(reader.model) { dark ->
                 val bars = SystemBarStyle.auto(0, 0) { dark }
                 enableEdgeToEdge(bars, bars)
-            }) { enabled, back ->
-                BackHandler(enabled, back)
             }
         }
     }

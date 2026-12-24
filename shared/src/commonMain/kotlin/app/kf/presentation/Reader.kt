@@ -26,7 +26,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.uuid.Uuid
 
-internal enum class Tab(val label: String) { Feed("动态"), Boards("版块"), Saved("收藏"), Account("我的") }
+internal enum class Tab(val label: String) { Feed("首页"), Boards("版块"), Messages("消息"), Account("我的"), Saved("收藏") }
+
+internal val messageSections = listOf(Section.Inbox, Section.Outbox, Section.Tracking, Section.Mentions, Section.Scores)
 
 internal data class Navigation(
     val tab: Tab = Tab.Feed, val board: Board? = null, val topic: Topic? = null, val step: Int = 0,
@@ -34,7 +36,8 @@ internal data class Navigation(
     val panel: CommunityFrame? = null,
     val reviewOrigin: Navigation? = null,
 ) {
-    val atRoot get() = topic == null && board == null && panel == null
+    val messageRoot get() = tab == Tab.Messages && panel?.origin?.panel == null && panel?.route?.section in messageSections
+    val atRoot get() = topic == null && board == null && (panel == null || messageRoot)
 }
 
 internal class Reader(
@@ -62,7 +65,15 @@ internal class Reader(
         home.invalidate()
         if (current.board != null && (current.board.id == target.board || profile)) listing.invalidate()
         if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) reading.invalidate()
-        if (current.panel?.route?.section in setOf(Section.Favorites, Section.Inbox, Section.Outbox, Section.Member, Section.Banned)) {
+        if (target.operation == Operation.Mail || target.operation == Operation.DeleteMail) {
+            val affected = if (target.operation == Operation.Mail) setOf(Section.Outbox, Section.Tracking) else setOf(target.box)
+            // Keep each mailbox's page and position. A hidden list refreshes on return only.
+            mailboxes.filterKeys { it in affected }.values.forEach { it.invalidateMailbox() }
+            current.panel?.takeIf { it.route.section in affected }?.let {
+                if (it !== mailboxes[it.route.section]) it.invalidateMailbox()
+                it.load()
+            }
+        } else if (current.panel?.route?.section in setOf(Section.Favorites, Section.Member, Section.Banned)) {
             current.panel?.load()
         }
     }
@@ -72,6 +83,18 @@ internal class Reader(
     private val additions = MutableStateFlow<Set<Long>>(emptySet())
     val feedAdditions = additions.asStateFlow()
     private var sequence = 0
+    private var libraryOrigin = Tab.Feed
+    var historyFirst = false
+        private set
+    var libraryVisit = 0
+        private set
+    fun openLibrary(history: Boolean = false) {
+        historyFirst = history
+        libraryVisit++
+        select(Tab.Saved)
+    }
+    private val mailboxes = mutableMapOf<Section, CommunityFrame>()
+    private var selectedBox = Section.Inbox
     private var lastResults: CommunityPage? = null
     val hasResults get() = lastResults != null
     fun reopenResults() { lastResults?.let { show(CommunityRoute(Section.Results), it) } }
@@ -96,9 +119,27 @@ internal class Reader(
     }
 
     fun select(tab: Tab) {
-        if (!route.value.atRoot) return
+        val old = route.value
+        if (!old.atRoot || tab == old.tab) return
+        if (tab == Tab.Saved) libraryOrigin = old.tab
+        old.panel?.cancel()
         route.value = Navigation(tab)
-        if (tab == Tab.Saved || tab == Tab.Account) home.pause() else home.resume()
+        if (tab == Tab.Feed || tab == Tab.Boards) home.resume() else home.pause()
+        if (tab == Tab.Messages && viewer != null) mailbox(selectedBox)
+    }
+
+    fun mailbox(section: Section) {
+        val current = route.value
+        if (!current.atRoot || current.tab != Tab.Messages || section !in messageSections || viewer == null) return
+        if (current.panel?.route?.section == section) return
+        current.panel?.cancel()
+        selectedBox = section
+        val frame = mailboxes.getOrPut(section) {
+            CommunityFrame(++sequence, CommunityRoute(section), Navigation(Tab.Messages), scope, repository, library, client, expired)
+        }
+        route.value = Navigation(Tab.Messages, panel = frame)
+        val state = frame.state.value
+        if (frame.needsRefresh || state.page == null && state.issue == null) frame.load()
     }
 
     fun show(section: Section) = show(CommunityRoute(section))
@@ -154,6 +195,7 @@ internal class Reader(
             target.section !in setOf(Section.Member, Section.Results, Section.Local)) origin.panel.origin else origin
         if ((parent.panel?.depth ?: 0) >= 20) { warn(Problem.Busy); return }
         val frame = CommunityFrame(++sequence, target, parent, scope, repository, library, client, expired)
+        if (origin.messageRoot && parent.panel == null && target.section == selectedBox) mailboxes[selectedBox] = frame
         if (origin.topic != null) journey.visitBoard(BoardOrigin(origin.board, null, origin.panel))
         home.pause()
         listing.pause()
@@ -210,7 +252,9 @@ internal class Reader(
                 if (journey.back()) return
                 route.value = current.copy(topic = null, step = 0)
                 if (current.panel == null) resumeParent(current)
+                else if (current.panel.needsRefresh) current.panel.load()
             }
+            current.messageRoot -> select(Tab.Feed)
             current.panel != null -> {
                 val frame = current.panel
                 if (frame.route.section == Section.Results) lastResults = frame.state.value.page
@@ -218,6 +262,7 @@ internal class Reader(
                 val origin = frame.origin
                 route.value = origin.copy(topic = null)
                 if (origin.topic != null) journey.back(fromBoard = true)
+                else if (origin.panel?.needsRefresh == true) origin.panel.load()
                 // A cancelled or interrupted detail request may already have marked the message read.
                 else if (frame.route.section == Section.Message &&
                     origin.panel?.route?.section == Section.Inbox && origin.panel.state.value.page?.rows?.any {
@@ -245,6 +290,7 @@ internal class Reader(
                     journey.back(fromBoard = true)
                 } else resumeParent(current)
             }
+            current.tab == Tab.Saved -> select(libraryOrigin)
             else -> select(Tab.Feed)
         }
     }

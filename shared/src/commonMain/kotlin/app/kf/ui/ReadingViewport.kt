@@ -11,6 +11,7 @@ import app.kf.domain.ForumPage
 import app.kf.domain.PageKey
 import app.kf.domain.Post
 import app.kf.presentation.*
+import kotlinx.coroutines.flow.first
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -64,6 +65,11 @@ internal class PostGeometry(count: Int) {
 internal class ReadingViewport(private val reader: Reader, private val owner: ReadingSession) {
     val geometry = mutableMapOf<String, PostGeometry>()
     private val initial = owner.last ?: owner.destination.position
+    // Only an explicit jump can mark a floor. Resume, return and approximate landings stay neutral.
+    private val markTarget = initial != null && owner.last == null && owner.recording == Recording.Preview && !owner.corrected
+    private data class Marker(val key: String, val offset: Int)
+    private var marker by mutableStateOf<Marker?>(null)
+    val highlighted get() = marker?.key
     private val end = owner.last == null && owner.destination.atEnd
     private var restoring by mutableStateOf(initial != null || end || owner.destination.key.page > 1)
     private var landed: Pair<String, Boolean>? = null
@@ -77,10 +83,21 @@ internal class ReadingViewport(private val reader: Reader, private val owner: Re
         LaunchedEffect(list) {
             list.interactionSource.interactions.collect {
                 if (it is DragInteraction.Start) {
+                    marker = null
                     owner.moved = true
                     owner.recording = Recording.Normal
                     restoring = false
                 }
+            }
+        }
+        // An accessibility scroll can finish in a single frame without a drag interaction.
+        // Compare against the actual landing, even before the first progress sample settles.
+        marker?.let { target ->
+            LaunchedEffect(list, target) {
+                snapshotFlow {
+                    list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == target.key }?.offset
+                }.first { it != target.offset }
+                if (marker == target) marker = null
             }
         }
         val page = initial?.page ?: owner.destination.key.page
@@ -115,6 +132,11 @@ internal class ReadingViewport(private val reader: Reader, private val owner: Re
             }
             lastKey = null
             landed = identity
+            marker = if (markTarget && landing.exact && !owner.moved) {
+                list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == landing.row.key }?.let {
+                    Marker(landing.row.key, it.offset)
+                }
+            } else null
             restoring = false
         }
         LaunchedEffect(list, keys, load.pages) {

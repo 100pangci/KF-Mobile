@@ -164,7 +164,7 @@ internal object CommunityPages {
             val label = listOfNotNull(correspondent?.text(), cells.getOrNull(4)?.text(),
                 status?.let { if (it == "是") "已读" else if (it == "否") "未读" else it }).joinToString(" · ")
             Entry(title.text().ifBlank { "无标题" }, label, target = target,
-                correspondent = correspondent?.text(),
+                correspondent = correspondent?.text(), unread = route.section == Inbox && status in setOf("否", "未读"),
                 member = correspondent?.selectFirst("a[href]")?.attr("href")?.memberRef(),
                 confirmRead = route.section == Inbox && status != "是" && status != "已读")
         }

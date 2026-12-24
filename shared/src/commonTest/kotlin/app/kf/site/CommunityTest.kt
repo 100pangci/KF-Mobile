@@ -57,6 +57,13 @@ class CommunityTest {
         val route = CommunityRoute(Section.Inbox)
         val page = CommunityPages.parse(route, html, 71)
         assertTrue(page.rows.single().confirmRead)
+        assertTrue(page.rows.single().unread)
+        for (status in listOf("是", "已读", "未读", "待确认", "", null)) {
+            val body = html.replace("<td>否</td>", status?.let { "<td>$it</td>" }.orEmpty())
+            val row = CommunityPages.parse(route, body, 71).rows.single()
+            assertEquals(status == "未读", row.unread)
+            assertEquals(status != "是" && status != "已读", row.confirmRead)
+        }
         assertEquals(2, page.next?.page)
         assertEquals("${ROOT}message.php?action=read&mid=2", page.rows.single().target?.address())
         assertNull(CommunityPages.parse(route, html.replace("receivebox&page", "sendbox&page"), 71).next)
@@ -87,6 +94,7 @@ class CommunityTest {
         val row = page.rows.single()
         assertEquals("乙", row.correspondent)
         assertFalse(row.confirmRead)
+        assertFalse(row.unread)
         assertTrue(row.actions.isEmpty())
         assertEquals("${ROOT}message.php?action=readscout&mid=4", row.target?.address())
         assertEquals(1, page.previous?.page)

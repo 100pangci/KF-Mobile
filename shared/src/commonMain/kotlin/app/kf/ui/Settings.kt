@@ -1,6 +1,7 @@
 package app.kf.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -58,15 +59,18 @@ internal fun TypeControls(save: (Appearance) -> Unit) {
             Text("阅读预览", style = MaterialTheme.typography.labelLarge, color = colors.primary)
             Text("山谷渐渐安静下来。月亮升起时，晚风正穿过林间的小路。", fontSize = style.font.sp,
                 lineHeight = style.height(false).sp, letterSpacing = 0.sp)
-            Text("“抬头看，第一颗星星出来了。”", fontSize = style.size(true).sp,
-                lineHeight = style.height(true).sp, letterSpacing = 0.sp, color = colors.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(colors.surfaceContainerHigh, MaterialTheme.shapes.small)) {
+                Spacer(Modifier.width(2.dp).fillMaxHeight().background(colors.secondary))
+                Text("抬头看，第一颗星星出来了。", Modifier.padding(10.dp), fontSize = style.size(true).sp,
+                    lineHeight = style.height(true).sp, letterSpacing = 0.sp, color = colors.onSurfaceVariant)
+            }
         }
     }
     Stepper("字号", "${style.font} sp", style.font > 14, style.font < 24) { save(style.copy(font = style.font + it)) }
     Stepper("行距", "${style.height(false)} sp", style.spacing > -2, style.spacing < 3) {
         save(style.copy(spacing = style.spacing + it))
     }
-    Text("行距显示正文总行高。文字会随系统字号一起缩放。", style = MaterialTheme.typography.bodySmall,
+    Text("行距显示整行高度。文字随系统字号缩放。", style = MaterialTheme.typography.bodySmall,
         color = colors.onSurfaceVariant)
 }
 
@@ -80,12 +84,27 @@ internal fun SettingsScreen(model: ForumModel, reader: Reader, supportsDynamic: 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp)) {
         TypeControls(save)
         Section("设备外观")
-        Column(Modifier.selectableGroup()) {
-            for (mode in ThemeMode.entries) Row(Modifier.fillMaxWidth().selectable(
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (mode in ThemeMode.entries) Column(Modifier.weight(1f).selectable(
                 style.mode == mode, role = Role.RadioButton, onClick = { save(style.copy(mode = mode)) },
-            ).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(mode.label, Modifier.weight(1f))
-                RadioButton(style.mode == mode, null)
+            ).heightIn(min = 60.dp).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                val active = style.mode == mode
+                val dark = mode == ThemeMode.Dark
+                val ink = if (dark) androidx.compose.ui.graphics.Color(0xFFE9E7EE) else androidx.compose.ui.graphics.Color(0xFF201F2A)
+                val paper = if (dark) androidx.compose.ui.graphics.Color(0xFF262732) else androidx.compose.ui.graphics.Color(0xFFF1F1F5)
+                Box(Modifier.fillMaxWidth().height(58.dp).background(if (mode == ThemeMode.System) colors.surfaceContainer else paper,
+                    MaterialTheme.shapes.small).padding(10.dp)) {
+                    if (mode == ThemeMode.System) Glyph(Symbol.Monitor, size = 21, tint = colors.onSurface)
+                    else Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Spacer(Modifier.width(22.dp).height(5.dp).background(ink, MaterialTheme.shapes.small))
+                        Spacer(Modifier.fillMaxWidth(.75f).height(4.dp).background(ink.copy(.55f), MaterialTheme.shapes.small))
+                        Spacer(Modifier.fillMaxWidth(.55f).height(4.dp).background(ink.copy(.55f), MaterialTheme.shapes.small))
+                    }
+                    if (active) Box(Modifier.align(Alignment.BottomEnd).background(colors.primary, MaterialTheme.shapes.extraSmall).padding(2.dp)) {
+                        Glyph(Symbol.Check, size = 15, tint = colors.onPrimary)
+                    }
+                }
+                Text(mode.label, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelLarge, color = if (active) colors.primary else colors.onSurface)
             }
         }
         if (supportsDynamic) Row(Modifier.fillMaxWidth().toggleable(style.dynamic, role = Role.Switch) {
@@ -97,6 +116,8 @@ internal fun SettingsScreen(model: ForumModel, reader: Reader, supportsDynamic: 
         Section("当前账号")
         Surface({ images = true }) {
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                Glyph(Symbol.Picture, size = 20, tint = colors.secondary)
+                Spacer(Modifier.width(10.dp))
                 Text("图片加载", Modifier.weight(1f))
                 Text(policy.label, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 Glyph(Symbol.Next, size = 18)

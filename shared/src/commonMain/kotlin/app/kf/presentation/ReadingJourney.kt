@@ -22,6 +22,7 @@ internal enum class Recording { Normal, Preview, Returning, AfterScroll }
 internal class ReadingSession(val destination: Destination, var recording: Recording) {
     val original = MutableStateFlow<Long?>(null)
     val compactBar = MutableStateFlow(destination.position?.compactBar == true)
+    val visibleFloor = MutableStateFlow(destination.position?.floor)
     var last: ReadingPosition? = null
     var moved = false
     var corrected = false
@@ -132,6 +133,7 @@ internal class ReadingJourney(
         }
         if (position == owner.last) return
         owner.last = position
+        owner.visibleFloor.value = position.floor
         library.observed(owner.destination.topic, position, owner.recording) {
             // A later nested jump must return to this now-established stop, even on immediate backgrounding.
             if (session === owner && owner.recording == Recording.Preview) owner.recording = Recording.Normal
@@ -279,7 +281,7 @@ internal class ReadingJourney(
             val page = pages.lastOrNull() ?: return
             if (page.data.posts.isEmpty()) return
             jump(Destination(topic, page.key as Read, atEnd = true))
-            session?.message?.value = "已到已加载内容末尾，尚未确认末页"
+            session?.message?.value = "已跳到目前能看到的最后一楼，可能还有下一页"
         }
     }
 

@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.filterNotNull
 
 private enum class Kind { Heading, Earlier, Row, Boundary, Error, Later, End }
 private data class Line<T>(val key: String, val page: Int, val kind: Kind, val row: PageRow<T>? = null)
+// A shorter loading row would push the last visible replies down before the next page arrives.
+private val pageEdge = Modifier.fillMaxWidth().heightIn(min = 56.dp)
 
 /** Posts and board topics share the same keys for measurement, anchoring and page selection. */
 @Composable
@@ -64,8 +66,7 @@ internal fun <T, P : ForumPage> PagedColumn(
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TextButton({ loader.recheck(n) }, enabled = !load.busy) { Text("重新加载这两页") }
                 }
-                Kind.Earlier, Kind.Later -> Box(Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                    contentAlignment = Alignment.Center) {
+                Kind.Earlier, Kind.Later -> Box(pageEdge, contentAlignment = Alignment.Center) {
                     val issue = load.failures[n]
                     when {
                         issue != null -> Failure(issue) { loader.retry(n) }
@@ -74,7 +75,9 @@ internal fun <T, P : ForumPage> PagedColumn(
                         else -> TextButton(loader::next) { Text("加载下一页") }
                     }
                 }
-                Kind.End -> Hint("已加载内容末尾")
+                Kind.End -> Box(pageEdge, contentAlignment = Alignment.Center) {
+                    Text("暂时没有更多内容", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }
@@ -118,19 +121,30 @@ private fun TrackWindow(list: LazyListState, lines: List<Line<*>>, loader: PageL
     val anchor = remember(list) { Anchor() }
     val keys = remember(lines) { lines.map { AnchorKey(it.key, it.row?.floorKey) } }
     SideEffect { anchor.update(list, lines, keys) }
+    // A single page with no neighbors already has the only possible focus. Keep anchoring
+    // on refresh, but don't collect every scroll layout until a paging link appears.
+    if (load.pages.size == 1 && load.previous == null && load.next == null) return
     LaunchedEffect(list, lines, loader, load.loading, load.failures) {
         snapshotFlow {
             val layout = list.layoutInfo
-            val visible = layout.visibleItemsInfo
             // A layout from the previous frame can still contain the old page indices.
-            if (layout.totalItemsCount != lines.size || visible.any { lines.getOrNull(it.index)?.key != it.key }) {
-                return@snapshotFlow null
+            if (layout.totalItemsCount != lines.size) return@snapshotFlow null
+            var first = -1
+            var last = -1
+            var low = Int.MAX_VALUE
+            var high = Int.MIN_VALUE
+            for (item in layout.visibleItemsInfo) {
+                val line = lines.getOrNull(item.index) ?: return@snapshotFlow null
+                if (line.key != item.key) return@snapshotFlow null
+                if (line.kind != Kind.Row) continue
+                if (first < 0) first = item.index
+                last = item.index
+                // Expanded pinned rows need not be in page order.
+                low = minOf(low, line.page)
+                high = maxOf(high, line.page)
             }
-            val rows = visible.filter { lines[it.index].kind == Kind.Row }
-            val first = rows.firstOrNull()?.index ?: return@snapshotFlow null
-            val last = rows.last().index
-            val pages = rows.minOf { lines[it.index].page }..rows.maxOf { lines[it.index].page }
-            Viewport(lines[first].page, pages, first <= 3, last >= lines.lastIndex - 3)
+            if (first < 0) return@snapshotFlow null
+            Viewport(lines[first].page, low..high, first <= 3, last >= lines.lastIndex - 3)
         }.filterNotNull().collect { viewport ->
             loader.viewport(viewport.first, viewport.pages)
             if (viewport.nearStart && (list.lastScrolledBackward || !viewport.nearEnd)) {
