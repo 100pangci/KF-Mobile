@@ -56,6 +56,7 @@ internal class ForumClient(
     private class ResultLink(val query: ForumQuery, val address: String)
     private val searches = linkedMapOf<SearchCursor, ResultLink>()
     private var bookmark: Prepared? = null
+    private val prices = linkedMapOf<Target, Prepared>()
     private var blockedUntil = TimeSource.Monotonic.markNow()
 
     /** Issue at most one query. A continuation is a capability for one result set, never a new POST. */
@@ -122,6 +123,7 @@ internal class ForumClient(
             owner?.let { session.rememberSearch(it, null) }
             searches.clear()
             bookmark = null
+            prices.clear()
             icons = null
             blockedUntil = TimeSource.Monotonic.markNow()
         }
@@ -214,13 +216,28 @@ internal class ForumClient(
 
     suspend fun fetch(key: PageKey): ForumPage = withContext(Dispatchers.Default) {
         access.withLock {
+            if (key is PageKey.Read) {
+                prices.keys.removeAll { it.topic?.id == key.topic.id && it.page == key.page }
+                if (bookmark?.defaults?.draft?.target?.topic?.id == key.topic.id) bookmark = null
+            }
+            var verifiedOwner: Long? = null
             val page = request(key.address()) { html ->
                 ForumParser.parse(key, html, controls(key, html)) { observed ->
                     if (owner != null && observed != null && observed != owner) throw ForumFailure(Problem.Expired)
                     if (owner != null && observed == null && key == PageKey.Home) throw ForumFailure(Problem.Changed)
+                    verifiedOwner = observed
                 }
             }
             persist(session.encode())
+            if (key is PageKey.Read && page is ForumPage.Reading && !page.title.isNullOrBlank() && verifiedOwner != null && verifiedOwner == owner) {
+                for (post in page.posts) {
+                    val amount = post.controls.price ?: continue
+                    val target = Target(Operation.Buy, page.controls.replyBoard, key.topic, post.member,
+                        post.id ?: continue, post.number ?: continue, page = key.page)
+                    if (prices.size >= 12) prices.remove(prices.keys.first())
+                    prices[target] = WriteForms.quote(target, page.title, amount).bind(this@ForumClient)
+                }
+            }
             page
         }
     }
@@ -230,6 +247,7 @@ internal class ForumClient(
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             if (target.operation.search) throw ForumFailure(Problem.FormChanged)
             if (target.operation == Operation.Edit && target.member?.uid != uid) throw ForumFailure(Problem.Denied)
+            if (target.operation == Operation.Buy) prices.remove(target)?.takeUnless { it.refreshNeeded() }?.let { return@withLock it }
             val ready = fetchForm(target, uid)
             persist(session.encode())
             ready.bind(this@ForumClient)
@@ -320,6 +338,7 @@ internal class ForumClient(
             val op = draft.target.operation
             if ((op.needsConsent || extras.packet.isNotBlank()) && !extras.accepted) throw ForumFailure(Problem.FormChanged)
             if (op.search) throw ForumFailure(Problem.FormChanged)
+            if (op == Operation.Buy || op.post) prices.keys.removeAll { it.topic?.id == draft.target.topic?.id }
             val form = if (prepared.refreshNeeded() || op.needsConsent || op in setOf(Operation.Profile, Operation.Edit,
                     Operation.DeleteMail, Operation.Folder, Operation.Move, Operation.Unfavorite, Operation.Block) ||
                 draft.resource != null || extras.packet.isNotBlank()) {
@@ -558,5 +577,5 @@ internal class ForumClient(
         return result
     }
 
-    override fun close() { searches.clear(); http.close() }
+    override fun close() { searches.clear(); prices.clear(); bookmark = null; http.close() }
 }

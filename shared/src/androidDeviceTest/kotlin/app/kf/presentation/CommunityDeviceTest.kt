@@ -44,6 +44,7 @@ class CommunityDeviceTest {
         ui.onNodeWithText("购买前核对 · 10 KFB").performClick(); editor(reader)
         ui.onNodeWithText("提交").assertDoesNotExist()
         ui.onNodeWithText("示例游记 · 首楼", substring = true).assertIsDisplayed()
+        assertEquals(1, forum.readRequests.size, "opening the sheet should reuse the visible price")
         assertEquals(0, forum.purchases.get())
         ui.onNodeWithText("支付 10 KFB").assertIsEnabled().performClick()
         ui.waitUntil(20_000) { reader.composer.state.value == null && reader.reading.state.value.value?.posts?.singleOrNull()?.controls?.price == null }
@@ -51,7 +52,7 @@ class CommunityDeviceTest {
         ui.onNodeWithText("购买后可见本内容").assertDoesNotExist()
         assertSame(session, reader.journey.session)
         assertEquals(1, forum.purchases.get())
-        assertEquals(4, forum.readRequests.size, "open, quote, revalidate and verify once")
+        assertEquals(3, forum.readRequests.size, "open, revalidate and verify once")
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 

@@ -16,7 +16,7 @@ import kotlin.time.TimeSource
 
 /** A capability bound to one freshly validated same-origin document. Never serialized or logged. */
 internal class Prepared internal constructor(
-    val defaults: EditorDefaults, val source: String, private val destination: String,
+    val defaults: EditorDefaults, val source: String, private val destination: String?,
     private val fields: Map<String, String>, private val multipart: Boolean = false,
     private val getAction: Boolean = false, private val keep: List<String> = emptyList(),
     private val issued: TimeMark = TimeSource.Monotonic.markNow(),
@@ -52,6 +52,7 @@ internal class Prepared internal constructor(
     }
 
     fun consume(draft: Draft, extra: Extras): Submission {
+        val destination = destination ?: changed() // A display-only price never contains a payment URL.
         checkForm(!used && !draft.pending && draft.target == defaults.draft.target)
         used = true
         val op = draft.target.operation
@@ -243,6 +244,13 @@ internal object WriteForms {
 
     fun prepare(target: Target, html: String, uid: Long): Prepared = prepare(target, verifiedDocument(html, uid), uid, html)
 
+    fun quote(target: Target, title: String, price: Int, payment: String? = null): Prepared {
+        checkForm(target.operation == Buy && title.isNotBlank() && price in 1..10000)
+        val label = if (target.post == PostId.Original) "首楼" else "第 ${target.floor} 楼"
+        return Prepared(EditorDefaults(Draft(target), notice = "$title · $label\n购买后可见本内容", price = price),
+            source(target), payment, emptyMap(), getAction = true)
+    }
+
     fun prepare(target: Target, doc: Document, uid: Long, html: String): Prepared {
         val source = source(target)
         val op = target.operation
@@ -379,10 +387,7 @@ internal object WriteForms {
             val floor = doc.select(".k_flr").singleOrNull { it.attr("id").postId() == pid } ?: changed()
             checkForm(floor.matchesPurchase(target))
             val (price, link) = floor.sale(topic, pid) ?: changed()
-            checkForm(title.isNotBlank())
-            val label = if (pid == PostId.Original) "首楼" else "第 ${target.floor} 楼"
-            return Prepared(EditorDefaults(blank, notice = "$title · $label\n购买后可见本内容", price = price),
-                source, link.toString(), emptyMap(), getAction = true)
+            return quote(target, title, price, link.toString())
         }
         if (op == Rate) return Prepared(EditorDefaults(blank, notice = "$title\n站点提示评分可能获得奖励，此入口可能立即产生记录，尚未核实后续页面。"),
             source, doc.ratingLink(topic)?.toString() ?: changed(), emptyMap(), getAction = true)
