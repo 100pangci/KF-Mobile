@@ -36,7 +36,7 @@ class FixtureChecks {
     @Test fun verifyMigration() {
         repeat(2) { launch ->
             start()
-            device.tap(By.text("收藏"))
+            device.library()
             device.requireNode(By.text("我的收藏"))
             device.requireNode(By.text(TITLE))
             val (pages, calls, saved) = device.stats()
@@ -49,7 +49,7 @@ class FixtureChecks {
     @Test fun verifyReaderUpgrade() {
         repeat(2) {
             start()
-            device.tap(By.text("收藏"))
+            device.library()
             device.requireNode(By.text("我的收藏"))
             device.requireNode(By.text(TITLE))
             val (pages, calls, saved) = device.stats()

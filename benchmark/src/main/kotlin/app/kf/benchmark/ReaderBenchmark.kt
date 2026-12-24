@@ -53,16 +53,20 @@ internal fun UiDevice.returnHome() {
     requireNode(By.text(TITLE))
 }
 
+internal fun UiDevice.library() {
+    if (hasObject(By.desc("收藏"))) tap(By.desc("收藏")) else tap(By.text("收藏"))
+}
+
 // Pause recording through the public UI so opening the same cached topic is one tap in both versions.
 internal fun UiDevice.prepare() {
     requireNode(By.text(TITLE))
     if (!executeShellCommand("dumpsys package $TARGET").contains("versionName=0.1.0-bench")) {
-        tap(By.text("收藏"))
+        library()
         tap(By.text("阅读历史"))
         requireNode(By.textContains("记录"))
         if (hasObject(By.text("暂停记录"))) tap(By.text("暂停记录"))
         requireNode(By.text("恢复记录"))
-        tap(By.text("动态"))
+        if (hasObject(By.desc("返回"))) tap(By.desc("返回")) else tap(By.text("动态"))
     }
     openTopic()
     returnHome()
