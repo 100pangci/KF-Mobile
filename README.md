@@ -14,7 +14,7 @@
 |---|---|---|---|
 |![收件箱](docs/screenshots/v4/inbox.png)|![账号入口](docs/screenshots/v4/me.png)|![回复](docs/screenshots/v4/quote.png)|![本机排版预览](docs/screenshots/v4/preview.png)|
 
-**试用前请阅读[功能矩阵](docs/FEATURE_MATRIX.md)和[实站验证范围](docs/PHASE_3G.md)。** 开发版有真实的提交能力。业务写入、远端查询、消费和打开未读私信仍待授权验证。调研只在登录时使用 POST。使用真实账号时，只有确定要执行操作才点确认。部分操作无法撤销。
+**试用前请阅读[功能矩阵](docs/FEATURE_MATRIX.md)和[实站验证范围](docs/PHASE_3G.md)。** 开发版有真实的提交能力。业务写入、远端查询、消费和打开未读私信仍待授权验证。0.3 的实站调研仅在登录时使用 POST，0.4 的回归使用虚构样本。使用真实账号时，只有确定要执行操作才点确认。部分操作无法撤销。
 
 ## 使用
 
