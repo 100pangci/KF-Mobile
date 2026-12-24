@@ -60,14 +60,18 @@ internal class ForumClient(
         try { return work() } finally { report(phase, start.elapsedNow().inWholeNanoseconds) }
     }
 
-    private inner class Queue {
+    private class Queue(private val observe: ((RequestPhase, Long) -> Unit)?) {
         private val mutex = Mutex()
         suspend inline fun <T> withLock(block: () -> T): T {
-            measure(RequestPhase.Queue) { mutex.lock() }
-            try { return block() } finally { mutex.unlock() }
+            val start = observe?.let { TimeSource.Monotonic.markNow() }
+            mutex.lock()
+            try {
+                if (start != null) observe?.invoke(RequestPhase.Queue, start.elapsedNow().inWholeNanoseconds)
+                return block()
+            } finally { mutex.unlock() }
         }
     }
-    private val access = Queue()
+    private val access = Queue(observe)
     private suspend fun saveSession() = measure(RequestPhase.Persist) { persist(session.encode()) }
     private var owner: Long? = null
     private class ResultLink(val query: ForumQuery, val address: String)
