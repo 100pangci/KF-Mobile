@@ -123,7 +123,7 @@ dependencies {
     implementation(libs.ksoup)
     implementation(libs.sqlite)
     implementation(libs.coil.base)
-    if (!legacy && !pinnedReader) implementation(libs.coil.gif)
+    if (!legacy && (!pinnedReader || target == "baseline5")) implementation(libs.coil.gif)
     implementation(libs.coil.compose)
     implementation(libs.coil.network)
 }

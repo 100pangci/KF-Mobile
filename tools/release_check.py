@@ -34,7 +34,8 @@ def validate(apk):
     info = run(TOOLS / 'aapt2', 'dump', 'badging', apk)
     count = ((ROOT / 'version-code.txt').read_text().strip() if not (ROOT / '.git').exists()
              else run('git', 'rev-list', '--count', 'HEAD'))
-    if f"package: name='{PACKAGE}' versionCode='{count}' versionName='1.1.0'" not in info or 'application-debuggable' in info:
+    if (int(count) <= 134 or f"package: name='{PACKAGE}' versionCode='{count}' versionName='1.2.0'" not in info
+            or 'application-debuggable' in info or "minSdkVersion:'26'" not in info):
         raise ValueError('Invalid Release metadata')
     with zipfile.ZipFile(apk) as z:
         for abi in ['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64']:
@@ -107,8 +108,8 @@ def smoke(args):
             raise ValueError('The upgrade emulator must remain offline with Wi-Fi off')
     if args.previous:
         previous = run(TOOLS / 'aapt2', 'dump', 'badging', args.previous.resolve())
-        if "package: name='app.kf.mobile' versionCode='5' versionName='1.0.0'" not in previous:
-            raise ValueError('Expected v1.0.0 as the upgrade source')
+        if "package: name='app.kf.mobile' versionCode='134' versionName='1.1.0'" not in previous:
+            raise ValueError('Expected v1.1.0 as the upgrade source')
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
         key = Path(folder) / 'temporary.jks'
