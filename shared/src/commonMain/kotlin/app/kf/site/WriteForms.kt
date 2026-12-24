@@ -356,7 +356,8 @@ internal object WriteForms {
             checkForm(floor.matchesPurchase(target))
             val (price, link) = floor.sale(topic, pid) ?: changed()
             checkForm(title.isNotBlank())
-            return Prepared(EditorDefaults(blank, notice = "$title · ${target.floor ?: "?"} 楼\n购买后可见本内容", price = price),
+            val label = if (pid == PostId.Original) "首楼" else "第 ${target.floor} 楼"
+            return Prepared(EditorDefaults(blank, notice = "$title · $label\n购买后可见本内容", price = price),
                 source, link.toString(), emptyMap(), getAction = true)
         }
         if (op == Rate) return Prepared(EditorDefaults(blank, notice = "$title\n站点提示评分可能获得奖励，此入口可能立即产生记录，尚未核实后续页面。"),

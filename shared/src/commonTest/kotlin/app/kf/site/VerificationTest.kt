@@ -111,6 +111,8 @@ class VerificationTest {
             val first = api.search(query)
             val cursor = assertNotNull(first.searchNext)
             assertEquals(82L, first.rows.single().topic?.member?.uid)
+            assertEquals("小川", first.rows.single().topic?.author)
+            assertNull(first.rows.single().topic?.category)
             assertEquals(2, cursor.page)
             assertFailsWith<ForumFailure> { api.search(query, SearchCursor(2)) }
             assertFailsWith<ForumFailure> { api.search(query.copy(board = 1), cursor) }

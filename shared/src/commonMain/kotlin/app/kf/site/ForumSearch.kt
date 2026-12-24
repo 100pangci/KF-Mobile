@@ -60,10 +60,13 @@ internal fun searchResults(doc: Document, page: Int, previous: String?, issue: (
         val ref = url.topicRef() ?: return@mapNotNull null
         val name = link.text().takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val row = link.closest("tr")
-        val cells = row?.select("td")
-        val author = row?.selectFirst("a.bl[href]") ?: cells?.getOrNull(2)?.selectFirst("a[href]")
+        // Only the three-column search table puts the forum in cell two. The compact list
+        // can put the author there, with no forum or category at all.
+        val cells = row?.takeIf { it.closest("table")?.hasClass("thread1") == true }?.select("td")
+        val authorCell = cells?.getOrNull(2) ?: row?.selectFirst("td.bl")
+        val author = row?.selectFirst("a.bl[href]") ?: authorCell?.selectFirst("a[href]")
         Entry(name, topic = Topic(ref, name, category = row?.selectFirst(".k_tt_box font")?.text() ?: cells?.getOrNull(1)?.text(),
-            author = author?.text() ?: row?.selectFirst("td.bl")?.text(), member = author?.attr("href")?.memberRef()),
+            author = author?.text() ?: authorCell?.text(), member = author?.attr("href")?.memberRef()),
             reply = url.number("spid")?.let { PostId.Reply(it) })
     }.distinctBy { it.topic?.ref?.id to it.reply }
     if (rows.isEmpty() && tables.none { it.text().trim() in listOf("没有符合条件的主题", "未找到相关主题") }) return null

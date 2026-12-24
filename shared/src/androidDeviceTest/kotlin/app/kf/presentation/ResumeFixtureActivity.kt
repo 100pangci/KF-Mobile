@@ -90,6 +90,7 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
                     respond(if (tid == 4L) dailyReading else original)
                 }
                 "/profile.php" -> respond(if (request.url.parameters["action"] == "favor") sampleLibrary else communityFixture(request.url))
+                "/message.php" -> respond(communityFixture(request.url).replace("000/post/motion.gif", "000/post/one.png"))
                 else -> respond(communityFixture(request.url))
             }
         }

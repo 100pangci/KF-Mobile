@@ -43,6 +43,7 @@ class CommunityDeviceTest {
         val session = reader.journey.session
         ui.onNodeWithText("购买前核对 · 10 KFB").performClick(); editor(reader)
         ui.onNodeWithText("提交").assertDoesNotExist()
+        ui.onNodeWithText("示例游记 · 首楼", substring = true).assertIsDisplayed()
         assertEquals(0, forum.purchases.get())
         ui.onNodeWithText("支付 10 KFB").assertIsEnabled().performClick()
         ui.waitUntil(20_000) { reader.composer.state.value == null && reader.reading.state.value.value?.posts?.singleOrNull()?.controls?.price == null }
