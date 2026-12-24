@@ -1,6 +1,6 @@
 # KF-Mobile 验证记录
 
-当前开发版见 [0.4.0-dev 验证](PHASE_4I.md)和[模拟器对照](PHASE_4H.md)。站内操作仍遵循 [0.3 记录中的授权范围](PHASE_3G.md)和[功能矩阵](FEATURE_MATRIX.md)。[持续集成](PHASE_3A.md)说明如何定位构建和设备报告。v0.2 尚未完成真机基准与七天试用。
+Android [v1.0.0](https://github.com/100pangci/KF-Mobile/releases/tag/v1.0.0) 使用 PR #2 合入的应用代码。发布版本为 `1.0.0`（5），签名与升级限制见 [README](../README.md#安装与升级)。开发阶段的 [0.4.0-dev 验证](PHASE_4I.md)和[模拟器对照](PHASE_4H.md)保留当时的版本、测试环境和测量数据。站内操作的实测范围见 [0.3 记录](PHASE_3G.md)和[功能矩阵](FEATURE_MATRIX.md)。[持续集成](PHASE_3A.md)说明如何定位构建和设备报告。真机基准与七天连续试用仍待完成。
 
 ## Phase 1 历史记录
 
