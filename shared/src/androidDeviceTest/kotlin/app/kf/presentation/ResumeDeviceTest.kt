@@ -215,9 +215,10 @@ class ResumeDeviceTest {
         ui.onNodeWithContentDescription("返回").performClick()
         ui.onNodeWithContentDescription("收藏").performClick()
         ui.onNodeWithText("可离线阅读", substring = true).assertIsDisplayed()
-        ui.onNodeWithText("从头阅读").assertIsDisplayed()
         ui.waitUntil(10_000) { !reader.favoriteSync.state.value.busy && 2L in reader.library.data.value.confirmedBookmarks }
-        ui.onNodeWithContentDescription("取消收藏").performClick()
+        ui.onNodeWithContentDescription("管理示例主题").performClick()
+        ui.onNodeWithText("从头阅读").assertIsDisplayed()
+        ui.onNodeWithText("取消收藏").performClick()
         ui.waitUntil(10_000) { reader.favorites.value.isEmpty() }
         ui.onNodeWithText("阅读历史").performClick()
         ui.onNodeWithText("上次读到第 328 楼", substring = true).assertIsDisplayed()
@@ -239,7 +240,8 @@ class ResumeDeviceTest {
         ui.onNodeWithText("阅读历史").performClick()
         ui.onNodeWithText("恢复记录").performClick()
         ui.waitUntil(10_000) { next.library.data.value.preferences.recordHistory }
-        ui.onNodeWithContentDescription("删除这条历史").performClick()
+        ui.onNodeWithContentDescription("管理", substring = true).performClick()
+        ui.onNodeWithText("删除这条历史").performClick()
         ui.onNodeWithText("确认删除").performClick()
         ui.waitUntil(10_000) { next.library.data.value.positions.isEmpty() }
         ui.onNodeWithText("暂无阅读历史").assertIsDisplayed()

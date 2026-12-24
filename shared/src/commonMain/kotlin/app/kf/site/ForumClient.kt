@@ -55,6 +55,7 @@ internal class ForumClient(
     private var owner: Long? = null
     private class ResultLink(val query: ForumQuery, val address: String)
     private val searches = linkedMapOf<SearchCursor, ResultLink>()
+    private var bookmark: Prepared? = null
     private var blockedUntil = TimeSource.Monotonic.markNow()
 
     /** Issue at most one query. A continuation is a capability for one result set, never a new POST. */
@@ -119,6 +120,7 @@ internal class ForumClient(
     fun bindOwner(uid: Long?) {
         if (owner != uid) {
             searches.clear()
+            bookmark = null
             icons = null
             blockedUntil = TimeSource.Monotonic.markNow()
         }
@@ -200,6 +202,13 @@ internal class ForumClient(
                 ForumParser.parse(key, html) { observed ->
                     if (owner != null && observed != null && observed != owner) throw ForumFailure(Problem.Expired)
                     if (owner != null && observed == null && key == PageKey.Home) throw ForumFailure(Problem.Changed)
+                }.also { page ->
+                    val uid = owner
+                    if (key is PageKey.Read && page is ForumPage.Reading && page.controls.favorite && uid != null) {
+                        val target = Target(Operation.Favorite, topic = key.topic, page = key.page)
+                        bookmark = try { WriteForms.prepare(target, html, uid).bind(this@ForumClient) }
+                        catch (_: ForumFailure) { null }
+                    }
                 }
             }
             persist(session.encode())
@@ -225,6 +234,52 @@ internal class ForumClient(
         } else source
         return request(url) { WriteForms.prepare(target, it, uid) }
     }
+
+    internal class Inventory(val page: CommunityPage, val removals: Map<Long, Prepared>)
+
+    /** A complete inventory already contains the removal controls. Do not retain the HTML. */
+    suspend fun inventory(remove: List<TopicRef> = emptyList()): Inventory = withContext(Dispatchers.Default) {
+        access.withLock {
+            val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
+            val route = CommunityRoute(Section.Favorites)
+            val snapshot = request(route.address()) { html ->
+                val page = CommunityPages.parse(route, html, uid)
+                val members = page.rows.mapNotNull { it.topic?.ref?.id }.toSet()
+                val actions = if (!page.complete) emptyMap() else WriteForms.removalForms(html, uid, remove.filter { it.id in members })
+                    .mapValues { it.value.bind(this@ForumClient) }
+                Inventory(page, actions)
+            }
+            persist(session.encode())
+            snapshot
+        }
+    }
+
+    /** A positive short response only permits continuing this batch. Membership always comes from the list. */
+    suspend fun changeBookmark(topic: TopicRef, add: Boolean, removal: Prepared?, stopped: () -> Boolean): Boolean =
+        withContext(Dispatchers.Default) {
+            access.withLock {
+                val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
+                if (stopped()) return@withLock false
+                val form = if (add) {
+                    val cached = bookmark?.takeIf { !it.refreshNeeded() && it.defaults.draft.target.topic == topic }
+                    if (cached != null) bookmark = null
+                    cached ?: fetchForm(Target(Operation.Favorite, topic = topic), uid).bind(this@ForumClient)
+                } else removal?.takeUnless { it.refreshNeeded() } ?: throw ForumFailure(Problem.FormChanged)
+                form.checkIssuer(this@ForumClient)
+                val draft = form.defaults.draft
+                val op = draft.target.operation
+                if (draft.target.topic != topic || op != (if (add) Operation.Favorite else Operation.Unfavorite))
+                    throw ForumFailure(Problem.FormChanged)
+                val send = form.consume(draft, Extras())
+                if (stopped()) return@withLock false
+                request(send.address, send.body, form.source, mutation = true, redirect = { false }) { html ->
+                    val result = WriteForms.receipt(op, html, uid)
+                    if (result is Receipt.Rejected) throw ForumFailure(result.problem)
+                    val response = html.trim().trimEnd('。', '！', '!')
+                    if (add) response == "收藏成功" else response in setOf("取消收藏成功", "移除收藏成功")
+                }
+            }
+        }
 
     suspend fun checkPurchase(target: Target): Boolean = withContext(Dispatchers.Default) {
         access.withLock {

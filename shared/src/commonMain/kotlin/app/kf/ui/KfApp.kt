@@ -22,6 +22,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -268,9 +270,13 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             }
             val haptic = LocalHapticFeedback.current
             val scale by animateFloatAsState(if (saved) 1.09f else 1f)
-            IconButton({ reader.toggle(nav.topic); haptic.performHapticFeedback(HapticFeedbackType.ContextClick) }, Modifier.size(48.dp), enabled = reader.viewer != null && !sync.busy) {
+            IconButton({ reader.favoriteSync.change(listOf(nav.topic), !saved); haptic.performHapticFeedback(HapticFeedbackType.ContextClick) },
+                Modifier.size(48.dp), enabled = reader.viewer != null && sync.changing.isEmpty()) {
                 Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
-                    if (saved) Glyph(Symbol.Saved, "取消收藏", 22, colors.primary) else Glyph(Symbol.Save, "加入收藏", 22)
+                    if (nav.topic.ref.id in sync.changing) CircularProgressIndicator(Modifier.size(22.dp).semantics {
+                        contentDescription = "正在更新收藏"
+                    }, strokeWidth = 2.dp)
+                    else if (saved) Glyph(Symbol.Saved, "取消收藏", 22, colors.primary) else Glyph(Symbol.Save, "加入收藏", 22)
                 }
             }
             key(nav.step) { ReadingActions(reader, nav.topic, save) }

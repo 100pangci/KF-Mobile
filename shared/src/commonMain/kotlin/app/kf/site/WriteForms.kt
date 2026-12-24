@@ -191,6 +191,22 @@ private fun Element.preserved(allowed: Set<String>): Map<String, String> = build
 }
 
 internal object WriteForms {
+    /** Called only for the rows present in a fully validated all-items inventory. */
+    fun removalForms(html: String, uid: Long, topics: List<TopicRef>): Map<Long, Prepared> {
+        if (topics.isEmpty()) return emptyMap()
+        val doc = verifiedDocument(html, uid)
+        val form = doc.form("profile.php", "favor") { it.selectFirst("input[type=radio][name=job][value=clear]") != null }
+        val rows = form.select(".k_fav_r").groupBy { it.selectFirst(".k_fav_title a")?.attr("href")?.route("read.php")?.number("tid") }
+        return topics.associate { topic ->
+            val target = Target(Unfavorite, topic = topic)
+            val row = rows[topic.id]?.singleOrNull() ?: changed()
+            checkForm(row.inputValue("delid[]") == topic.id.toString())
+            val source = source(target)
+            topic.id to Prepared(EditorDefaults(Draft(target)), source, source,
+                mapOf("job" to "clear", "delid[]" to topic.id.toString()))
+        }
+    }
+
     fun source(target: Target): String {
         val op = target.operation
         val tid = target.topic?.id

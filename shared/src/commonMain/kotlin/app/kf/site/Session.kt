@@ -8,7 +8,7 @@ import kotlin.time.Clock
 import kotlin.time.TimeSource
 
 /** Single HTTPS origin. Never used by the image loader or external links. */
-internal class Session(private val clock: Clock = Clock.System) {
+internal class Session(private val clock: Clock = Clock.System, private val pause: suspend (Long) -> Unit = { delay(it) }) {
     @Serializable
     private class Value(val raw: String, val until: Long?)
 
@@ -18,7 +18,7 @@ internal class Session(private val clock: Clock = Clock.System) {
 
     // Authentication, browsing and cache replacement may use different clients in one session.
     suspend fun awaitRequestSlot() {
-        lastRequest?.let { delay(900L - it.elapsedNow().inWholeMilliseconds) }
+        lastRequest?.let { pause((900L - it.elapsedNow().inWholeMilliseconds).coerceAtLeast(0)) }
         lastRequest = TimeSource.Monotonic.markNow()
     }
 
