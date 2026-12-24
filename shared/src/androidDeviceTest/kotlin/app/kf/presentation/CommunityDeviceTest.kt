@@ -41,7 +41,13 @@ class CommunityDeviceTest {
         fun consent() {
             ui.onNodeWithText("查询").performClick()
             ui.onNodeWithText("提交查询").assertIsNotEnabled()
-            ui.onNode(isToggleable() and hasAnyAncestor(isDialog())).performClick()
+            val consent = ui.onNode(isToggleable() and hasAnyAncestor(isDialog()))
+            consent.assert(hasText("已核对目标并接受本次操作的费用和影响")).assertIsOff().performClick()
+            consent.assertIsOn()
+            ui.onNodeWithText("提交查询").assertIsEnabled()
+            consent.performClick().assertIsOff()
+            ui.onNodeWithText("提交查询").assertIsNotEnabled()
+            consent.performClick().assertIsOn()
             ui.onNodeWithText("提交查询").performClick()
         }
         assertEquals(0, forum.submissions.get())

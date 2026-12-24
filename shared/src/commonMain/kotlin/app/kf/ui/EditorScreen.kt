@@ -3,6 +3,7 @@ package app.kf.ui
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
@@ -18,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -497,7 +499,11 @@ private fun Field(label: String, value: String, enabled: Boolean = true, secret:
 
 @Composable
 private fun CheckRow(label: String, value: Boolean, enabled: Boolean = true, update: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(value, update, enabled = enabled); Text(label) }
+    Row(Modifier.fillMaxWidth().toggleable(value, enabled, Role.Checkbox, update).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(value, onCheckedChange = null, modifier = Modifier.padding(horizontal = 12.dp), enabled = enabled)
+        Text(label)
+    }
 }
 
 @Composable
