@@ -1,144 +1,142 @@
 package app.kf.ui
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.size
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Fill
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.kf.domain.Problem
+import kotlinx.coroutines.flow.MutableSharedFlow
+
+private val day = lightColorScheme(
+    primary = Color(0xFFAC274B), onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFE7EC), onPrimaryContainer = Color(0xFF861C3B),
+    secondary = Color(0xFF475E88), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE6EDFC), onSecondaryContainer = Color(0xFF2A416B),
+    tertiary = Color(0xFF226F67), tertiaryContainer = Color(0xFFDBF3ED), onTertiaryContainer = Color(0xFF195D54),
+    surface = Color(0xFFFFFDFC), background = Color(0xFFF5F5F8), surfaceContainerLowest = Color.White,
+    surfaceContainer = Color(0xFFF1F1F5), surfaceContainerLow = Color(0xFFF6F6F9),
+    surfaceContainerHigh = Color(0xFFECECF2), surfaceContainerHighest = Color(0xFFE6E6ED),
+    onSurface = Color(0xFF201F2A), onBackground = Color(0xFF201F2A), onSurfaceVariant = Color(0xFF60616F),
+    outline = Color(0xFF82828F), outlineVariant = Color(0xFFE4E3E9),
+    error = Color(0xFFB22521), errorContainer = Color(0xFFFFECE7), onErrorContainer = Color(0xFF86211A),
+    inverseSurface = Color(0xFF2B2934), inverseOnSurface = Color.White, inversePrimary = Color(0xFFFFB1C3),
+)
+private val night = darkColorScheme(
+    primary = Color(0xFFFF9AB2), onPrimary = Color(0xFF530C23),
+    primaryContainer = Color(0xFF4C2232), onPrimaryContainer = Color(0xFFFFC4D1),
+    secondary = Color(0xFFB0C8F6), onSecondary = Color(0xFF162C4B),
+    secondaryContainer = Color(0xFF253451), onSecondaryContainer = Color(0xFFD2E1FF),
+    tertiary = Color(0xFF93D8CA), tertiaryContainer = Color(0xFF183D3A), onTertiaryContainer = Color(0xFFAFE6DC),
+    surface = Color(0xFF17171E), background = Color(0xFF111117), surfaceContainerLowest = Color(0xFF101015),
+    surfaceContainerLow = Color(0xFF1F2029), surfaceContainer = Color(0xFF262732),
+    surfaceContainerHigh = Color(0xFF2E303C), surfaceContainerHighest = Color(0xFF383946),
+    onSurface = Color(0xFFE9E7EE), onBackground = Color(0xFFE9E7EE), onSurfaceVariant = Color(0xFFBCBCCB),
+    outline = Color(0xFF9899A9), outlineVariant = Color(0xFF373742),
+    error = Color(0xFFFFB1A4), errorContainer = Color(0xFF4B2320), onErrorContainer = Color(0xFFFFDAD3),
+    inverseSurface = Color(0xFFE9E7EF), inverseOnSurface = Color(0xFF201F2A), inversePrimary = Color(0xFF992345),
+)
+
+internal val ColorScheme.success get() = if (surface.luminance() > .5f) Color(0xFF176957) else Color(0xFF8BDCC2)
+internal val ColorScheme.warning get() = if (surface.luminance() > .5f) Color(0xFF884914) else Color(0xFFFFC481)
+internal val ColorScheme.unread get() = primary
+internal val ColorScheme.quote get() = surfaceContainerLow
+
+private fun type(size: Int, height: Int, weight: FontWeight = FontWeight.Normal) =
+    TextStyle(fontSize = size.sp, lineHeight = height.sp, fontWeight = weight, letterSpacing = 0.sp)
+
+private val typeScale = Typography(
+    headlineMedium = type(26, 36, FontWeight.Bold), headlineSmall = type(22, 31, FontWeight.Bold),
+    titleLarge = type(20, 28, FontWeight.SemiBold), titleMedium = type(17, 25, FontWeight.SemiBold),
+    titleSmall = type(15, 22, FontWeight.SemiBold), bodyLarge = type(16, 26), bodyMedium = type(14, 22),
+    bodySmall = type(12, 18), labelLarge = type(14, 20, FontWeight.Medium),
+    labelMedium = type(12, 18, FontWeight.Medium), labelSmall = type(11, 16, FontWeight.Medium),
+)
+private val shapes = Shapes(RoundedCornerShape(4.dp), RoundedCornerShape(7.dp), RoundedCornerShape(11.dp),
+    RoundedCornerShape(16.dp), RoundedCornerShape(22.dp))
 
 @Composable
 internal fun Theme(system: ColorScheme?, content: @Composable () -> Unit) {
-    val palette = system ?: if (LocalAppearance.current.isDark()) darkColorScheme(
-        primary = Color(0xFFFFACC0), onPrimary = Color(0xFF5E102E),
-        primaryContainer = Color(0xFF70283E), onPrimaryContainer = Color(0xFFFFD9E1),
-        secondaryContainer = Color(0xFF572C3C), onSecondaryContainer = Color(0xFFFFD9E1),
-        surface = Color(0xFF161315), background = Color(0xFF161315),
-        surfaceContainer = Color(0xFF241F21), surfaceContainerLow = Color(0xFF201C1E),
-        surfaceContainerHigh = Color(0xFF31292D), onSurface = Color(0xFFF3ECED),
-        onSurfaceVariant = Color(0xFFCCBFC2), outlineVariant = Color(0xFF433A3E),
-    ) else lightColorScheme(
-        primary = Color(0xFFAA3456), onPrimary = Color.White,
-        primaryContainer = Color(0xFFFFDEE6), onPrimaryContainer = Color(0xFF7D1838),
-        secondaryContainer = Color(0xFFFCDCE3), onSecondaryContainer = Color(0xFF7D1838),
-        surface = Color(0xFFFFFBFA), background = Color(0xFFFFFBFA),
-        surfaceContainer = Color(0xFFF9F0F1), surfaceContainerLow = Color(0xFFFCF4F4),
-        surfaceContainerHigh = Color(0xFFF5EBED), onSurface = Color(0xFF241E21),
-        onSurfaceVariant = Color(0xFF6B6065), outlineVariant = Color(0xFFE8DEE0),
-    )
-    MaterialExpressiveTheme(colorScheme = palette, content = content)
+    MaterialExpressiveTheme(colorScheme = system ?: if (LocalAppearance.current.isDark()) night else day,
+        typography = typeScale, shapes = shapes, content = content)
 }
 
-internal enum class Symbol { Moon, Feed, Grid, Save, Saved, Back, Refresh, Menu, Next, Search, Close, Chat, Picture, Pin, Sort, Select, Add, Minus }
-
-// This icon repeats in every visible post. VectorPainter can reuse its raster between frames.
-internal val CopyIcon by lazy {
-    ImageVector.Builder("Copy", 19.dp, 19.dp, 24f, 24f).apply {
-        path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f,
-            strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
-            moveTo(10f, 8f)
-            horizontalLineTo(18f)
-            quadTo(20f, 8f, 20f, 10f)
-            verticalLineTo(19f)
-            quadTo(20f, 21f, 18f, 21f)
-            horizontalLineTo(10f)
-            quadTo(8f, 21f, 8f, 19f)
-            verticalLineTo(10f)
-            quadTo(8f, 8f, 10f, 8f)
-            close()
-            moveTo(15f, 4f)
-            verticalLineTo(3f)
-            horizontalLineTo(4f)
-            verticalLineTo(16f)
-        }
-    }.build()
+// Derived only from the visible label. The tint is decorative and never used as an identity key.
+@Composable
+internal fun Avatar(name: String?, size: Int = 36, mark: Symbol? = null) {
+    val c = MaterialTheme.colorScheme
+    val ink = when (name.orEmpty().hashCode().ushr(1) % 5) {
+        0 -> c.primary
+        1 -> c.tertiary
+        2 -> c.secondary
+        3 -> c.warning
+        else -> if (c.surface.luminance() > .5f) Color(0xFF73508D) else Color(0xFFD8B3F7)
+    }
+    val initial = name?.trim()?.firstOrNull()?.takeIf { it.isLetterOrDigit() }
+    Box(Modifier.size(size.dp).clearAndSetSemantics { }.background(ink.copy(.115f), CircleShape)
+        .drawWithCache {
+            val radius = this.size.width / 2
+            onDrawBehind {
+                drawCircle(ink.copy(.09f), radius * .36f, Offset(radius * 1.35f, radius * .51f))
+                drawCircle(ink.copy(.13f), radius * .12f, Offset(radius * .44f, radius * 1.51f))
+            }
+        }, contentAlignment = Alignment.Center) {
+        if (mark != null || initial == null) Glyph(mark ?: Symbol.User, size = size / 2, tint = ink)
+        else Text(initial.uppercase(), color = ink, fontWeight = FontWeight.Bold,
+            fontSize = with(LocalDensity.current) { (size * .45f).dp.toSp() }, maxLines = 1)
+    }
 }
 
 @Composable
-internal fun Glyph(
-    icon: Symbol, description: String? = null, size: Int = 24, tint: Color = LocalContentColor.current,
-) {
-    Canvas(Modifier.size(size.dp).semantics { if (description != null) contentDescription = description }) {
-        val line = Stroke(1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        fun shape(vararg points: Pair<Int, Int>) = Path().apply {
-            points.forEachIndexed { i, (x, y) ->
-                if (i == 0) moveTo(x.toFloat(), y.toFloat()) else lineTo(x.toFloat(), y.toFloat())
-            }
+internal fun TabLabel(label: String, active: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val width by androidx.compose.animation.core.animateDpAsState(if (active) 24.dp else 0.dp, tween(170))
+    Column(Modifier.selectable(active, role = Role.Tab, onClick = onClick).sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.heightIn(min = 45.dp), contentAlignment = Alignment.Center) {
+            Text(label, Modifier.padding(vertical = 7.dp), color = if (active) colors.onSurface else colors.onSurfaceVariant,
+                style = MaterialTheme.typography.titleSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
         }
-        scale(this.size.width / 24f, Offset.Zero) {
-            when (icon) {
-                Symbol.Moon -> {
-                    drawPath(Path().apply {
-                        moveTo(12f, 1.5f)
-                        cubicTo(-3f, 2f, -1f, 23f, 12.5f, 22.5f)
-                        cubicTo(18f, 22f, 21.5f, 18f, 22.5f, 13.5f)
-                        cubicTo(14f, 21f, 4f, 10f, 12f, 1.5f)
-                    }, tint)
-                    drawPath(shape(18 to 2, 19 to 6, 23 to 7, 19 to 8, 18 to 13, 17 to 8, 13 to 7, 17 to 6), tint)
-                }
-                Symbol.Feed -> {
-                    drawRoundRect(tint, Offset(3f, 4f), Size(18f, 16f), CornerRadius(3f), style = line)
-                    for (y in listOf(9, 14)) drawPath(shape(7 to y, (if (y == 9) 17 else 13) to y), tint, style = line)
-                }
-                Symbol.Grid -> for (x in listOf(3f, 14f)) for (y in listOf(3f, 14f))
-                    drawRoundRect(tint, Offset(x, y), Size(7f, 7f), CornerRadius(2f), style = line)
-                Symbol.Save, Symbol.Saved -> drawPath(Path().apply {
-                    moveTo(5f, 21f); lineTo(5f, 5f); quadraticTo(5f, 3f, 7f, 3f)
-                    lineTo(17f, 3f); quadraticTo(19f, 3f, 19f, 5f); lineTo(19f, 21f)
-                    lineTo(12f, 16.5f); close()
-                }, tint, style = if (icon == Symbol.Saved) Fill else line)
-                Symbol.Back -> drawPath(shape(11 to 4, 3 to 12, 11 to 20, 3 to 12, 21 to 12), tint, style = line)
-                Symbol.Refresh -> {
-                    drawArc(tint, -24f, 322f, false, Offset(4f, 4f), Size(16f, 16f), style = line)
-                    drawPath(shape(19 to 3, 20 to 9, 14 to 9), tint, style = line)
-                }
-                Symbol.Menu -> for (y in listOf(5f, 12f, 19f)) drawCircle(tint, 1.8f, Offset(12f, y))
-                Symbol.Pin -> {
-                    drawPath(shape(6 to 3, 18 to 3, 16 to 5, 16 to 10, 20 to 14, 4 to 14, 8 to 10, 8 to 5, 6 to 3), tint, style = line)
-                    drawPath(shape(12 to 14, 12 to 22), tint, style = line)
-                }
-                Symbol.Sort -> for (y in listOf(5, 12, 19)) drawPath(shape(3 to y, (24 - y * 3 / 4) to y), tint, style = line)
-                Symbol.Select -> {
-                    drawRoundRect(tint, Offset(3f, 3f), Size(18f, 18f), CornerRadius(4f), style = line)
-                    drawPath(shape(7 to 12, 11 to 16, 17 to 8), tint, style = line)
-                }
-                Symbol.Add, Symbol.Minus -> {
-                    drawPath(shape(5 to 12, 19 to 12), tint, style = line)
-                    if (icon == Symbol.Add) drawPath(shape(12 to 5, 12 to 19), tint, style = line)
-                }
-                Symbol.Next -> drawPath(shape(9 to 6, 15 to 12, 9 to 18), tint, style = line)
-                Symbol.Search -> {
-                    drawCircle(tint, 7f, Offset(10f, 10f), style = line)
-                    drawPath(shape(15 to 15, 21 to 21), tint, style = line)
-                }
-                Symbol.Close -> {
-                    drawPath(shape(6 to 6, 18 to 18), tint, style = line)
-                    drawPath(shape(6 to 18, 18 to 6), tint, style = line)
-                }
-                Symbol.Chat -> drawPath(shape(3 to 4, 21 to 4, 21 to 17, 11 to 17, 6 to 21, 6 to 17, 3 to 17, 3 to 4), tint, style = line)
-                Symbol.Picture -> {
-                    drawRoundRect(tint, Offset(3f, 4f), Size(18f, 16f), CornerRadius(3f), style = line)
-                    drawCircle(tint, 1.7f, Offset(8f, 9f))
-                    drawPath(shape(4 to 18, 10 to 13, 13 to 16, 17 to 11, 21 to 16), tint, style = line)
-                }
-            }
-        }
+        Spacer(Modifier.height(3.dp).width(width).background(colors.primary, CircleShape))
+    }
+}
+
+internal val LocalReselect = staticCompositionLocalOf { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
+
+@Composable
+internal fun ScrollToTopOnReselect(list: LazyListState) {
+    val reselect = LocalReselect.current
+    LaunchedEffect(reselect, list) { reselect.collect { list.animateScrollToItem(0) } }
+}
+
+// Animate the incoming layer only. Never keep a second live viewport or media loader during a transition.
+@Composable
+internal fun Modifier.arrive(key: Any?, forward: Boolean = false): Modifier {
+    val fraction = remember(key) { Animatable(.0f) }
+    LaunchedEffect(fraction) { fraction.animateTo(1f, tween(if (forward) 205 else 145)) }
+    return graphicsLayer {
+        alpha = .72f + .28f * fraction.value
+        if (forward) translationX = 22.dp.toPx() * (1f - fraction.value)
+        else translationY = 6.dp.toPx() * (1f - fraction.value)
     }
 }
 
@@ -146,13 +144,13 @@ internal val Problem.message get() = when (this) {
     Problem.Offline -> "暂时连不上论坛，请检查网络"
     Problem.Busy -> "论坛繁忙，请稍后重试"
     Problem.Denied -> "当前账号无权访问或操作此内容"
-    Problem.Verification -> "网站需要人工验证，请先在浏览器中完成"
+    Problem.Verification -> "论坛需要人工验证，请先在浏览器中完成"
     Problem.Login -> "登录未成功，请检查账号或网站提示"
-    Problem.FormChanged -> "表单或操作条件已变化，请重新读取并核对"
+    Problem.FormChanged -> "操作条件有变化，请刷新后重新核对"
     Problem.Expired -> "登录已过期，请重新登录"
-    Problem.Changed -> "页面格式有变化，暂时无法读取"
+    Problem.Changed -> "暂时无法显示此页，请刷新或更新客户端"
     Problem.Storage -> "无法读写本机数据，请检查存储空间"
     Problem.UserData -> "本机记录无法读取，原件已保留。请重试或更新应用。若加密密钥已丢失，记录无法恢复。"
-    Problem.UnknownOwner -> "无法确认会话所属账号，请重新登录以使用账号功能"
+    Problem.UnknownOwner -> "无法确认当前账号，请重新登录"
     Problem.Unexpected -> "读取失败，请重试"
 }
