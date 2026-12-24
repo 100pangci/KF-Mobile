@@ -215,7 +215,11 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         Text("标题预览 · $previewTitle", color = MaterialTheme.colorScheme.primary)
                     }
                     if (op.writing || op == Block || op == Profile) {
-                        OutlinedTextField(value, ::change, Modifier.fillMaxWidth().focusRequester(focus), enabled = !locked,
+                        OutlinedTextField(value, { updated ->
+                            // A field leaving composition reports a collapsed selection on blur.
+                            // Ignore that trailing event from the outgoing editor, including on preview.
+                            if (!preview && compact == (!full && quickAllowed)) change(updated)
+                        }, Modifier.fillMaxWidth().focusRequester(focus), enabled = !locked,
                             textStyle = MaterialTheme.typography.bodyLarge,
                             minLines = when { op == Profile -> 2; compact -> 3; else -> 6 }, maxLines = if (compact) 4 else 14,
                             label = { Text(when (op) { Block -> "屏蔽名单"; Profile -> "个性签名"; Dispute -> "异议理由"; else -> "正文" }) },
