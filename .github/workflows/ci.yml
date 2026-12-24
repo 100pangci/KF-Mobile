@@ -1,0 +1,161 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+env:
+  ORG_GRADLE_PROJECT_kotlin.compiler.execution.strategy: in-process
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/build-tools
+        id: tools
+      - name: Benchmark and CI script tests
+        run: |
+          python3 -B -m unittest discover -s benchmark
+          python3 -B -m unittest discover -s .github/scripts
+      - name: Android host tests, Lint, APK and Kotlin libraries
+        id: host
+        run: >-
+          ./gradlew --continue :shared:check :shared:testAndroidHostTest
+          :shared:compileCommonMainKotlinMetadata :shared:compileKotlinIosArm64
+          :shared:compileKotlinIosSimulatorArm64 :shared:compileTestKotlinIosSimulatorArm64
+          :androidApp:check :androidApp:assembleDebug
+      - name: Check Android host test counts
+        if: ${{ !cancelled() && steps.host.outcome != 'skipped' }}
+        run: python3 -B .github/scripts/test_summary.py host
+      - name: Isolated benchmark build checks
+        run: |
+          ./gradlew -PkfBenchmark=v2 :benchApp:lintBenchmark :benchmark:check
+          ./gradlew -PkfBenchmark=baseline2 :benchApp:assembleBenchmark
+          ./gradlew -PkfBenchmark=v3 :benchApp:assembleBenchmark :benchmark:assembleBenchmark
+      - name: Verify and package Debug
+        env:
+          BUILD_ID: ${{ steps.tools.outputs.id }}
+        run: |
+          mkdir dist
+          apk="KF-Mobile-$BUILD_ID-debug.apk"
+          cp androidApp/build/outputs/apk/debug/androidApp-debug.apk "dist/$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify "dist/$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "dist/$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='app.kf.mobile'" "$RUNNER_TEMP/badging.txt"
+          grep -F "versionName='${BUILD_ID%-*}'" "$RUNNER_TEMP/badging.txt"
+          git archive --format=zip -o "dist/KF-Mobile-$BUILD_ID-source.zip" HEAD
+          cd dist
+          sha256sum -- *.apk *.zip > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checks-${{ steps.tools.outputs.id }}
+          retention-days: 7
+          path: |
+            shared/build/reports/tests/testAndroidHostTest/**
+            */build/reports/lint-results*.html
+            */build/reports/lint-results*.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: KF-Mobile-${{ steps.tools.outputs.id }}-debug
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  device:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-tools
+        id: tools
+      # Release the compiler process before starting the accelerated VM on a two-core runner.
+      - name: Build device test package
+        run: ./gradlew --no-daemon --max-workers=2 :shared:assembleAndroidDeviceTest
+      - name: Reserve space for the API 36 system image and userdata
+        if: runner.environment == 'github-hosted'
+        run: |
+          # Only the disposable GitHub-hosted Android job uses this disk. The system image
+          # enforces its own minimum userdata size even when the emulator flag is smaller.
+          sudo rm -rf /usr/share/dotnet /usr/local/.ghcup
+          df -h "$HOME"
+      - name: Boot accelerated Android 16
+        run: |
+          sudo chown "$(id -un)" /dev/kvm
+          # No Play services are needed. Keep first-run setup and background services out of
+          # the foreground while exercising Android's focus-gated system clipboard.
+          image='system-images;android-36;default;x86_64'
+          sdkmanager 'emulator' "$image"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n kf -k "$image" -d pixel_6
+          if [[ ! -s "$ANDROID_AVD_HOME/kf.ini" ]]; then
+            ini=$(find "$HOME" -type f -name kf.ini -print -quit)
+            test -n "$ini"
+            export ANDROID_AVD_HOME="${ini%/*}"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx kf
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          df -h "$ANDROID_AVD_HOME"
+          "$ANDROID_HOME/emulator/emulator" -avd kf -accel on -cores 2 -memory 3072 \
+            -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader -no-metrics > "$RUNNER_TEMP/avd.log" 2>&1 &
+          pid=$!
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do kill -0 "$1" || exit 1; sleep 3; done' _ "$pid" || {
+            tail -80 "$RUNNER_TEMP/avd.log"
+            exit 1
+          }
+          adb shell wm size 1080x2400
+          adb shell wm density 420
+          # Use a provisioned, dedicated test device. Do not let the launcher wizard,
+          # navigation tutorial or transition animations cover the instrumentation host.
+          adb shell settings put global device_provisioned 1
+          adb shell settings put secure user_setup_complete 1
+          adb shell settings put secure immersive_mode_confirmations confirmed
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb shell settings put system screen_off_timeout 3600000
+          adb shell svc power stayon true
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb shell cmd statusbar collapse
+          adb shell input keyevent KEYCODE_HOME
+          # sys.boot_completed can arrive before package scans and the boot broadcasts finish.
+          timeout 120 adb shell cmd package wait-for-handler --timeout 90000
+          timeout 120 adb shell cmd package wait-for-background-handler --timeout 90000
+          timeout 120 adb shell cmd activity wait-for-broadcast-idle
+          adb shell dumpsys power | grep -F 'mWakefulness=Awake'
+          adb shell getprop ro.build.version.sdk | grep -w 36
+      - name: Run full Android device suite
+        id: tests
+        run: >-
+          ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx2g
+          -Pandroid.testInstrumentationRunnerArguments.kfCiAvd=true :shared:connectedAndroidDeviceTest
+      - name: Check Android device test counts
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: python3 -B .github/scripts/test_summary.py device
+      - name: Check for application ANRs on the disposable AVD
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        run: python3 -B .github/scripts/check_emulator.py
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: device-${{ steps.tools.outputs.id }}
+          retention-days: 7
+          path: shared/build/reports/androidTests/connected/**

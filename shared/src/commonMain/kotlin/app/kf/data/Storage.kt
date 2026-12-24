@@ -48,6 +48,8 @@ internal interface PageStore {
     suspend fun get(key: String): Snapshot?
     suspend fun put(key: String, value: Snapshot)
     suspend fun keys(): Set<String>
+    suspend fun searchableKeys(): List<String> = keys().toList()
+    suspend fun markStale(topicId: Long?, boardId: Long?, all: Boolean) {}
     suspend fun removeTopic(topicId: Long)
 }
 

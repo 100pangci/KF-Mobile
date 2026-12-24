@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -19,6 +20,8 @@ import app.kf.data.AccountRecords
 import app.kf.data.ImagePolicy
 import app.kf.domain.Problem
 import app.kf.ui.KfApp
+import app.kf.ui.ExportFile
+import app.kf.ui.LocalExport
 import app.kf.ui.LocalMediaClient
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -31,14 +34,16 @@ class MediaDeviceTest {
     @get:Rule val ui = createComposeRule()
     private val forum = OfflineForum().apply { customPage = { _, _ -> MEDIA_PAGE } }
     private val images = OfflineImages()
+    private lateinit var host: android.view.View
 
     @After fun close() = forum.close()
 
-    private fun start(narrow: Boolean = false): Reader {
+    private fun start(narrow: Boolean = false, export: ExportFile? = null): Reader {
         val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
         ui.setContent {
+            host = LocalView.current
             val density = LocalDensity.current
-            CompositionLocalProvider(LocalMediaClient provides images.client,
+            CompositionLocalProvider(LocalMediaClient provides images.client, LocalExport provides export,
                 LocalDensity provides if (narrow) Density(density.density, 2f) else density) {
                 Box(if (narrow) Modifier.width(320.dp) else Modifier) { KfApp(forum.model, handleBack = { _, _ -> }) }
             }
@@ -60,6 +65,31 @@ class MediaDeviceTest {
     }
 
     private fun external() = images.paths.filterNot { it.startsWith("/000/post/") }
+
+    @Test fun savingAnOriginalRequiresFreshConsentAndReportsTheDestinationResult() {
+        var writes = 0
+        start(export = { file, bytes, report ->
+            assertEquals("image/png", file.mime)
+            assertTrue(bytes.size > 8)
+            writes++
+            report(null)
+        })
+        ui.onAllNodesWithText("加载图片")[0].performClick()
+        waitFor(hasContentDescription("预览图片"))
+        ui.onNodeWithContentDescription("预览图片").performClick()
+        ui.onNodeWithText("保存原图").performClick()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, writes)
+        assertEquals(listOf("/dusk.png"), external())
+        ui.onNodeWithText("保存原图").performClick()
+        ui.onNodeWithText("读取文件").performClick()
+        waitFor(hasText("已取消保存"))
+        assertEquals(1, writes)
+        assertEquals(listOf("/dusk.png", "/dusk.png"), external())
+        assertFalse(images.receivedCredentials)
+        ui.onNodeWithText("完成").performClick()
+        ui.onNodeWithContentDescription("大图").assertIsDisplayed()
+    }
 
     @Test fun previewRequiresAnExplicitLoadPerImageAndPreservesTheScrolledParagraph() {
         val reader = start()
@@ -194,10 +224,55 @@ class MediaDeviceTest {
 
     @Test fun inlineLinksCopyAndRefreshRespectVisibilityAndKeepTheLastGoodSnapshot() {
         val reader = start()
+        val ciAvd = InstrumentationRegistry.getArguments().getString("kfCiAvd") == "true"
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        if (ciAvd && !ui.runOnUiThread { host.hasWindowFocus() }) {
+            automation.waitForSystemProcess()
+            // The disposable emulator can leave the launcher or notification shade on top
+            // of a resumed activity. Only move this instrumentation's own task to the front.
+            val collapse = automation.executeShellCommand("cmd statusbar collapse")
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(collapse).use { stream ->
+                while (stream.read() != -1) { /* Drain the command before requesting focus. */ }
+            }
+            ui.runOnUiThread {
+                val manager = requireNotNull(host.context.getSystemService(android.app.ActivityManager::class.java))
+                manager.appTasks.singleOrNull { it.taskInfo?.topActivity?.packageName == host.context.packageName }?.moveToFront()
+            }
+        }
         fun copy(): String {
-            ui.onAllNodesWithContentDescription("复制本楼正文")[0].performClick()
-            val context = InstrumentationRegistry.getInstrumentation().targetContext
-            return ui.runOnIdle { context.getSystemService(ClipboardManager::class.java)!!.primaryClip!!.getItemAt(0).text.toString() }
+            // Android can return a null primary clip while the foreground window is gaining focus.
+            // Click only once and require a new, non-empty system clip before examining its contents.
+            try {
+                ui.waitUntil(10_000) { ui.runOnUiThread { host.hasWindowFocus() } }
+            } catch (e: ComposeTimeoutException) {
+                val state = ui.runOnUiThread {
+                    val power = host.context.getSystemService(android.os.PowerManager::class.java)
+                    val guard = host.context.getSystemService(android.app.KeyguardManager::class.java)
+                    "interactive=${power?.isInteractive}, locked=${guard?.isKeyguardLocked}, attached=${host.isAttachedToWindow}, visible=${host.isShown}"
+                }
+                val root = automation.rootInActiveWindow
+                val window = when (val name = root?.packageName?.toString()) {
+                    null -> "none"
+                    host.context.packageName -> "test"
+                    "android", "com.android.launcher3", "com.android.systemui", "com.android.permissioncontroller" -> name
+                    else -> "other"
+                }
+                val anr = root?.findAccessibilityNodeInfosByViewId("android:id/aerr_wait")?.isNotEmpty()
+                val owner = if (ciAvd && anr == true) automation.focusedAnrOwner() else "unavailable"
+                throw AssertionError("Clipboard window lost focus ($state, foreground=$window, anr=$anr, owner=$owner)", e)
+            }
+            val clipboard = ui.runOnIdle { requireNotNull(host.context.getSystemService(ClipboardManager::class.java)) }
+            val previous = ui.runOnIdle { clipboard.primaryClipDescription?.timestamp }
+            ui.onAllNodesWithContentDescription("复制本楼正文")[0].assertIsDisplayed().performClick()
+            var copied: String? = null
+            ui.waitUntil(10_000) {
+                copied = ui.runOnUiThread {
+                    clipboard.primaryClip?.takeIf { it.itemCount > 0 && it.description.timestamp != previous }
+                        ?.getItemAt(0)?.text?.toString()
+                }
+                !copied.isNullOrEmpty()
+            }
+            return assertNotNull(copied)
         }
         val first = copy()
         assertTrue(first.startsWith("沿着山脊走到日落，差点错过刚好赶上！[表情][表情]\n也欢迎去示例版看看。"))

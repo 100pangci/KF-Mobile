@@ -7,6 +7,7 @@ import app.kf.data.ReadingPosition
 import app.kf.domain.Board
 import app.kf.domain.Problem
 import app.kf.domain.Topic
+import app.kf.domain.Draft
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -65,6 +66,10 @@ internal class Library(
         store.update { data -> data.withBookmarks(data.bookmarks.filterNot { it.ref.id in ids }) }
     }
 
+    fun importTopics(topics: List<Topic>) = write {
+        store.update { data -> data.withBookmarks((data.bookmarks + topics).distinctBy { it.ref.id }) }
+    }
+
     fun forget(id: Long?) = forgetTopics(id?.let { setOf(it) })
 
     fun forgetTopics(ids: Set<Long>?) {
@@ -96,6 +101,16 @@ internal class Library(
     }
 
     suspend fun awaitWrites() = lock.withLock { }
+
+    suspend fun saveDraft(draft: Draft, remove: Boolean = false, resolve: Boolean = false) = lock.withLock {
+        val updated = store.update { data ->
+            val existing = data.drafts.firstOrNull { it.target.key == draft.target.key }
+            if ((existing?.pending == true) != resolve) throw app.kf.domain.ForumFailure(Problem.UserData)
+            val rest = data.drafts.filterNot { it.target.key == draft.target.key }
+            data.copy(drafts = if (remove) rest else listOf(draft) + rest)
+        }
+        profile.value = updated
+    }
 
     private fun commit() {
         val checkpoint = pending

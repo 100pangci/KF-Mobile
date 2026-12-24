@@ -90,6 +90,22 @@ internal class ForumDatabase(
         }
     }
 
+    override suspend fun searchableKeys(): List<String> = query {
+        prepare("SELECT id FROM pages_v1 ORDER BY saved DESC, rowid DESC LIMIT 241").use { sql ->
+            buildList { while (sql.step()) add(sql.getText(0)) }
+        }
+    }
+
+    override suspend fun markStale(topicId: Long?, boardId: Long?, all: Boolean) = query {
+        prepare("UPDATE pages_v1 SET saved=0 WHERE ?=1 OR id='home' OR id LIKE ? OR id LIKE ?").use { sql ->
+            sql.bindLong(1, if (all) 1 else 0)
+            sql.bindText(2, "r2:$topicId:%")
+            sql.bindText(3, "b:$boardId:%")
+            sql.step()
+        }
+        Unit
+    }
+
     override suspend fun removeTopic(topicId: Long) = query {
         prepare("DELETE FROM pages_v1 WHERE id LIKE ?").use { sql ->
             sql.bindText(1, "r2:$topicId:%")

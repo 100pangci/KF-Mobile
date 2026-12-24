@@ -97,6 +97,30 @@ class CleanupTest(unittest.TestCase):
         self.assertRaises(RuntimeError, Device.run, self.device)
         self.device.adb.assert_not_called()
 
+    def test_reader_upgrade_installs_v2_first_and_checks_migration_before_reset(self):
+        self.device.shell.side_effect = ["package:app.kf.mobile", "free", "1", "Success", "", ""]
+        self.device.instrument.return_value = []
+        with unittest.mock.patch('builtins.print'):
+            Device.run(self.device, reader_upgrade=True)
+        self.assertEqual(self.device.mock_calls, [
+            call.shell('pm', 'list', 'packages', 'app.kf'),
+            call.shell('wm', 'user-rotation'),
+            call.shell('settings', 'get', 'system', 'user_rotation'),
+            call.adb('install', '-t', self.device.folder / 'test.apk'),
+            call.adb('install', '-t', self.device.folder / 'v2.apk'),
+            call.measure('v2'),
+            call.instrument('bookmark', 'FixtureChecks#createLegacyBookmark'),
+            call.adb('install', '-t', '-r', self.device.folder / 'v3.apk'),
+            call.instrument('migration', 'FixtureChecks#verifyReaderUpgrade'),
+            call.shell('pm', 'clear', TARGET),
+            call.measure('v3'),
+            call.instrument('navigation', 'FixtureChecks#thirtyTopicsWithRefreshRotationAndSlowResponses'),
+            call.adb('uninstall', TARGET),
+            call.adb('uninstall', TEST),
+            call.shell('wm', 'user-rotation', 'lock', '1'),
+            call.shell('wm', 'user-rotation', 'free'),
+        ])
+
     def test_partial_install_only_removes_own_package(self):
         self.device.adb.side_effect = ["Success", RuntimeError("install failed"), "Success"]
         self.assertRaisesRegex(RuntimeError, "install failed", Device.run, self.device)

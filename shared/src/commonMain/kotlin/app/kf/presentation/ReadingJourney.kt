@@ -29,7 +29,8 @@ internal class ReadingSession(val destination: Destination, var recording: Recor
 }
 
 internal data class Landing(val row: PageRow<Post>, val exact: Boolean)
-internal data class BoardOrigin(val parent: Board?, val page: PageKey.Listing?)
+internal data class BoardOrigin(val parent: Board?, val page: PageKey.Listing?, val panel: CommunityFrame? = null,
+                                val reviewOrigin: Navigation? = null)
 
 internal fun List<PageRow<Post>>.locate(position: ReadingPosition): Landing? {
     if (position.post != null) firstOrNull { it.item.id == position.post }?.let { return Landing(it, true) }
@@ -69,6 +70,11 @@ internal class ReadingJourney(
             open(Destination(topic, Read(topic.ref)), Recording.AfterScroll)
             session?.message?.value = "上次的页入口不完整，已打开主题首页"
         } else open(Destination(topic, route ?: Read(topic.ref), anchor), validate = anchor != null)
+    }
+
+    fun startAt(topic: Topic, key: Read, post: PostId) {
+        while (stack.isNotEmpty() && stack.last().board == null) stack.removeLast()
+        open(Destination(topic, key, ReadingPosition(key.page, null, -1, 0, 0, post, key)), Recording.Preview)
     }
 
     private fun open(destination: Destination, recording: Recording = Recording.Normal, validate: Boolean = false) {

@@ -146,9 +146,9 @@ private class Body(private val level: Int) {
         val caption = node.children().firstOrNull { it.tagName() == captionTag }
         val label = caption?.visibleLabel().orEmpty()
         val quote = node.tagName() == "blockquote" || label.startsWith("Quote:", ignoreCase = true)
-        if (!quote && (gated.containsMatchIn(label) || gated.containsMatchIn(node.ownText().take(96)))) {
+        if (!quote && (gated.containsMatchIn(label) || gated.containsMatchIn(node.ownText().take(96)) || "此帖售价" in label)) {
             flush()
-            blocks.add(Block.Notice(label.takeIf { gated.containsMatchIn(it) } ?: "此处有访问限制"))
+            blocks.add(Block.Notice(if ("此帖售价" in label) "购买后可见本内容" else label.takeIf { gated.containsMatchIn(it) } ?: "此处有访问限制"))
             return true
         }
         if (!fold && !quote) return false

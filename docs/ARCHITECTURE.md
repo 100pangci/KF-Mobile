@@ -15,7 +15,7 @@ Compose 1.13 的 Android 依赖要求编译 SDK 至少为 37.1。图片库选择
 
 ## 维护约束
 
-避免把个人信息、会话值和完整 HTML 带入日志与测试。收藏仅在本机有效。站点没有返回的字段保持未知，不能以猜测补齐。整页关键结构消失时返回可见错误，保留上次成功数据。iOS 仍需要在 macOS 上编译与验证，补齐凭据保护、文件生命周期和系统交互。
+避免把个人信息、会话值和完整 HTML 带入日志与测试。书签写入本机，站内收藏由独立操作处理，允许用户主动合并到本机。站点没有返回的字段保持未知。整页关键结构消失时返回可见错误，保留上次成功数据。iOS 仍需要在 macOS 上编译与验证，补齐凭据保护、文件生命周期和系统交互。
 
 ## 实际数据路径
 
@@ -26,6 +26,13 @@ flowchart LR
     R -->|阅读位置与跳转| Journey[ReadingJourney]
     Journey --> Library
     R -->|收藏与历史| Library[Library]
+    R -->|个人页面与搜索| Frame[CommunityFrame]
+    Frame -->|本机搜索| Repo
+    Frame -->|会话内读取| Client
+    R -->|编辑和确认| Composer
+    Composer -->|草稿与待核对标记| Library
+    Composer -->|一次性表单和独立回读| Client
+    Composer -->|标记过期| Repo
     Library --> Records[AccountRecords]
     Records --> Profile[独立加密文件]
     Repo --> Memory[内存]
@@ -84,6 +91,24 @@ Android 在免备份目录用 Keystore 分别管理会话、页、临时记录�
 
 [Library](../shared/src/commonMain/kotlin/app/kf/presentation/Library.kt) 串行更新同一账号的收藏、历史、最近位置和最远位置。停稳 750 毫秒后合并写入，离开主题或进入后台时立即尝试提交待写位置。`AccountData` 版本仍为 1，新增字段提供兼容默认值。数据库按页原子替换，无法解码的快照视为未命中。采样缓存与真实登录都不是构建输入。验证过程见 [D 阶段记录](PHASE_2D.md)。
 
+### 内容发现与社区页面
+
+`PageKey.Listing` 把分类、排序加入页键、相邻页判断和主题来源。默认条件沿用原键。切换筛选时重新建立窗口，表头选项只能来自当前站点链接。版内搜索通过页面表单独立处理。正文中经过核验的用户链接交给资料页，文件直链进入确认框。
+
+[CommunityFrame](../shared/src/commonMain/kotlin/app/kf/presentation/CommunityFrame.kt) 保存来源、查询、滚动位置、加载任务和代数。取消或离开后拒收迟到结果。同一栏目的翻页替换当前层，跨栏目保留来源，进入主题复用阅读导航。收发件箱、私信、资料、评分、银行、活动和远端结果不写入页面库。只有用户主动打开的普通主题会继续走正常缓存和阅读记录路径。
+
+[LocalSearch](../shared/src/commonMain/kotlin/app/kf/data/LocalSearch.kt) 在后台按需解密收藏、历史和按时间排列的至多 241 份快照，按主题编号去重。搜索不占阅读窗口、不创建明文全文索引。论坛查询在 `Composer` 确认后发出，结果页句柄与请求地址的映射只保存在当前 `ForumClient`，最多 12 项，退出清空。校验同源、相同结果标识和连续页码，每个句柄仅用一次。查询和续页不进入自动联网恢复。
+
+### 写入、结果与恢复
+
+1. [Composer](../shared/src/commonMain/kotlin/app/kf/presentation/Composer.kt) 等待账号记录恢复，优先展示同一目标的待核对标记。每次只保留一个编辑器。创作草稿编辑后约 550 毫秒保存，离开或转后台立即请求写入。密码、附件字节、搜索词和交易选项不进入长期记录。
+2. [WriteForms](../shared/src/commonMain/kotlin/app/kf/site/WriteForms.kt) 解析当前账号可见的表单、链接与有限的脚本模式，不执行脚本。`Prepared` 绑定客户端、账号和目标，校验操作、路径、字段与权限。超过 120 秒、交易或关键设置变化时重新取表单核对条件。过期的续页句柄拒绝提交。
+3. 编辑器确认后，先在同一账号的加密文件中写入待核对标记并回读，再允许网络请求。高风险操作另需勾选。`androidForum` 关闭 OkHttp 连接失败重试、自动跳转和 503 立即重放。具有副作用的 GET 和 POST 使用相同的提交路径，和普通读取共用账号互斥锁与请求间隔。
+4. `ForumClient` 区分明确拒绝、已核实、搜索结果、结果不明。回读证据见[创作与交易](PHASE_3E.md)。超时、断线、无法确认的跳转或内容均不能宣告成功。过期则退出，保留已落盘的标记。重新登录不会自动提交。人工解锁需再次确认，随后重新准备表单。
+5. 对可能改变状态的操作，`ForumRepository.invalidate` 在索引锁内摘除相关在途任务，清除对应内存项，并将 SQLite 时间标为过期，保留离线数据。范围包括首页、目标主题及相关版块的筛选页。资料改变影响分页偏好，整库标为过期。确认成功后可见页更新，已暂停页恢复时更新。站内个人页面单独刷新。
+
+Android 文件选择与导出位于 [AttachmentPicker](../shared/src/androidMain/kotlin/app/kf/ui/AttachmentPicker.kt)。只接受系统选择的内容 URI，限制读取字节数，使用生成的上传文件名。可导出的静态直链由 [DirectFile](../shared/src/commonMain/kotlin/app/kf/site/DirectFile.kt) 核对协议、路径、状态、长度、媒体类型与文件头。使用独立无账号凭据的媒体客户端，用户通过系统文件选择器决定保存位置。
+
 ## Android 基准隔离
 
-仅当显式传入 `-PkfBenchmark=v1` 或 `-PkfBenchmark=v2` 时，[Gradle 设置](../settings.gradle.kts)加入 `benchApp` 与 `benchmark`。两版目标在同一个独立包名下运行，拥有自己的 Android UID、Keystore 和 SQLite 文件。[基准宿主](../benchApp/src/main/kotlin/app/kf/bench/BenchActivity.kt)只接收进程内的虚构响应，清单移除了联网权限。另一个包通过 UI Automator 操作真实界面。常规客户端和共享库不依赖这两个模块。构建方法和计量范围见[基准说明](../benchmark/README.md)。
+仅当显式传入 `-PkfBenchmark` 并选择 `v1`、`v2`、`baseline2` 或 `v3` 时，[Gradle 设置](../settings.gradle.kts)加入 `benchApp` 与 `benchmark`。同组前后两个版本在同一个独立包名下运行，拥有自己的 Android UID、Keystore 和 SQLite 文件。[基准宿主](../benchApp/src/main/kotlin/app/kf/bench/BenchActivity.kt)只接收进程内的虚构响应，清单移除了联网权限。另一个包通过 UI Automator 操作真实界面。常规客户端和共享库不依赖这两个模块。构建方法和计量范围见[基准说明](../benchmark/README.md)。

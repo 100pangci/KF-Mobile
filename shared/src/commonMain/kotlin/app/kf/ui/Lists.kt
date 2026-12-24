@@ -24,6 +24,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.domain.Board
+import app.kf.domain.BoardFilter
+import app.kf.domain.BoardOption
+import app.kf.domain.CommunityRoute
+import app.kf.domain.Section
 import app.kf.domain.Problem
 import app.kf.domain.Topic
 import app.kf.presentation.Reader
@@ -142,7 +146,11 @@ internal fun BoardsScreen(reader: Reader) {
 @Composable
 internal fun ListingScreen(reader: Reader) {
     val load by reader.listing.state.collectAsStateWithLifecycle()
+    val nav by reader.navigation.collectAsStateWithLifecycle()
+    val options = load.value?.options ?: reader.options()
+    if (options.isNotEmpty() || nav.filter != BoardFilter()) BoardControls(options, nav.filter, reader::filterBy)
     if (load.pages.isEmpty() && load.busy) { LoadingSkeleton(); return }
+    if (load.value?.topics?.isEmpty() == true && load.pages.size == 1) Hint("当前条件下没有主题")
     var expanded by rememberSaveable { mutableStateOf(false) }
     val topics = remember(load.pages) { load.pages.topicRows() }
     val pinned = remember(topics) { topics.rows.filter { it.item.pinned } }
@@ -159,6 +167,19 @@ internal fun ListingScreen(reader: Reader) {
         leading = if (expanded) pinned else emptyList()) { TopicItem(it.item, reader) }
 }
 
+@Composable
+private fun BoardControls(options: List<BoardOption>, filter: BoardFilter, change: (BoardFilter) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val all = BoardOption("全部", BoardFilter())
+        for (option in listOf(all) + options) {
+            FilterChip(selected = option.filter == filter, onClick = { change(option.filter) },
+                label = { Text(option.label) })
+        }
+    }
+    HorizontalDivider()
+}
+
 private fun LazyListScope.topicItems(topics: List<Topic>, reader: Reader, additions: Set<Long>) {
     items(topics, key = { it.ref.id }, contentType = { "topic" }) { topic ->
         TopicItem(topic, reader, topic.ref.id in additions)
@@ -166,7 +187,7 @@ private fun LazyListScope.topicItems(topics: List<Topic>, reader: Reader, additi
 }
 
 @Composable
-private fun TopicItem(topic: Topic, reader: Reader, added: Boolean = false) {
+internal fun TopicItem(topic: Topic, reader: Reader, added: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     var choose by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clickable {
@@ -180,7 +201,10 @@ private fun TopicItem(topic: Topic, reader: Reader, added: Boolean = false) {
             topic.category?.let {
                 Text(it, color = colors.primary, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            for (text in listOfNotNull(topic.author, topic.activity)) Text(text, color = colors.onSurfaceVariant,
+            if (topic.member != null && topic.author != null) Text(topic.author,
+                Modifier.clickable(onClickLabel = "查看用户主页") { reader.show(CommunityRoute(Section.Member, topic.member)) },
+                color = colors.primary, style = MaterialTheme.typography.bodySmall)
+            for (text in listOfNotNull(topic.author.takeIf { topic.member == null }, topic.activity)) Text(text, color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             topic.replies?.let {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -45,6 +45,7 @@ internal data class AccountData(
     val preferences: AccountPreferences = AccountPreferences(),
     val furthest: Map<Long, ReadingPosition> = emptyMap(),
     val recentBoards: List<Board> = emptyList(),
+    val drafts: List<Draft> = emptyList(),
 ) {
     fun withBookmarks(topics: List<Topic>) = copy(bookmarks = topics)
 

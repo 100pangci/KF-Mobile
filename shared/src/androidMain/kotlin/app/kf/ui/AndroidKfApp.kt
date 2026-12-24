@@ -6,6 +6,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.edit
 import app.kf.presentation.ForumModel
 
 internal class AndroidAppearance(context: Context) {
@@ -19,8 +20,12 @@ internal class AndroidAppearance(context: Context) {
     ).normalized()
 
     fun write(value: Appearance) {
-        prefs.edit().putString("mode", value.mode.name).putBoolean("dynamic", value.dynamic)
-            .putInt("font", value.font).putInt("spacing", value.spacing).apply()
+        prefs.edit {
+            putString("mode", value.mode.name)
+            putBoolean("dynamic", value.dynamic)
+            putInt("font", value.font)
+            putInt("spacing", value.spacing)
+        }
     }
 }
 
@@ -38,5 +43,7 @@ fun AndroidKfApp(
     val palette = if (Build.VERSION.SDK_INT >= 31 && appearance.dynamic) {
         if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else null
-    KfApp(model, palette, appearance, { appearance = it; store.write(it) }, Build.VERSION.SDK_INT >= 31, handleBack)
+    WithAttachmentPicker {
+        KfApp(model, palette, appearance, { appearance = it; store.write(it) }, Build.VERSION.SDK_INT >= 31, handleBack)
+    }
 }

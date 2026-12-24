@@ -6,19 +6,22 @@ plugins {
     alias(libs.plugins.serialization)
 }
 
-val legacy = providers.gradleProperty("kfBenchmark").get() == "v1"
-val baseline = "3e9db0d1df0e0711d887387cd4e97244f0474518"
+val target = providers.gradleProperty("kfBenchmark").get()
+val legacy = target == "v1"
+val pinnedReader = target == "baseline2"
+val baseline = if (pinnedReader) "68e138b299539cc26112c2d47eecb32f70370d7b" else "3e9db0d1df0e0711d887387cd4e97244f0474518"
 val snapshot = layout.buildDirectory.file("snapshot/$baseline.zip")
 val archive = tasks.register<Exec>("archive") {
     workingDir(rootDir)
     outputs.file(snapshot)
     doFirst { snapshot.get().asFile.parentFile.mkdirs() }
     commandLine("git", "archive", "--format=zip", "--output=${snapshot.get().asFile}", baseline,
-        "shared/src/commonMain/kotlin", "androidApp/src/main/kotlin/app/kf/mobile/AndroidFiles.kt")
+        "shared/src/commonMain/kotlin", if (pinnedReader) "shared/src/androidMain/kotlin" else "androidApp/src/main/kotlin/app/kf/mobile/AndroidFiles.kt")
 }
 
 abstract class BaselineSources : DefaultTask() {
     @get:InputFile abstract val sourceZip: RegularFileProperty
+    @get:Input abstract val injectLegacyClient: Property<Boolean>
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction fun extract() {
@@ -29,11 +32,12 @@ abstract class BaselineSources : DefaultTask() {
         ZipFile(sourceZip.get().asFile).use { zip ->
             for (entry in zip.entries()) {
                 if (!entry.name.endsWith(".kt")) continue
-                val file = folder.resolve(entry.name.substringAfterLast('/'))
+                val file = folder.resolve(entry.name)
+                file.parentFile.mkdirs()
                 check(!file.exists())
                 val code = zip.getInputStream(entry).use { it.readBytes().decodeToString() }
                 // The pinned client predates the injectable transport. Only change this creation site.
-                if (file.name == "ForumModel.kt") {
+                if (injectLegacyClient.get() && file.name == "ForumModel.kt") {
                     val original = "ForumClient(session, ::persist)"
                     check(code.split(original).size == 2)
                     file.writeText(code.replace(original, "ForumClient(session, ::persist, app.kf.bench.localClient())"))
@@ -41,14 +45,15 @@ abstract class BaselineSources : DefaultTask() {
                 } else file.writeText(code)
             }
         }
-        check(injected)
+        check(injected == injectLegacyClient.get())
     }
 }
 
 val legacySources = tasks.register<BaselineSources>("legacySources") {
     dependsOn(archive)
     sourceZip.set(snapshot)
-    output.set(layout.buildDirectory.dir("generated/v1"))
+    injectLegacyClient.set(legacy)
+    output.set(layout.buildDirectory.dir("generated/$target"))
 }
 
 android {
@@ -62,8 +67,8 @@ android {
         applicationId = "app.kf.mobile.bench"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.compileSdk.get().toInt()
-        versionCode = if (legacy) 1 else 2
-        versionName = if (legacy) "0.1.0-bench" else "0.2.0-bench"
+        versionCode = if (legacy) 1 else if (target == "v3") 3 else 2
+        versionName = "0.$versionCode.0-bench"
     }
     buildTypes {
         create("benchmark") {
@@ -75,6 +80,7 @@ android {
     }
     sourceSets.getByName("main").apply {
         if (legacy) kotlin.srcDir("src/v1/kotlin")
+        else if (pinnedReader) kotlin.srcDir("src/v2/kotlin")
         else kotlin.srcDirs("src/v2/kotlin", "../shared/src/commonMain/kotlin", "../shared/src/androidMain/kotlin")
     }
     buildFeatures { compose = true }
@@ -85,7 +91,7 @@ android {
 }
 
 androidComponents {
-    if (legacy) onVariants { it.sources.kotlin!!.addGeneratedSourceDirectory(legacySources, BaselineSources::output) }
+    if (legacy || pinnedReader) onVariants { it.sources.kotlin!!.addGeneratedSourceDirectory(legacySources, BaselineSources::output) }
 }
 
 dependencies {

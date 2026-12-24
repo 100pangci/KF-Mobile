@@ -10,6 +10,24 @@ import kotlin.test.*
 class ForumDatabaseDeviceTest {
     private fun topic(id: Int) = Topic(TopicRef(id.toLong(), "sample"), "示例 $id")
 
+    @Test fun writesInvalidateAllFiltersForTheTargetOnlyAndKeepOfflineSnapshots() = runBlocking<Unit> {
+        TestFiles().use { files ->
+            val db = ForumDatabase(files, "invalidation")
+            val body = ForumPage.Reading(null, null, emptyList(), null)
+            val stale = listOf(PageKey.Home, PageKey.Listing(1), PageKey.Listing(1, 2, filter = app.kf.domain.BoardFilter(3)),
+                PageKey.Read(topic(5).ref), PageKey.Read(topic(5).ref, 2))
+            val untouched = listOf(PageKey.Listing(11), PageKey.Read(topic(55).ref))
+            try {
+                for (key in stale + untouched) db.put(key.cacheKey, Snapshot(body, 91))
+                db.markStale(5, 1, false)
+                for (key in stale) assertEquals(Snapshot(body, 0), db.get(key.cacheKey))
+                for (key in untouched) assertEquals(Snapshot(body, 91), db.get(key.cacheKey))
+                db.markStale(null, null, true)
+                for (key in untouched) assertEquals(Snapshot(body, 0), db.get(key.cacheKey))
+            } finally { db.close() }
+        }
+    }
+
     @Test fun resumePriorityIsBoundedAndTopicRemovalSurvivesReopening() = runBlocking<Unit> {
         TestFiles().use { files ->
             val records = AccountRecords(files, "profile")

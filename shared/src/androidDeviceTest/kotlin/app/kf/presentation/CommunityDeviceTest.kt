@@ -1,0 +1,270 @@
+package app.kf.presentation
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.runtime.CompositionLocalProvider
+import app.kf.data.TestFiles
+import app.kf.domain.*
+import app.kf.domain.Target
+import app.kf.ui.KfApp
+import app.kf.ui.LocalMediaClient
+import app.kf.ui.LocalPicker
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import org.junit.After
+import org.junit.Rule
+import kotlin.test.*
+
+class CommunityDeviceTest {
+    @get:Rule val ui = createComposeRule()
+    private val forum = OfflineForum().apply { community = true }
+    private val images = OfflineImages()
+    @After fun close() = forum.close()
+
+    private fun open(picker: ((Boolean, (Upload?) -> Unit) -> Unit)? = null): Reader {
+        val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
+        ui.setContent { CompositionLocalProvider(LocalMediaClient provides images.client, LocalPicker provides picker) {
+            KfApp(forum.model, handleBack = { _, _ -> })
+        } }
+        return reader
+    }
+    private fun editor(reader: Reader) = ui.waitUntil(12_000) { reader.composer.state.value?.defaults != null }
+    private fun panel(reader: Reader, section: Section) = ui.waitUntil(12_000) {
+        reader.navigation.value.panel?.let { it.route.section == section && it.state.value.page != null } == true
+    }
+
+    @Test fun searchAndNextPageHaveSeparateConsentAndReturningNeverRepeatsAQuery() {
+        val reader = open()
+        ui.onNodeWithContentDescription("本机搜索").performClick()
+        ui.onNodeWithText("论坛搜索 · 先查看风险").performClick(); editor(reader)
+        ui.onAllNodes(hasSetTextAction())[1].performTextInput("星")
+        fun consent() {
+            ui.onNodeWithText("查询").performClick()
+            ui.onNodeWithText("提交查询").assertIsNotEnabled()
+            ui.onNode(isToggleable() and hasAnyAncestor(isDialog())).performClick()
+            ui.onNodeWithText("提交查询").performClick()
+        }
+        assertEquals(0, forum.submissions.get())
+        consent(); panel(reader, Section.Results)
+        assertEquals(1, forum.submissions.get())
+        ui.onNodeWithText("论坛结果 · 第 2 页").performClick(); editor(reader)
+        assertEquals(0, forum.resultPages.get())
+        consent()
+        ui.waitUntil(12_000) { reader.navigation.value.panel?.state?.value?.page?.rows?.size == 4 }
+        ui.onAllNodesWithText("用旧相机记录冬季星空").assertCountEquals(1)
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.onNodeWithText("上次论坛结果").performClick()
+        ui.onNodeWithText("海边观星的防潮经验").assertExists()
+        assertEquals(1, forum.submissions.get())
+        assertEquals(1, forum.resultPages.get())
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+    }
+
+    @Test fun unopenedPrivateMessageRequiresConfirmationAndReturnsToSameMailbox() {
+        val reader = open()
+        ui.onNodeWithText("我的").performClick()
+        ui.onNodeWithText("收件箱").performClick(); panel(reader, Section.Inbox)
+        val inbox = reader.navigation.value.panel
+        ui.onNodeWithText("周六观星的集合时间").performClick()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, forum.detailReads.get())
+        ui.onNodeWithText("周六观星的集合时间").performClick()
+        ui.onNodeWithText("打开").performClick(); panel(reader, Section.Message)
+        ui.onNodeWithText("记得带三脚架", substring = true).assertIsDisplayed()
+        assertEquals(1, forum.detailReads.get())
+        ui.onNodeWithContentDescription("返回").performClick()
+        assertSame(inbox, reader.navigation.value.panel)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun cancellingAnInFlightMessageOnlyRefreshesTheListAndNeverReplaysTheDetail() {
+        forum.onMessage = { awaitCancellation() }
+        val reader = open()
+        ui.runOnIdle { reader.show(Section.Inbox) }; panel(reader, Section.Inbox)
+        val inbox = checkNotNull(reader.navigation.value.panel)
+        ui.onNodeWithText("周六观星的集合时间").performClick()
+        ui.onNodeWithText("打开").performClick()
+        ui.waitUntil(12_000) { forum.detailReads.get() == 1 }
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText("已取消，点此重新加载").assertDoesNotExist()
+        ui.onNodeWithText("已停止等待，返回消息列表").performClick()
+        ui.waitUntil(12_000) { inbox.state.value.version == 2 }
+        assertSame(inbox, reader.navigation.value.panel)
+        assertEquals(1, forum.detailReads.get())
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun mergingFavoritesReportsTheCountAndPreservesLocalEntriesOnDisk() {
+        val reader = open()
+        val local = Topic(TopicRef(9, "abc"), "仅保留在本机")
+        ui.runOnIdle {
+            reader.library.importTopics(listOf(forum.topic, local))
+            reader.show(Section.Favorites)
+        }
+        panel(reader, Section.Favorites)
+        ui.onNodeWithText("本页 2 个主题，已有 1 个在本机收藏中。").assertIsDisplayed()
+        ui.onNodeWithText("将本页合并到本机收藏").performClick()
+        ui.waitUntil(8_000) { reader.favorites.value.size == 3 }
+        ui.onNodeWithText("本页 2 个主题，已有 2 个在本机收藏中。").assertIsDisplayed()
+        ui.onNodeWithText("将本页合并到本机收藏").assertDoesNotExist()
+        val stored = runBlocking { app.kf.data.AccountRecords(forum.files, forum.files.accountSlot(71)).read() }
+        assertEquals(listOf(forum.topic, local), stored.bookmarks.take(2))
+        assertEquals(5L, stored.bookmarks.last().ref.id)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun profileChangesRequireCompletePasswordsAndSummarizeOnlyTheChangedFields() {
+        val reader = open()
+        ui.runOnIdle { reader.composer.open(Target(Operation.Profile)) }; editor(reader)
+        ui.onNodeWithText("提交").assertIsNotEnabled()
+        ui.onNodeWithText("二十条").performScrollTo().performClick()
+        ui.onNodeWithText("原密码").performScrollTo().performTextInput("example")
+        ui.waitUntil(8_000) { reader.composer.state.value?.extras?.oldPassword == "example" }
+        ui.onNodeWithText("提交").assertIsNotEnabled()
+        ui.onNodeWithText("新密码").performScrollTo().performTextInput("sample")
+        ui.onNodeWithText("确认新密码").performScrollTo().performTextInput("sample")
+        ui.waitUntil(8_000) { reader.composer.state.value?.extras?.confirmPassword == "sample" }
+        ui.onNodeWithText("提交").assertIsEnabled().performClick()
+        ui.onNodeWithText("每页主题 · 二十条").assertIsDisplayed()
+        ui.onNodeWithText("将修改登录密码，请确认已记住新密码。").assertIsDisplayed()
+        ui.onNodeWithText("新邮箱", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("取消").performClick()
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun boardFilterNativeEditorPreviewAndLocalDraftRecovery() {
+        val reader = open()
+        ui.onNodeWithText("版块").performClick(); ui.onNodeWithText(forum.board.title).performClick()
+        ui.waitUntil(12_000) { reader.listing.state.value.value != null }
+        ui.onNodeWithText("摄影").performClick()
+        ui.waitUntil(12_000) { reader.navigation.value.filter.category == 2L && reader.listing.state.value.value != null }
+        ui.onNodeWithContentDescription("发表主题").performClick(); editor(reader)
+        ui.onAllNodes(hasSetTextAction())[0].performTextInput("观星手记")
+        ui.onAllNodes(hasSetTextAction())[1].performTextInput("[b]山顶的星星[/b]非常亮。")
+        ui.onNodeWithText("预览").performClick()
+        ui.onNodeWithText("山顶的星星非常亮。").assertExists()
+        ui.onNodeWithText("继续编辑").performClick()
+        ui.runOnIdle { reader.composer.close() }
+        ui.waitUntil(8_000) { reader.composer.state.value == null }
+        val draft = reader.library.data.value.drafts.single()
+        assertEquals("观星手记", draft.title)
+        ui.onNodeWithContentDescription("发表主题").performClick(); editor(reader)
+        assertEquals(draft, reader.composer.state.value?.draft)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun smileySelectionInsertsTheServerKeyAndNeverSendsTheDraft() {
+        val reader = open()
+        ui.runOnIdle { reader.composer.open(Target(Operation.New, board = 1)) }; editor(reader)
+        ui.onNodeWithText("表情").performClick()
+        ui.waitUntil(12_000) { ui.onAllNodesWithContentDescription("插入表情 10").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("插入表情 10").performClick()
+        ui.waitForIdle()
+        assertEquals(" [s:10] ", reader.composer.state.value?.draft?.body)
+        assertFalse(images.receivedCredentials)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun restoringTwoAttachmentsRequiresBothSelectionsOrExplicitRemoval() {
+        val reader = open { avatar, receive ->
+            assertFalse(avatar)
+            receive(Upload("png", byteArrayOf(1, 2, 3)))
+        }
+        val target = Target(Operation.New, board = 1)
+        runBlocking { reader.library.saveDraft(Draft(target, "星空", "周末一起去拍流星雨", category = "2", files = 2)) }
+        ui.runOnIdle { reader.composer.open(target) }; editor(reader)
+        ui.onNodeWithText("提交").assertIsNotEnabled()
+        ui.onNodeWithText("添加附件").performScrollTo().performClick()
+        ui.onNodeWithText("提交").assertIsNotEnabled()
+        assertEquals(2, reader.composer.state.value!!.draft.files)
+        ui.onNodeWithText("移除附件记录（还差 1 个）").performScrollTo().performClick()
+        ui.onNodeWithText("提交").assertIsEnabled()
+        assertEquals(1, reader.composer.state.value!!.draft.files)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun editingARestoredPostShowsBothVersionsBeforeEnablingSubmission() {
+        val reader = open()
+        val target = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
+        val draft = Draft(target, body = "手机上改过的文字", category = "2")
+        runBlocking { reader.library.saveDraft(draft) }
+        ui.runOnIdle { reader.composer.open(target) }; editor(reader)
+        ui.onNodeWithText("提交").assertIsNotEnabled()
+        ui.onNodeWithText("山顶原来的文字", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("已对照，继续编辑").performScrollTo().performClick()
+        ui.onNodeWithText(draft.body).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("提交").assertIsEnabled()
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun inventoryShowsOneBoxAndRequiresConsentEvenForASingleAction() {
+        val reader = open()
+        ui.runOnIdle { reader.show(Section.Game) }; panel(reader, Section.Game)
+        ui.onNodeWithText("我的物品").performClick(); panel(reader, Section.Inventory)
+        ui.onAllNodesWithText("普通 盒子", substring = true).assertCountEquals(1)
+        ui.onNodeWithText("打开盒子").performClick(); editor(reader)
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("确认提交").assertIsNotEnabled()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun transferShowsFeeConsentBeforeSendingAndUnknownDoesNotReplay() {
+        val reader = open()
+        ui.onNodeWithText("我的").performClick()
+        ui.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("KFB 银行"))
+        ui.onNodeWithText("KFB 银行").performClick(); panel(reader, Section.Bank)
+        ui.onNodeWithText("贡献转账").performClick(); editor(reader)
+        ui.onAllNodes(hasSetTextAction())[0].performTextInput("小川")
+        ui.onAllNodes(hasSetTextAction())[1].performTextInput("1.5")
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("确认提交").assertIsNotEnabled()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, forum.submissions.get())
+        ui.onNodeWithText("提交").performClick()
+        ui.onNode(isToggleable() and hasAnyAncestor(isDialog())).performClick()
+        ui.onNodeWithText("确认提交").performClick()
+        ui.waitUntil(15_000) { reader.composer.state.value?.draft?.pending == true }
+        ui.onNodeWithText("结果尚未确认").assertIsDisplayed()
+        ui.runOnIdle { forum.model.onConnected(); reader.composer.close() }
+        ui.onNodeWithText("贡献转账").performClick()
+        ui.waitUntil(8_000) { reader.composer.state.value?.draft?.pending == true }
+        ui.onNodeWithText("已核对，解除锁定").assertExists()
+        assertEquals(1, forum.submissions.get())
+    }
+
+    @Test fun diskFailureRestartAndSwitchingAccountsProtectPrivateDrafts() = runBlocking {
+        withTimeout(35_000) {
+            suspend fun logout() {
+                withContext(Dispatchers.Main) { forum.model.logout() }
+                forum.model.state.first { it is AppState.SignIn }
+            }
+            val reader = forum.signIn()
+            val target = Target(Operation.Mail)
+            withContext(Dispatchers.Main) { reader.composer.open(target) }
+            val note = reader.composer.state.first { it?.defaults != null }!!.draft.copy(title = "私信草稿", body = "下周末去看星星")
+            forum.files.failAt = TestFiles.Failure.DiskFull
+            withContext(Dispatchers.Main) { reader.composer.edit(note); reader.composer.send() }
+            reader.composer.state.first { it?.issue == Problem.Storage }
+            assertEquals(0, forum.submissions.get())
+            forum.files.failAt = null
+            logout()
+            forum.uid = 82
+            val other = forum.signIn("另一个示例")
+            other.library.awaitWrites(); assertTrue(other.library.data.value.drafts.isEmpty())
+            logout(); forum.uid = 71
+            val resumed = forum.signIn()
+            resumed.library.awaitWrites(); assertEquals(note, resumed.library.data.value.drafts.single())
+            withContext(Dispatchers.Main) { resumed.composer.open(target) }
+            resumed.composer.state.first { it?.defaults != null }
+            withContext(Dispatchers.Main) { resumed.composer.send() }
+            resumed.composer.state.first { it?.draft?.pending == true }
+            val restarted = assertIs<AppState.Active>(forum.recreate()).reader
+            withContext(Dispatchers.Main) { restarted.composer.open(target) }
+            restarted.composer.state.first { it?.receipt == Receipt.Unknown }
+            withContext(Dispatchers.Main) { restarted.composer.send(); forum.model.onConnected() }
+            assertEquals(1, forum.submissions.get())
+        }
+    }
+}

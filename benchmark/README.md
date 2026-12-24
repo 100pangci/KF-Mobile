@@ -7,6 +7,12 @@ adb devices
 python benchmark/run.py --serial emulator-5554
 ```
 
+当前社区开发版使用以下命令做 v0.2 到 v0.3 对照。它从 `68e138b299539cc26112c2d47eecb32f70370d7b` 提取 v0.2 共享与 Android 源码（`baseline2`），再构建工作区（`v3`）。两版都先暂停历史。计时后创建收藏、覆盖安装，检查两次冷启动的会话、收藏与首页。目录和 JSON 的名称分别为 `v2` 和 `v3`。不带 `--reader-upgrade` 的原命令仍用于 v0.1 升级路径。结果见[本轮验证](../docs/PHASE_3G.md)。
+
+```powershell
+python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
+```
+
 把示例序列号换成测试设备在 `adb devices` 中的标识。依赖齐全后可追加 `--offline`。模拟器只豁免 AndroidX 的 `EMULATOR` 检查，其读数单独记录。在实体设备上保留 AndroidX 的环境检查。脚本不读取 `.env`，不需要论坛账号。
 
 ## 执行顺序
@@ -49,7 +55,7 @@ python benchmark/summarize.py "$($run.FullName)/v2/app.kf.benchmark-benchmarkDat
 
 [汇总脚本](summarize.py)拒绝重复或缺失场景、轮数不足、计时缺失、帧数不匹配及计时期间出现样本请求的结果。执行完整对照时，`run.py` 还逐轮核对 Perfetto 文件，拒绝缺失、空文件和重复引用，并核对每个内存采样点的顺序、阅读页数和请求数。独立汇总只需要原始 JSON。
 
-在仓库根目录运行 `python -B -m unittest discover -s benchmark` 可离线检查[脚本测试](test_benchmark.py)，包括异常数据、已有包保护、安装中断和卸载失败后的恢复。无需连接设备。真机验收前应重复同版本测量，确认自然波动，再做版本差异与 Profile 对照。当前结果和未验证范围见 [G 阶段记录](../docs/PHASE_2G.md)。
+在仓库根目录运行 `python -B -m unittest discover -s benchmark` 可离线检查[脚本测试](test_benchmark.py)，包括异常数据、已有包保护、v0.2 到 v0.3 的安装与校验顺序、安装中断和卸载失败后的恢复。无需连接设备。真机验收前应重复同版本测量，确认自然波动，再做版本差异与 Profile 对照。参阅 [v0.2 历史基准](../docs/PHASE_2G.md)与[社区开发版对照](../docs/PHASE_3G.md)。
 
 ### 排查滚动退化
 
