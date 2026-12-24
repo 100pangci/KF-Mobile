@@ -1,5 +1,11 @@
 name: Apple simulator
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      use_macos_15:
+        description: Use macOS 15 with Xcode 26.3 when macOS 26 is unavailable
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -7,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   ios:
-    runs-on: macos-26
+    runs-on: ${{ inputs.use_macos_15 && 'macos-15' || 'macos-26' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -15,6 +21,15 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/build-tools
         id: tools
+      - name: Select Xcode 26.3 on macOS 15
+        if: inputs.use_macos_15
+        run: |
+          test -x /Applications/Xcode_26.3.app/Contents/Developer/usr/bin/xcodebuild
+          echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
+      - name: Check Xcode and simulator SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
       - run: ./gradlew :shared:compileKotlinIosArm64 :shared:compileKotlinIosSimulatorArm64 :shared:compileTestKotlinIosSimulatorArm64 :shared:iosSimulatorArm64Test
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
