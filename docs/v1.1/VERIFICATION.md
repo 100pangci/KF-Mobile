@@ -1,6 +1,6 @@
 # v1.1.0 验证汇总
 
-基线为 `origin/main` 的 `13ae43e`。首轮构建与升级使用 `52dac1d`，收藏测试修正为 `fa9b630`，搜索错误处理修正和第二轮同源码 APK 对照使用 `5404ce9`。其他构建的 Android 版本号按实际检出提交的完整历史计算。
+基线为 v1.0.0 的 `13ae43e`。首轮构建与升级使用 `52dac1d`，收藏测试修正为 `fa9b630`，搜索错误处理修正和第二轮同源码 APK 对照使用 `5404ce9`。PR #3 合入 `main` 的提交为 `4c41578`，文件树与分支头 `3450d5a` 相同。Android 版本号按实际检出提交的完整历史计算。
 
 ## 证据范围
 
@@ -8,7 +8,7 @@
 |---|---|
 |真实论坛|已完成[逐次核验](SITE.md)。搜索和续页、加入和移除收藏、纯文本回帖、购买首楼均核对了实际站点响应。使用本地单次请求工具。未用真实账号运行 CI、自动化回归或录制公开截图。|
 |Android 主机|`5404ce9` 上 146 项通过，失败、错误和跳过均为零。包含 145 项共享测试和 1 项 Android 本机回环传输测试。|
-|iOS 共享代码|macOS 26 的 [Apple simulator 工作流](../../.github/workflows/apple.yml)，运行 `51559870925`，提交 `52dac1d`。ARM64 设备与模拟器 KLIB、模拟器测试编译和执行成功。19 个测试类共 145 项通过，0 失败、0 跳过，测试报告耗时 2 分 17.17 秒。类名和方法名与 Android 主机、设备的 145 个共有用例逐一对应。`5404ce9` 的 `51567702454` 两次调度和 `52265f7` 的 `51572772554` 均因 GitHub 的 macOS ARM64 容量不足未分到运行器，未执行任何步骤。备用镜像执行结果见 PR。没有构建 iOS 客户端。|
+|iOS 共享代码|[Apple simulator 工作流](../../.github/workflows/apple.yml)在 `52dac1d` 上通过 145 项。随后三次因 macOS 26 运行器容量不足未执行。`3450d5a` 的运行 `51576287227` 在 macOS 15、Xcode 26.3 和 iOS 模拟器 SDK 26.2 上完成两个 ARM64 KLIB 和模拟器测试。19 个测试类共 145 项通过，0 失败、0 跳过，用时 2 分 21.26 秒。类名和方法名与 Android 主机、设备的共有用例逐一对应。没有构建 iOS 客户端。|
 |Android 8.0 / API 26|[三组 GIF 测试](MEDIA.md)通过，包含正文、引用、全屏、编辑器、私信和签名。最后一轮原生分辨率下应用和其他 ANR 事件均为零。该平台只执行了定向回归。|
 |Android 16 / API 36|收藏测试修正后，本机和 CI 均通过 226 项。`5404ce9` 再跑完整套件，145 项共享测试和 81 项设备专用测试全过，0 失败、0 错误、0 跳过，报告用时 9 分 49.20 秒。事件缓冲中应用和其他 ANR 都为零。三组 GIF 另行在最终截图实现上复测通过。|
 |构建与静态检查|Windows 上共享元数据、两个 Apple ARM64 KLIB、模拟器测试源码、`:shared:check`、`:androidApp:check`、Debug、设备测试包与优化 Release 均构建成功。Android Debug 和 Release 的 Lint 均报告 `No issues found.`，Debug APK 通过 v2 签名检查。两个 APK 均已核对版本、四套 ABI、明文通信和备份禁用标记，未检出测试宿主、虚构站点或本机凭据文件。Compose 对 `Lists.kt` 的 `BasicTextField` 和 `Reading.kt` 的底部面板状态 API 仍有弃用提示。Windows 跳过的 Apple 原生执行另由 macOS 完成。|
@@ -43,8 +43,8 @@ python -B .github/scripts/check_emulator.py
 
 Apple 平台在装有 Xcode 和 ARM64 模拟器的 macOS 上执行 `./gradlew :shared:compileKotlinIosArm64 :shared:compileKotlinIosSimulatorArm64 :shared:compileTestKotlinIosSimulatorArm64 :shared:iosSimulatorArm64Test`。手动工作流默认使用 macOS 26。该镜像无法调度时，可勾选 `use_macos_15` 或运行 `gh workflow run apple.yml --ref dev/v1.1 -f use_macos_15=true`，在 macOS 15 上使用 Xcode 26.3 执行相同任务。工作流只使用固定的 GitHub 托管镜像。自动化使用替换网页片段、内存 HTTP 引擎、本机回环服务或无联网权限的基准应用。
 
-## 发布前仍待验证
+## 验证边界
 
 - 本轮没有合适的真实未读样本。阅读后状态、引用和表情回帖、编辑、新主题、发信、附件及其风险分支以离线测试为主。没有实站验证转账、取款、活动消费、分类新建或移动。未发现的站点入口见[功能矩阵](../FEATURE_MATRIX.md)。
 - 四套 ABI 均在 APK 内。实际运行使用 x86_64 模拟器。ARM 实机性能、不同输入法、长期使用、超大动图和功耗尚无结论。
-- 真实网站协议、Android 测试交互和实际裁剪包的断网启动各有独立记录。尚未在正式签名的 v1.1.0 APK 上登录真实账号或验证正式密钥覆盖安装。开发分支没有发布新版。
+- 真实网站协议、Android 测试交互和实际裁剪包的断网启动各有独立记录。未在正式签名的 v1.1.0 APK 上登录真实账号。正式包的下载校验和覆盖升级结果见[发布页](https://github.com/100pangci/KF-Mobile/releases/tag/v1.1.0)。

@@ -4,7 +4,7 @@
 
 绯月论坛的非官方原生客户端。使用 Kotlin Multiplatform、Compose Multiplatform 与 Material 3 Expressive，支持 Android 8.0 及以上。首页、版块、消息和我的分别保留浏览位置，支持连续阅读、图片手势、快捷回复与完整编辑。
 
-**[下载 Android v1.0.0](https://github.com/100pangci/KF-Mobile/releases/tag/v1.0.0)** · [安装与升级](#安装与升级) · [反馈问题](https://github.com/100pangci/KF-Mobile/issues)
+**[下载 Android v1.1.0](https://github.com/100pangci/KF-Mobile/releases/tag/v1.1.0)** · [安装与升级](#安装与升级) · [反馈问题](https://github.com/100pangci/KF-Mobile/issues)
 
 |首页|主题列表|阅读|深色模式|
 |---|---|---|---|
@@ -18,13 +18,13 @@
 
 ## 安装与升级
 
-在发布页下载以 `-release.apk` 结尾的安装包。`v1.0.0` 的包名为 `app.kf.mobile`，Android 版本号为 5。发布页同时提供对应的 MPL-2.0 源码 ZIP、公开签名证书 `signer.cer` 和 `SHA256SUMS.txt`。可用 `sha256sum -c SHA256SUMS.txt` 核对下载的三个文件。安装时无需导入证书。
+在发布页下载以 `-release.apk` 结尾的安装包。`v1.1.0` 的包名为 `app.kf.mobile`，Android 版本号为 134。发布页同时提供对应的 MPL-2.0 源码 ZIP、公开签名证书 `signer.cer` 和 `SHA256SUMS.txt`。可用 `sha256sum -c SHA256SUMS.txt` 核对下载的三个文件。安装时无需导入证书。
 
-- 已有相同正式签名的旧版时，可直接覆盖升级。请先保留重要草稿，升级后不保证能直接降级。
+- **已安装 v1.0.0 正式版时，直接覆盖升级即可。** 请先保留重要草稿，升级后不保证能直接降级。联网打开「我的收藏」后，旧版仅存在本机的项目可以逐条或一起合并到论坛。应用不会在后台自动上传旧收藏。
 - 本机或 CI 的 Debug 包与正式包签名不同，无法直接覆盖。**卸载会删除未合并的旧收藏、阅读历史、草稿等本机数据**。论坛收藏不受影响。遇到签名冲突请保留原安装，先在另一台设备试用。
 - 系统提示允许从当前来源安装时，请确认安装包来自本仓库。正式签名证书的 SHA-256 为 `2a95ed85036c682d0d86bcce6d14dedd5325b180796eb64a03341cf30b3f959b`。详见[签名核对](docs/PHASE_3A.md#android-正式签名)。
 
-**此分支为 v1.1.0 开发版。** 已发布的 v1.0.0 与下文的操作方式有区别。参阅[本版变更](docs/v1.1/README.md)、[功能矩阵](docs/FEATURE_MATRIX.md)和[实站验证范围](docs/v1.1/SITE.md)。打开私信可能改变已读状态，收藏和发送会直接改变论坛记录。交易前请核对目标和费用。反馈问题时请附 Android 版本和复现步骤，隐去账号、私信、凭据及带参数的网址。
+**v1.1.0 的操作变化**　打开私信可能改变已读状态，点书签直接加入或取消论坛收藏，普通回复点发送即提交。交易前请核对目标和费用。参阅[本版变更](docs/v1.1/README.md)、[功能矩阵](docs/FEATURE_MATRIX.md)和[实站验证范围](docs/v1.1/SITE.md)。反馈问题时请附 Android 版本和复现步骤，隐去账号、私信、凭据及带参数的网址。
 
 ## 使用
 
@@ -89,7 +89,7 @@ Android 可从全屏预览或文件链接确认保存无需登录的静态图片
 
 在 GitHub Actions 的 CI 运行页下载 `KF-Mobile-版本-提交-debug`，解压后在同一目录执行 `sha256sum -c SHA256SUMS.txt`。内含 APK 和对应源码。CI 每次使用临时调试签名，可能无法覆盖本机开发包或上一次 CI 的安装。卸载会删除本机数据，建议使用独立模拟器，日常升级请始终使用相同密钥。详见[持续集成说明](docs/PHASE_3A.md)。
 
-`dev/v1.1` 的 PR 提供 CI Debug 包。**Signed Android APK** 仅在工作流允许的分支上由仓库所有者触发。该工作流生成的 `KF-Mobile-版本-提交-release` 使用固定签名，附有公开证书、对应源码与 SHA-256 校验表。签名不同的 Debug 安装无法直接升级到此包。请保留原设备数据，先在独立设备上试用。生成签名包不会发布 GitHub Release。详见[签名与核对方法](docs/PHASE_3A.md#android-正式签名)。
+**Signed Android APK** 仅在工作流允许的分支上由仓库所有者触发。该工作流生成的 `KF-Mobile-版本-提交-release` 使用固定签名，附有公开证书、对应源码与 SHA-256 校验表。签名不同的 Debug 安装无法直接升级到此包。请保留原设备数据，先在独立设备上试用。生成签名包不会发布 GitHub Release。详见[签名与核对方法](docs/PHASE_3A.md#android-正式签名)。
 
 `v1.1.0` 的 Android `versionCode` 取构建提交的完整 Git 历史计数。Release 请使用完整克隆或 CI 附带 `version-code.txt` 的源码包。运行 `./gradlew :androidApp:assembleRelease` 可生成未签名的优化包。体积对照、临时签名检查和 R8 归档见[构建记录](docs/v1.1/RELEASE.md)。
 

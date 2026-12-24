@@ -1,6 +1,8 @@
-# KF-Mobile v1.1.0 开发版
+# KF-Mobile v1.1.0
 
-本轮以 Android v1.0.0 为升级起点，保留 KMP 共享层和 Material 3 Expressive 界面。正式下载仍为 [v1.0.0](../../README.md#安装与升级)。当前分支未发布。
+**[下载 Android v1.1.0](https://github.com/100pangci/KF-Mobile/releases/tag/v1.1.0)** · [安装与升级](../../README.md#安装与升级)
+
+本版支持 Android 8.0 及以上。已安装 v1.0.0 正式版时，请保留原安装并直接覆盖升级。第一次打开「我的收藏」时，应用会核对论坛清单，原来只存在本机的项目由你决定是否合并。
 
 ## 使用变化
 
