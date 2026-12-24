@@ -416,7 +416,7 @@ private fun Editing.validation(): String? {
         op == Mail && draft.title.length > 75 -> "私信标题最多 75 个字符"
         op == Folder && draft.title.isBlank() -> "请填写分类名"
         op in setOf(Mail, New) && draft.title.isBlank() -> "请填写标题"
-        op.writing && draft.body.isBlank() -> "请填写内容"
+        op.writing && draft.body.isBlank() && !(op.post && draft.files > 0) -> "请填写内容"
         op.post && (draft.keywords.length > 75 || draft.keywords.split(',').filter(String::isNotBlank).let { words ->
             words.size > 5 || words.any { it.encodeToByteArray().size > 16 }
         }) -> "请检查关键词长度和个数"

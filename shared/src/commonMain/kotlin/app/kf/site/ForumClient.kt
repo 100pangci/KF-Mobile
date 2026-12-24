@@ -362,7 +362,7 @@ internal class ForumClient(
                     destination(location)
                     Receipt.Unknown
                 }) { html ->
-                    WriteForms.receipt(op, html, uid, ::destination)
+                    WriteForms.receipt(op, html, uid, ::destination) { prepared.attachmentIds = it }
                 }
             } catch (e: ForumFailure) {
                 when (e.problem) {
@@ -371,7 +371,8 @@ internal class ForumClient(
                     else -> Receipt.Unknown
                 }
             }
-            if (result != Receipt.Unknown || invalidDestination) return@withLock result
+            if (invalidDestination || returned != null && result is Receipt.Rejected) return@withLock Receipt.Unknown
+            if (result != Receipt.Unknown) return@withLock result
             // After crossing the network boundary even a malformed verification page means unknown.
             try {
                 val verified = confirmState(draft, extras, uid, returned, sentBefore, before, prepared)
@@ -401,20 +402,40 @@ internal class ForumClient(
         suspend fun communityPage(route: CommunityRoute) = request(route.address()) { CommunityPages.parse(route, it, uid) }
         return when (op) {
             Operation.New, Operation.Reply, Operation.Quote, Operation.Edit -> {
-                val page = returned?.page?.let { readForWrite(it, uid) }
-                    ?: if (before != null && target.topic != null) tail(target.topic, uid) else return false
-                if (target.board == null || page.controls.replyBoard != target.board) return false
-                if (extras.packet.isNotBlank()) return false
+                val start = returned?.page ?: before?.source ?: if (op == Operation.Edit && target.topic != null)
+                    PageKey.Read(target.topic, target.page) else return false
+                val pages = mutableListOf(readForWrite(start, uid))
+                val edge = before?.source
+                if (edge != null && returned?.post == null) {
+                    if (before.next != null || start.page !in edge.page..edge.page + 1) return false
+                    if (start.page != edge.page) pages.add(0, readForWrite(edge, uid))
+                    val next = pages.first().next
+                    if (pages.size == 2 && next?.page != start.page) return false
+                    if (pages.size == 1 && next != null) pages.add(readForWrite(next, uid))
+                    if (pages.last().next != null) return false
+                }
+                if (target.board == null || pages.any { it.controls.replyBoard != target.board }) return false
                 val high = before?.posts?.mapNotNull { (it.id as? PostId.Reply)?.id }?.maxOrNull() ?: 0L
+                if (before != null && high == 0L && before.posts.none { it.id == PostId.Original }) return false
                 val faces = prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", ignoreCase = true) }
                     ?.let { faceTable(it) }.orEmpty()
-                val post = page.posts.singleOrNull { candidate ->
-                    candidate.authorId == uid && candidate.id != null && (returned?.post == null || returned.post == candidate.id) &&
-                        (before == null || (candidate.id is PostId.Reply && candidate.id.id > high &&
-                            (returned?.post != null || before.next == null && (page.source?.page ?: 0) >= (before.source?.page ?: 1)))) &&
-                        candidate.matchesBody(draft, faces)
-                } ?: return false
-                if ((op == Operation.New || op == Operation.Edit && post.id == PostId.Original) && page.title != draft.title) return false
+                val (page, post, match) = pages.flatMap { page -> page.posts.mapNotNull { candidate ->
+                    val id = candidate.id ?: return@mapNotNull null
+                    if (candidate.authorId != uid || returned?.post != null && returned.post != id ||
+                        op == Operation.Edit && id != target.post || before != null && (id !is PostId.Reply || id.id <= high)) return@mapNotNull null
+                    val match = candidate.matchBody(draft, faces, extras.uploads, prepared.attachmentIds) ?: return@mapNotNull null
+                    Triple(page, candidate, match)
+                } }.singleOrNull() ?: return false
+                if (op == Operation.New || op == Operation.Edit && post.id == PostId.Original) {
+                    val title = draft.resource?.let { it.title(prepared.defaults.resourceDate ?: return false, draft.title) }
+                    if (page.title.isNullOrBlank() || page.title != (title ?: draft.title) &&
+                        page.title != draft.resource?.title(prepared.defaults.resourceDate.orEmpty(), draft.title, true)) return false
+                }
+                val notes = buildList {
+                    if (match.attachments != draft.files) add("仅找到 ${match.attachments} / ${draft.files} 个附件")
+                    if (extras.packet.isNotBlank()) add("红包是否发放尚不确定")
+                }
+                if (notes.isNotEmpty()) prepared.partial = "正文已发表，" + notes.joinToString("，") + "。请勿重复发送"
                 prepared.verifiedPost = PostLink(page.source, post.id)
                 prepared.verifiedPage = page
                 true

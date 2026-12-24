@@ -142,7 +142,8 @@ private class Body(private val level: Int) {
                 }
                 else -> {
                     flush()
-                    blocks.add(Block.Picture(url.toString()))
+                    val attachment = if (url.local()) node.attr("data-aid").toLongOrNull()?.takeIf { it > 0 } else null
+                    blocks.add(Block.Picture(url.toString(), attachment))
                 }
             }
             return

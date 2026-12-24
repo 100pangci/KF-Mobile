@@ -27,6 +27,7 @@ internal class Prepared internal constructor(
     var verifiedPost: PostLink? = null
     var verifiedPage: ForumPage.Reading? = null
     var partial: String? = null
+    var attachmentIds: List<Long> = emptyList()
     var verifiedFavorites: CommunityPage? = null
     fun bind(client: ForumClient): Prepared {
         checkForm(issuer == null && client.viewer != null)
@@ -68,7 +69,7 @@ internal class Prepared internal constructor(
                     extra.points.forEach { (field, number) -> append(field, number) }
                 }
                 New, Reply, Edit, Quote -> {
-                    checkForm(draft.body.isNotBlank() && (op != New || draft.title.isNotBlank()))
+                    checkForm((draft.body.isNotBlank() || draft.files > 0) && (op != New || draft.title.isNotBlank()))
                     checkForm(draft.postError(defaults) == null)
                     val details = draft.resource
                     if (details == null) append("atc_title", draft.title.ifBlank { if (op == Reply || op == Quote) defaults.draft.title else "" }) else {
@@ -84,11 +85,10 @@ internal class Prepared internal constructor(
                     append("diy_guanjianci", draft.keywords)
                     keep.forEach { append("keep[]", it) }
                     checkForm(draft.files == extra.uploads.size && draft.files <= 5 && (draft.files == 0 || defaults.attachments))
-                    var body = draft.body
+                    val body = draft.submittedBody()
                     for (n in 1..draft.files) {
                         append("atc_downrvrc$n", "0")
                         append("atc_desc$n", "")
-                        if ("[upload=$n]" !in body) body += " [upload=$n] "
                     }
                     checkForm(body.forumLength() <= 50000)
                     append("atc_content", body)
@@ -407,7 +407,8 @@ internal object WriteForms {
     }
 
     /** An HTTP 200, a redirect or an echoed message is never enough evidence of a successful write. */
-    fun receipt(op: Operation, html: String, uid: Long, destination: (String) -> Unit = {}): Receipt {
+    fun receipt(op: Operation, html: String, uid: Long, destination: (String) -> Unit = {},
+                attachments: (List<Long>) -> Unit = {}): Receipt {
         val doc = Ksoup.parse(html)
         if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
         if (doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
@@ -431,6 +432,7 @@ internal object WriteForms {
         }
         if (op.post && box != null && ForumParser.owner(doc) == uid &&
             text in setOf("发帖成功", "回复成功", "编辑成功", "发表成功", "修改成功")) {
+            attachments(doc.select(".k_msgbox [data-aid]").mapNotNull { it.attr("data-aid").toLongOrNull()?.takeIf { id -> id > 0 } })
             doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
                 .distinct().forEach(destination)
         }

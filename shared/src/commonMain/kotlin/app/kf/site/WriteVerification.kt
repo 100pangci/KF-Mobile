@@ -34,30 +34,143 @@ internal fun purchasedPage(html: String, uid: Long, target: Target, price: Int?)
     return page.takeIf { floor.controls.price == null && floor.content.isNotEmpty() }
 }
 
-private val formatting = Regex("""\[/?(?:b|i|u|s|strike|font|color|backcolor|size|url|align|center|code|quote)(?:=[^]\r\n]*)?]""", RegexOption.IGNORE_CASE)
+private val tags = Regex("""\[(/?)(b|i|u|s|strike|font|color|backcolor|size|url|align|center|code|quote|img|list|li|fold|hide|sell|upload|hr|s:\d+)(?:=([^\[\]\r\n]{1,2048}))?]""", RegexOption.IGNORE_CASE)
 private val spaces = Regex("[\\s\\u00a0]+")
-private val smile = Regex("""\[s:([1-9][0-9]{0,2})]""", RegexOption.IGNORE_CASE)
 private fun String.normal() = replace(spaces, " ").trim()
 
-/** Compare the full rendered text, including ordered emoticons. A substring or quoted text alone is insufficient. */
-internal fun Post.matchesBody(draft: Draft, faces: Map<Int, String>): Boolean {
-    if (draft.files != 0 || content.isEmpty()) return false
-    val quoted = draft.target.operation == Operation.Quote
-    if (quoted) {
-        val quote = content.firstOrNull() as? Block.Quote ?: return false
-        val link = quote.target ?: return false
-        if (link.post == null || link.post != draft.target.post) return false
-        if (link.page != null && link.page.topic.id != draft.target.topic?.id) return false
+/** Structural markers cannot be injected as plain text. Formatting may change, targets and order may not. */
+private data class Piece(val kind: String, val value: Any? = null)
+private class Semantics {
+    val pieces = mutableListOf<Piece>()
+    val prices = mutableListOf<Int>()
+    private val text = StringBuilder()
+    fun append(s: String) { text.append(s) }
+    fun flush() {
+        val value = text.toString().normal()
+        if (value.isNotEmpty()) pieces += Piece("text", value)
+        text.clear()
     }
-    val raw = if (quoted) draft.body.substringAfterLast("[/quote]", "") else draft.body
-    val parts = if (quoted) content.drop(1) else content
-    if (parts.any { it !is Block.Text }) return false
-    val actual = parts.filterIsInstance<Block.Text>().joinToString("\n") { it.value }.normal()
-    if (actual.isBlank()) return false
-    val expected = mutableListOf<String?>()
-    val text = smile.replace(raw.replace(formatting, "")) {
-        expected += faces[it.groupValues[1].toInt()]
-        "\uFFFC"
-    }.normal()
-    return actual == text && expected == parts.filterIsInstance<Block.Text>().flatMap { it.emoticons }
+    fun mark(kind: String, value: Any? = null) { flush(); pieces += Piece(kind, value) }
+    fun code(value: String) = mark("code", value.replace("\r\n", "\n").trim('\n'))
+
+    fun expected(raw: String, faces: Map<Int, String>, files: Int): Boolean {
+        var offset = 0
+        for (m in tags.findAll(raw)) {
+            if (m.range.first < offset) continue
+            append(raw.substring(offset, m.range.first))
+            offset = m.range.last + 1
+            val (slash, name, argument) = m.destructured
+            val tag = name.lowercase()
+            when (tag) {
+                "code", "img", "url" -> {
+                    val end = raw.indexOf("[/$tag]", offset, ignoreCase = true)
+                    if (slash.isNotEmpty() || end < 0) return false
+                    val inner = raw.substring(offset, end)
+                    offset = end + tag.length + 3
+                    when (tag) {
+                        "code" -> code(inner)
+                        "img" -> mark("image", inner.trim().imageSource()?.toString() ?: return false)
+                        else -> {
+                            mark("link", argument.ifEmpty { inner }.trim().bodyLink() ?: return false)
+                            append(inner); mark("/link")
+                        }
+                    }
+                }
+                "upload" -> {
+                    val number = argument.toIntOrNull()?.takeIf { it in 1..files } ?: return false
+                    mark("upload", number)
+                }
+                "quote" -> mark(slash + tag)
+                "fold", "hide" -> if (slash.isEmpty()) mark("fold", argument.ifEmpty { "折叠内容" }) else mark("/fold")
+                "sell" -> if (slash.isEmpty()) prices += argument.toIntOrNull() ?: return false
+                "li", "list", "hr" -> append(" ")
+                else -> if (tag.startsWith("s:")) mark("face", faces[tag.drop(2).toIntOrNull()] ?: return false)
+            }
+        }
+        append(raw.substring(offset)); flush()
+        return pieces.isNotEmpty()
+    }
+
+    fun rendered(blocks: List<Block>) {
+        for (block in blocks) when (block) {
+            is Block.Picture -> mark("image", block)
+            is Block.Fold -> { mark("fold", block.title); rendered(block.content); mark("/fold") }
+            is Block.Quote -> { mark("quote"); rendered(block.blocks); mark("/quote") }
+            is Block.Text -> {
+                if (block.preformatted) { code(block.value); continue }
+                var pos = 0
+                var icon = 0
+                fun range(end: Int) {
+                    for (i in pos until end) if (block.value[i] == '\uFFFC') {
+                        append(block.value.substring(pos, i)); mark("face", block.emoticons.getOrNull(icon++)); pos = i + 1
+                    }
+                    append(block.value.substring(pos, end)); pos = end
+                }
+                for (span in block.spans) if (span.link != null || span.code) {
+                    range(span.start)
+                    if (span.link != null) { mark("link", span.link); range(span.end); mark("/link") }
+                    else { code(block.value.substring(span.start, span.end)); pos = span.end }
+                }
+                range(block.value.length)
+                if (block.emoticons.size != icon) mark("invalid")
+                flush()
+            }
+            else -> mark("unsupported")
+        }
+    }
 }
+
+internal data class BodyMatch(val attachments: Int)
+
+internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, uploads: List<Upload> = emptyList(),
+                            issued: List<Long> = emptyList()): BodyMatch? {
+    if (content.isEmpty()) return null
+    var raw = draft.submittedBody()
+    var parts = content
+    if (draft.target.operation == Operation.Quote) {
+        val link = (parts.firstOrNull() as? Block.Quote)?.target ?: return null
+        if (link.post == null || link.post != draft.target.post || link.page?.let { it.topic.id != draft.target.topic?.id } == true) return null
+        var depth = 0
+        var end = -1
+        for (tag in tags.findAll(raw)) {
+            if (tag.groupValues[2].lowercase() != "quote") continue
+            if (depth == 0 && raw.take(tag.range.first).isNotBlank()) return null
+            depth += if (tag.groupValues[1].isEmpty()) 1 else -1
+            if (depth == 0) { end = tag.range.last; break }
+        }
+        if (end < 0) return null
+        raw = raw.drop(end + 1)
+        parts = parts.drop(1)
+    }
+    val expected = Semantics()
+    if (!expected.expected(raw, faces, draft.files) || expected.prices != salePrices) return null
+    val actual = Semantics().apply { rendered(parts) }.pieces
+    val matched = mutableMapOf<Int, Long>()
+    var position = 0
+    var depth = 0
+    var independent = false
+    for (piece in expected.pieces) {
+        val next = actual.getOrNull(position)
+        if (piece.kind == "quote") depth++
+        if (piece.kind == "/quote") depth--
+        when (piece.kind) {
+            "image" -> if ((next?.value as? Block.Picture)?.source != piece.value) return null
+            "upload" -> {
+                val index = piece.value as Int
+                val picture = next?.value as? Block.Picture ?: continue
+                val url = picture.source.imageSource() ?: return null
+                val id = picture.attachmentId ?: return null
+                val extension = uploads.getOrNull(index - 1)?.extension?.lowercase() ?: return null
+                if (!url.local() || url.encodedPath.substringAfterLast('.').lowercase().replace("jpeg", "jpg") != extension.replace("jpeg", "jpg") ||
+                    issued.isNotEmpty() && issued.getOrNull(index - 1) != id || matched.any { (n, seen) -> (n == index) != (seen == id) }) return null
+                matched[index] = id
+            }
+            else -> if (piece != next) return null
+        }
+        if (depth == 0 && piece.kind in setOf("text", "image", "face", "code") || depth == 0 && piece.kind == "upload" && issued.isNotEmpty()) independent = true
+        position++
+    }
+    return BodyMatch(matched.size).takeIf { independent && position == actual.size && depth == 0 }
+}
+
+internal fun Post.matchesBody(draft: Draft, faces: Map<Int, String>) = matchBody(draft, faces)?.attachments == draft.files

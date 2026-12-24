@@ -58,7 +58,7 @@ sealed interface Block {
     @Serializable data class Fold(val title: String, val content: List<Block>, val open: Boolean = false) : Block
     @Serializable data class Notice(val message: String) : Block
     @Serializable data class TopicLink(val label: String, val target: PostLink) : Block
-    @Serializable data class Picture(val source: String) : Block
+    @Serializable data class Picture(val source: String, val attachmentId: Long? = null) : Block
     @Serializable data class Link(val label: String, val destination: String) : Block
 }
 
@@ -104,6 +104,7 @@ data class Post(
     val id: PostId? = null, val authorId: Long? = null,
     val member: MemberRef? = null,
     val controls: FloorControls = FloorControls(),
+    val salePrices: List<Int> = emptyList(),
 )
 
 @Serializable
