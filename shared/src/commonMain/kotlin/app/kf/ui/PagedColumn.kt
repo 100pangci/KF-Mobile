@@ -74,7 +74,9 @@ internal fun <T, P : ForumPage> PagedColumn(
                         else -> TextButton(loader::next) { Text("加载下一页") }
                     }
                 }
-                Kind.End -> Hint("已加载内容末尾")
+                Kind.End -> Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
+                    Text("暂时没有更多内容", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }

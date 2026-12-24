@@ -175,7 +175,7 @@ class PreferencesDeviceTest {
             }
         }
         ui.waitUntil(10_000) { data.value.history.size == 3 }
-        text("收藏").performClick()
+        icon("收藏").performClick()
         for (history in listOf(false, true)) {
             if (history) text("阅读历史").performClick()
             icon("排序").performClick()

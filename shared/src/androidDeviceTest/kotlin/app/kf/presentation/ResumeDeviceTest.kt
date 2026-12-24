@@ -205,7 +205,7 @@ class ResumeDeviceTest {
         ui.waitUntil(10_000) { reader.reading.state.value.value?.source == key }
         ui.onNodeWithText("阅读标记 3").assertIsDisplayed()
         ui.onNodeWithContentDescription("返回").performClick()
-        ui.onNodeWithText("收藏").performClick()
+        ui.onNodeWithContentDescription("收藏").performClick()
         ui.onNodeWithText("可离线阅读", substring = true).assertIsDisplayed()
         ui.onNodeWithText("从头阅读").assertIsDisplayed()
         ui.onNodeWithContentDescription("取消收藏").performClick()
@@ -226,7 +226,7 @@ class ResumeDeviceTest {
         ui.onNodeWithText("第 11 页尚未缓存", substring = true).assertIsDisplayed()
         assertEquals(328, next.library.data.value.positions.getValue(2).floor)
         ui.onNodeWithContentDescription("返回").performClick()
-        ui.onNodeWithText("收藏").performClick()
+        ui.onNodeWithContentDescription("收藏").performClick()
         ui.onNodeWithText("阅读历史").performClick()
         ui.onNodeWithText("恢复记录").performClick()
         ui.waitUntil(10_000) { next.library.data.value.preferences.recordHistory }

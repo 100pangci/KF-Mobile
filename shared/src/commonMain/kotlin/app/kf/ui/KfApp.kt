@@ -1,6 +1,12 @@
 package app.kf.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -11,6 +17,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -20,6 +30,7 @@ import app.kf.presentation.*
 import app.kf.domain.Section
 import app.kf.domain.Operation
 import app.kf.domain.Target
+import kotlinx.coroutines.flow.MutableSharedFlow
 
 @Composable
 internal fun KfApp(
@@ -82,6 +93,7 @@ private fun ReaderShell(
         onDispose { if (boardKey != null) holder.removeState(boardKey) }
     }
     val snackbar = remember { SnackbarHostState() }
+    val reselect = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     LaunchedEffect(notice) {
         notice?.let { snackbar.showSnackbar(it.message); reader.dismiss() }
     }
@@ -92,29 +104,31 @@ private fun ReaderShell(
     }
     val load by key(current) { current.state.collectAsStateWithLifecycle() }
     val selected = nav.topic?.let { topic -> favorites.any { it.ref.id == topic.ref.id } } ?: false
+    CompositionLocalProvider(LocalReselect provides reselect) {
     Scaffold(
         modifier = Modifier.safeDrawingPadding(), contentWindowInsets = WindowInsets(0),
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
             if (settings) SettingsBar(::closeSettings)
-            else if (nav.panel != null && nav.topic == null) CommunityBar(reader, nav.panel)
+            else if (nav.panel != null && nav.topic == null && !nav.atRoot) CommunityBar(reader, nav.panel)
             else Toolbar(nav, selected, reader, current::refresh, load, slot, model, more, save) { settings = true }
         },
         snackbarHost = { SnackbarHost(snackbar) },
-        bottomBar = { if (nav.atRoot && !settings) NavigationBar(windowInsets = WindowInsets(0)) {
-            Tab.entries.forEach { tab ->
-                val icon = when (tab) {
-                    Tab.Feed -> Symbol.Feed
-                    Tab.Boards -> Symbol.Grid
-                    Tab.Saved -> if (nav.tab == tab) Symbol.Saved else Symbol.Save
-                    Tab.Account -> Symbol.Chat
-                }
-                NavigationBarItem(nav.tab == tab, { reader.select(tab) }, icon = { Glyph(icon) }, label = { Text(tab.label) })
+        bottomBar = {
+            if (nav.atRoot && !settings && nav.tab != Tab.Saved) MainNavigation(nav.tab) {
+                if (it == nav.tab) reselect.tryEmit(Unit) else reader.select(it)
             }
-        } },
+            if (!settings && nav.topic != null) key(nav.step) { ReadingDock(reader, nav.topic, save) }
+        },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
+            val route = when {
+                settings -> "settings"
+                nav.topic != null -> nav.step
+                nav.panel != null -> nav.panel.key
+                else -> boardKey ?: nav.tab.name
+            }
+            Column(Modifier.widthIn(max = if (nav.topic == null) 760.dp else 690.dp).fillMaxSize().arrive(route, !nav.atRoot || settings)) {
                 if (!settings && (nav.topic != null || nav.panel == null && (nav.board != null || nav.tab == Tab.Feed || nav.tab == Tab.Boards))) {
                     val status = load
                     Box(Modifier.fillMaxWidth().height(2.dp)) {
@@ -126,7 +140,9 @@ private fun ReaderShell(
                     settings -> SettingsScreen(model, reader, supportsDynamic, save)
                     nav.topic != null -> key(nav.step) { TopicScreen(reader, nav.topic) }
                     nav.panel != null -> key(nav.panel.key) { CommunityScreen(reader, nav.panel) }
-                    boardKey != null -> holder.SaveableStateProvider(boardKey) { ListingScreen(reader) }
+                    boardKey != null -> holder.SaveableStateProvider(boardKey) {
+                        PullToRefreshBox(load.focus in load.loading && load.value != null, current::refresh) { Column { ListingScreen(reader) } }
+                    }
                     else -> holder.SaveableStateProvider(nav.tab.name) {
                         when (nav.tab) {
                             Tab.Saved -> {
@@ -138,11 +154,37 @@ private fun ReaderShell(
                                 issue?.let { Failure(it, reader::retryBookmarks) }
                                 if (issue == null || favorites.isNotEmpty()) LibraryScreen(reader, handleBack)
                             }
-                            Tab.Feed -> FeedScreen(reader)
-                            Tab.Boards -> BoardsScreen(reader)
+                            Tab.Feed, Tab.Boards -> PullToRefreshBox(load.busy && load.value != null, current::refresh) {
+                                Column { if (nav.tab == Tab.Feed) FeedScreen(reader) else BoardsScreen(reader) }
+                            }
+                            Tab.Messages -> Hint("重新登录后就能查看消息")
                             Tab.Account -> AccountScreen(reader)
                         }
                     }
+                }
+            }
+        }
+    }
+    }
+}
+
+@Composable
+private fun MainNavigation(current: Tab, select: (Tab) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        HorizontalDivider(thickness = .5.dp)
+        Row(Modifier.widthIn(max = 640.dp).fillMaxWidth().selectableGroup()) {
+            for ((tab, symbol) in listOf(Tab.Feed to Symbol.Feed, Tab.Boards to Symbol.Grid,
+                Tab.Messages to Symbol.Mail, Tab.Account to Symbol.User)) {
+                val active = tab == current
+                val ink by animateColorAsState(if (active) colors.primary else colors.onSurfaceVariant, tween(140))
+                val scale by animateFloatAsState(if (active) 1.09f else 1f, tween(165))
+                Column(Modifier.weight(1f).selectable(active, role = Role.Tab) { select(tab) }
+                    .heightIn(min = 62.dp).padding(vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) { Glyph(symbol, size = 22, tint = ink) }
+                    Text(tab.label, color = ink, style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
                 }
             }
         }
@@ -157,19 +199,23 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
     val colors = MaterialTheme.colorScheme
     val compact = reader.journey.session?.compactBar?.collectAsStateWithLifecycle()?.value == true
     val largeText = LocalDensity.current.fontScale > 1.3f
-    val height = if (compact) 48.dp else if (nav.topic != null) 64.dp else 56.dp
+    val height = if (compact) 48.dp else 56.dp
+    val root = nav.atRoot && nav.tab != Tab.Saved
     Row(Modifier.fillMaxWidth().heightIn(min = height).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (nav.atRoot) {
+        if (root) {
             Spacer(Modifier.width(12.dp))
-            Glyph(Symbol.Moon, size = 25, tint = colors.primary)
-            Spacer(Modifier.width(9.dp))
+            if (nav.tab == Tab.Feed) {
+                Glyph(Symbol.Moon, size = 27, tint = colors.primary)
+                Spacer(Modifier.width(8.dp))
+            }
         } else IconButton(reader::back, Modifier.size(48.dp)) { Glyph(Symbol.Back, "返回") }
         val title = when {
-            nav.topic != null -> if (largeText) "阅读" else "主题阅读"
+            nav.topic != null -> (load.value as? app.kf.domain.ForumPage.Reading)?.board ?: nav.board?.title ?: nav.topic.category ?: "阅读"
             nav.board != null -> nav.board.title
             nav.tab == Tab.Feed -> "绯月"
             nav.tab == Tab.Boards -> "全部版块"
             nav.tab == Tab.Account -> "我的社区"
+            nav.tab == Tab.Messages -> "消息中心"
             else -> "收藏与历史"
         }
         val retry = !nav.atRoot && load.value != null && load.problem != null
@@ -187,17 +233,29 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             }
             IconButton(refresh, Modifier.size(48.dp)) { Glyph(Symbol.Refresh, "刷新", 22) }
         }
-        if (nav.atRoot) IconButton({ reader.show(Section.Local) }, Modifier.size(48.dp)) { Glyph(Symbol.Search, "本机搜索") }
+        if (root && nav.tab == Tab.Messages && nav.panel != null) {
+            val state by nav.panel.state.collectAsStateWithLifecycle()
+            if (state.loading) IconButton(nav.panel::cancel) { Glyph(Symbol.Close, "取消") }
+            else IconButton(nav.panel::load) { Glyph(Symbol.Refresh, "刷新", 21) }
+            IconButton({ reader.composer.open(Target(Operation.Mail)) }) { Glyph(Symbol.Write, "写私信", 22, colors.primary) }
+        } else if (root) {
+            if (nav.tab == Tab.Feed) IconButton({ reader.select(Tab.Saved) }) { Glyph(Symbol.Save, "收藏", 22) }
+            IconButton({ reader.show(Section.Local) }, Modifier.size(48.dp)) { Glyph(Symbol.Search, "本机搜索", 22) }
+        }
         if (nav.topic == null && nav.board != null && reader.viewer != null) {
             val page = load.value as? app.kf.domain.ForumPage.Threads
             if (page?.canPost == true) IconButton({ reader.composer.open(Target(Operation.New, board = nav.board.id)) }) {
-                Glyph(Symbol.Add, "发表主题")
+                Glyph(Symbol.Write, "发表主题", 22, colors.primary)
             }
             IconButton({ reader.composer.open(Target(Operation.Search, board = nav.board.id)) }) { Glyph(Symbol.Search, "版内搜索") }
         }
         if (nav.topic != null) {
-            IconButton({ reader.toggle(nav.topic) }, Modifier.size(48.dp)) {
-                if (saved) Glyph(Symbol.Saved, "取消收藏", tint = colors.primary) else Glyph(Symbol.Save, "收藏到本机")
+            val haptic = LocalHapticFeedback.current
+            val scale by animateFloatAsState(if (saved) 1.09f else 1f)
+            IconButton({ reader.toggle(nav.topic); haptic.performHapticFeedback(HapticFeedbackType.ContextClick) }, Modifier.size(48.dp)) {
+                Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+                    if (saved) Glyph(Symbol.Saved, "取消收藏", 22, colors.primary) else Glyph(Symbol.Save, "收藏到本机", 22)
+                }
             }
             key(nav.step) { ReadingActions(reader, nav.topic, save) }
         } else if (nav.atRoot) Box {

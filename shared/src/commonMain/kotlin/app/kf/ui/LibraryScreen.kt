@@ -59,13 +59,17 @@ internal fun ContinueReading(reader: Reader) {
     val cached by reader.cached.collectAsStateWithLifecycle()
     val topic = data.history.firstOrNull { it.topic.ref.id in data.positions }?.topic ?: return
     val colors = MaterialTheme.colorScheme
-    Surface(onClick = { reader.resume(topic) }, shape = MaterialTheme.shapes.large,
-        color = colors.primaryContainer, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Surface(onClick = { reader.resume(topic) }, shape = MaterialTheme.shapes.medium,
+        color = colors.surfaceContainerLow, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Glyph(Symbol.Read, size = 21, tint = colors.primary)
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("继续阅读", color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelLarge)
-                Text(topic.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(progress(topic, data, cached), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("继续阅读", color = colors.primary, style = MaterialTheme.typography.labelMedium)
+                    Text(topic.title, Modifier.padding(start = 9.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text(progress(topic, data, cached), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Glyph(Symbol.Next, size = 19)
         }
@@ -109,12 +113,12 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
             placeholder = { Text("标题、作者或来源") },
             trailingIcon = { IconButton(::closeFilter) { Glyph(Symbol.Close, "退出筛选") } })
     } else {
-        SingleChoiceSegmentedButtonRow(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             listOf("我的收藏", "阅读历史").forEachIndexed { index, label ->
-                SegmentedButton(selected = history == (index == 1), onClick = { history = index == 1 },
-                    shape = SegmentedButtonDefaults.itemShape(index, 2), icon = {}) { Text(label) }
+                TabLabel(label, history == (index == 1)) { history = index == 1 }
             }
         }
+        HorizontalDivider(thickness = .5.dp)
     }
     if (!editing) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
