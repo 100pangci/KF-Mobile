@@ -30,7 +30,14 @@ class FixtureChecks {
         device.waitForIdle()
         if (device.hasObject(By.desc("刷新"))) device.refresh()
         device.openTopic()
+        // v1.1 starts its first inventory read as the topic appears. The icon can be briefly
+        // enabled before that effect runs. Wait for the list and the following UI update.
+        device.waitForIdle()
         if (device.hasObject(By.desc("加入收藏"))) {
+            val deadline = SystemClock.elapsedRealtime() + 5_000
+            while (device.stats().favoriteReads == 0 && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100)
+            check(device.stats().favoriteReads > 0)
+            device.waitForIdle()
             val action = By.desc("加入收藏").enabled(true)
             device.tap(action)
         } else device.tap(By.desc("收藏到本机"))
