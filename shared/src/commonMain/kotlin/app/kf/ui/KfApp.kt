@@ -19,6 +19,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -113,7 +114,8 @@ private fun ReaderShell(
     CompositionLocalProvider(LocalReselect provides reselect) {
     Scaffold(
         modifier = Modifier.safeDrawingPadding(), contentWindowInsets = WindowInsets(0),
-        containerColor = MaterialTheme.colorScheme.surface,
+        // The enclosing Surface already paints the same color, including the system bar insets.
+        containerColor = Color.Transparent, contentColor = MaterialTheme.colorScheme.onSurface,
         topBar = {
             if (settings) SettingsBar(::closeSettings)
             else if (nav.panel != null && nav.topic == null && !nav.atRoot) CommunityBar(reader, nav.panel)
