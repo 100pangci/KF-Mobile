@@ -188,14 +188,17 @@ class PreferencesDeviceTest {
         ui.waitUntil(10_000) { data.value.history.size == 3 }
         icon("收藏").performClick()
         for (history in listOf(false, true)) {
-            ui.waitUntil(10_000) { !reader.favoriteSync.state.value.busy }
+            // The idle state also precedes the first LaunchedEffect. Wait for the list read
+            // to finish before interacting with actions that are disabled during sync.
+            ui.waitUntil(12_000) { reader.favoriteSync.state.value.let { it.refreshed && !it.busy } }
             if (history) text("阅读历史").performClick()
             icon("排序").performClick()
             text("最早在前").performClick()
             assertTrue(text(topics.first().title).fetchSemanticsNode().positionInRoot.y < text("山间的傍晚").fetchSemanticsNode().positionInRoot.y)
             icon("本地筛选").performClick()
             ui.onNode(hasSetTextAction()).performTextInput("摄影")
-            icon("批量移除").performClick()
+            text("2 项").assertIsDisplayed()
+            icon("批量移除").assertIsEnabled().performClick()
             text("全选").performClick()
             text("已选 2").assertIsDisplayed()
             text("移除").performClick()
@@ -211,6 +214,7 @@ class PreferencesDeviceTest {
         text("确认清空").performClick()
         ui.waitUntil(10_000) { data.value.positions.isEmpty() }
         assertEquals(1, data.value.bookmarks.size)
+        assertEquals(0, forum.bookmarkWrites.get())
     }
 
     @Test fun resumeShowsTheWholeOfflineStatusAt320DpWithDoubleFontSize() {
