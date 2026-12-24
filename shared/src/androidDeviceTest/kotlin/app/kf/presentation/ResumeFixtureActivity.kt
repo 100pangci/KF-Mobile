@@ -6,7 +6,6 @@ import android.net.Network
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -21,7 +20,7 @@ import app.kf.domain.Target
 import app.kf.site.ForumClient
 import app.kf.site.Samples
 import app.kf.site.viewerMenu
-import app.kf.ui.AndroidKfApp
+import app.kf.ui.AndroidReaderHost
 import app.kf.ui.LocalMediaClient
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -45,10 +44,10 @@ class ResumeFixtureActivity : ComponentActivity() {
         holder.offline = intent.getBooleanExtra("offlineExample", false)
         if (savedInstanceState == null && intent.getBooleanExtra("communityExamples", false)) holder.showExamples()
         setContent { CompositionLocalProvider(LocalMediaClient provides holder.images.client) {
-            AndroidKfApp(holder.model, onDarkChanged = { dark ->
+            AndroidReaderHost(holder.model) { dark ->
                 val bars = SystemBarStyle.auto(0, 0) { dark }
                 enableEdgeToEdge(bars, bars)
-            }) { enabled, back -> BackHandler(enabled, back) }
+            }
         } }
     }
     override fun onStart() {

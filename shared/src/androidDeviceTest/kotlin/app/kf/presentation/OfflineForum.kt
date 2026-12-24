@@ -25,6 +25,7 @@ internal class OfflineForum : AutoCloseable {
     @Volatile var homeStatus = HttpStatusCode.OK
     @Volatile var readStatus = HttpStatusCode.OK
     val loginRequests = java.util.concurrent.atomic.AtomicInteger()
+    val homeRequests = java.util.concurrent.atomic.AtomicInteger()
     @Volatile var verifiedLegacyCookie = false
     @Volatile var revision = 1
     @Volatile var pageCount = 3
@@ -65,6 +66,7 @@ internal class OfflineForum : AutoCloseable {
                     headers = headersOf(HttpHeaders.SetCookie, "sample=example; Secure; Max-Age=3600; Path=/"),
                 )
                 "/index.php" -> {
+                    homeRequests.incrementAndGet()
                     if (request.headers[HttpHeaders.Cookie] == "sample=legacy") verifiedLegacyCookie = true
                     val menu = uid?.let { "<div class=topmenuo><a href='profile.php?action=show&amp;uid=$it'>我的资料</a></div>" }.orEmpty()
                     respond(menu + homeBody + if (community) fixtureSearch else "", homeStatus)
