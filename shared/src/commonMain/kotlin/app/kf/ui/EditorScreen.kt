@@ -41,7 +41,7 @@ internal val LocalEditorDialog = staticCompositionLocalOf {
 }
 
 @Composable
-internal fun EditorScreen(reader: Reader, edit: Editing) {
+internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     val composer = reader.composer
     val draft = edit.draft
     val op = draft.target.operation
@@ -93,16 +93,24 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
     fun close() { if (preview) preview = false else composer.close() }
     Dialog(::close, properties = LocalEditorDialog.current) {
         val colors = MaterialTheme.colorScheme
-        Box(Modifier.fillMaxSize().background(if (compact) androidx.compose.ui.graphics.Color.Transparent else colors.surface)
+        BoxWithConstraints(Modifier.fillMaxSize().background(if (compact) androidx.compose.ui.graphics.Color.Transparent else colors.surface)
             .safeDrawingPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
-        val size = if (compact) Modifier.heightIn(max = 356.dp) else Modifier.fillMaxHeight()
+        val large = LocalDensity.current.fontScale > 1.3f
+        // Keep tool dialogs mounted when the IME changes the available height.
+        val inlineTools = maxWidth >= 520.dp && maxWidth > maxHeight
+        val tools = op.post && !preview && !locked
+        val attach: (() -> Unit)? = if (form?.attachments == true && LocalPicker.current != null) {
+            { attachments = true }
+        } else null
+        val size = if (compact) Modifier.heightIn(max = if (large) 356.dp else 296.dp) else Modifier.fillMaxHeight()
         Surface(Modifier.widthIn(max = 760.dp).fillMaxWidth().then(size),
             shape = if (compact) RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp) else RectangleShape) {
             Column(Modifier.fillMaxSize()) {
-                val large = LocalDensity.current.fontScale > 1.3f
                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(::close, enabled = !edit.sending) { Glyph(if (compact) Symbol.Close else Symbol.Back, "返回") }
-                    Column(Modifier.weight(1f)) {
+                    if (tools && inlineTools) Box(Modifier.weight(1f)) {
+                        BodyTools(reader, value, form?.smileRoot != null, attach, ::change)
+                    } else Column(Modifier.weight(1f)) {
                         Text(if (preview) "本机预览" else op.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (op.writing && !draft.pending && edit.receipt == null && !large && (edit.saved || composer.unsaved() != null)) {
                             Text(when { edit.saveIssue -> "保存失败"; edit.saved -> "本机草稿已保存"; else -> "正在保存草稿…" },
@@ -131,7 +139,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                 val scroll = rememberScrollState()
                 LaunchedEffect(edit.receipt, edit.checkCurrent, compact) { scroll.scrollTo(0) }
                 if (preview) EditorPreview(previewTitle, edit, Modifier.weight(1f))
-                else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = if (compact) 8.dp else 16.dp),
+                else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = if (compact || inlineTools) 8.dp else 16.dp),
                     verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)) {
                     if (edit.waitingForSearch) {
                         Text("查询已经开始，停止等待后仍可能计费。请先核对站内结果。")
@@ -158,9 +166,9 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         is Receipt.Results -> return@Column
                         null -> Unit
                     }
-                    if (op.writing && edit.saved && large) Text("已保存到当前账号的本机草稿箱", style = MaterialTheme.typography.labelMedium,
+                    if (op.writing && edit.saved && (large || inlineTools)) Text("已保存到当前账号的本机草稿箱", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary)
-                    if (reply) reader.navigation.value.topic?.takeIf { it.ref.id == draft.target.topic?.id }?.let { topic ->
+                    if (reply) currentTopic?.takeIf { it.ref.id == draft.target.topic?.id }?.let { topic ->
                         Text((draft.target.floor?.let { if (it == 0) "首楼 · " else "第 $it 楼 · " } ?: "") + topic.title,
                             style = MaterialTheme.typography.labelMedium, color = colors.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -221,7 +229,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                             if (!preview && compact == (!full && quickAllowed)) change(updated)
                         }, Modifier.fillMaxWidth().focusRequester(focus), enabled = !locked,
                             textStyle = MaterialTheme.typography.bodyLarge,
-                            minLines = when { op == Profile -> 2; compact -> 3; else -> 6 }, maxLines = if (compact) 4 else 14,
+                            minLines = when { op == Profile || inlineTools -> 2; compact -> 3; else -> 6 }, maxLines = if (compact) 4 else 14,
                             label = { Text(when (op) { Block -> "屏蔽名单"; Profile -> "个性签名"; Dispute -> "异议理由"; else -> "正文" }) },
                             supportingText = { Text(if (op.post) "${draft.body.forumLength()} / 50000 字节" else "${draft.body.encodeToByteArray().size} 字节") })
                         LaunchedEffect(locked, compact) { if (compact && !locked) focus.requestFocus() }
@@ -268,11 +276,11 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                     if (!locked && issue != null) Text(issue, color = if (draft == form?.draft && extras == form.extras)
                         MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
-                if (op.post && !preview && !locked) {
-                    HorizontalDivider(thickness = .5.dp)
-                    BodyTools(reader, value, form?.smileRoot != null, if (form?.attachments == true && LocalPicker.current != null) {
-                        { attachments = true }
-                    } else null, ::change)
+                if (tools) {
+                    if (!inlineTools) {
+                        HorizontalDivider(thickness = .5.dp)
+                        BodyTools(reader, value, form?.smileRoot != null, attach, ::change)
+                    }
                     if (attachments) AlertDialog({ attachments = false }, title = { Text("本次上传") }, text = {
                         Column(Modifier.verticalScroll(rememberScrollState())) { Attachments(reader, edit) }
                     }, confirmButton = { TextButton({ attachments = false }) { Text("完成") } })

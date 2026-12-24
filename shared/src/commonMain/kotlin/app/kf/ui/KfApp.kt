@@ -73,7 +73,7 @@ private fun ReaderShell(
     val favorites by reader.favorites.collectAsStateWithLifecycle()
     val notice by reader.notice.collectAsStateWithLifecycle()
     val editor by reader.composer.state.collectAsStateWithLifecycle()
-    editor?.let { editing -> key(editing.draft.target.key) { EditorScreen(reader, editing) } }
+    editor?.let { editing -> key(editing.draft.target.key) { EditorScreen(reader, editing, nav.topic) } }
     val holder = rememberSaveableStateHolder()
     var settings by rememberSaveable { mutableStateOf(false) }
     val more = remember { FocusRequester() }

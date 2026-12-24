@@ -142,7 +142,6 @@ internal fun ReadingActions(reader: Reader, topic: Topic, save: (Appearance) -> 
 private fun ReadingDialog(reader: Reader, topic: Topic, save: (Appearance) -> Unit, action: Action, dismiss: () -> Unit) {
     val journey = reader.journey
     val load by reader.reading.state.collectAsStateWithLifecycle()
-    val author = journey.session?.original?.value
     if (action == Action.Images) {
         ImageSettings(reader, dismiss)
     } else if (action == Action.Typography) {
@@ -150,6 +149,7 @@ private fun ReadingDialog(reader: Reader, topic: Topic, save: (Appearance) -> Un
             text = { Column(Modifier.verticalScroll(rememberScrollState())) { TypeControls(save) } },
             confirmButton = { TextButton(dismiss) { Text("完成") } })
     } else if (action == Action.Author) {
+        val author = journey.session?.original?.collectAsStateWithLifecycle()?.value
         if (author == null || load.pages.isEmpty()) return
         val posts = load.pages.postRows().rows.filter { it.item.authorId == author }
         AlertDialog(onDismissRequest = dismiss, title = { Text("只看楼主 · 已加载") },
@@ -164,7 +164,8 @@ private fun ReadingDialog(reader: Reader, topic: Topic, save: (Appearance) -> Un
                             if (post.id != null) journey.follow(PostLink(key, post.id), topic.title)
                             else post.number?.let(journey::floor)
                         }.padding(vertical = 12.dp)) {
-                            Text(post.number?.let { "第 $it 楼" } ?: "第 ${row.page} 页", color = MaterialTheme.colorScheme.primary)
+                            Text(post.number?.let { if (it == 0) "首楼" else "第 $it 楼" } ?: "第 ${row.page} 页",
+                                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             Text(post.content.plainText().ifBlank { "查看原回复" },
                                 maxLines = 4, overflow = TextOverflow.Ellipsis)
                         }
