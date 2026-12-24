@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.presentation.*
+import app.kf.domain.ForumPage
 import app.kf.domain.Section
 import app.kf.domain.Operation
 import app.kf.domain.Target
@@ -73,7 +74,6 @@ private fun ReaderShell(
     val favorites by reader.favorites.collectAsStateWithLifecycle()
     val notice by reader.notice.collectAsStateWithLifecycle()
     val editor by reader.composer.state.collectAsStateWithLifecycle()
-    editor?.let { editing -> key(editing.draft.target.key) { EditorScreen(reader, editing, nav.topic) } }
     val holder = rememberSaveableStateHolder()
     var settings by rememberSaveable { mutableStateOf(false) }
     val more = remember { FocusRequester() }
@@ -103,6 +103,12 @@ private fun ReaderShell(
         else -> reader.home
     }
     val load by key(current) { current.state.collectAsStateWithLifecycle() }
+    // Cross-topic links can carry only a caption. Use the parsed title for display and sharing.
+    val topic = nav.topic?.let { origin ->
+        val title = (load.value as? ForumPage.Reading)?.title?.takeIf { it.isNotBlank() && it != origin.title }
+        if (title == null) origin else origin.copy(title = title)
+    }
+    editor?.let { editing -> key(editing.draft.target.key) { EditorScreen(reader, editing, topic) } }
     val selected = nav.topic?.let { topic -> favorites.any { it.ref.id == topic.ref.id } } ?: false
     CompositionLocalProvider(LocalReselect provides reselect) {
     Scaffold(
@@ -133,7 +139,7 @@ private fun ReaderShell(
                 }
                 when {
                     settings -> SettingsScreen(model, reader, supportsDynamic, save)
-                    nav.topic != null -> key(nav.step) { TopicScreen(reader, nav.topic) }
+                    topic != null -> key(nav.step) { TopicScreen(reader, topic) }
                     nav.panel != null -> {
                         if (nav.messageRoot) holder.SaveableStateProvider("mail-tabs") { MessageTabs(reader, nav.panel.route.section) }
                         key(nav.panel.key) { CommunityScreen(reader, nav.panel) }
@@ -208,8 +214,8 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             }
         } else IconButton(reader::back, Modifier.size(48.dp)) { Glyph(Symbol.Back, "返回") }
         val title = when {
-            nav.topic != null && compact -> nav.topic.title
-            nav.topic != null -> (load.value as? app.kf.domain.ForumPage.Reading)?.board ?: nav.board?.title ?: nav.topic.category ?: "阅读"
+            nav.topic != null && compact -> (load.value as? ForumPage.Reading)?.title ?: nav.topic.title
+            nav.topic != null -> (load.value as? ForumPage.Reading)?.board ?: nav.board?.title ?: nav.topic.category ?: "阅读"
             nav.board != null -> nav.board.title
             nav.tab == Tab.Feed -> "绯月"
             nav.tab == Tab.Boards -> "全部版块"

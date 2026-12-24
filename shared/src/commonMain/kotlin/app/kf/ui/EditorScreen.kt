@@ -49,6 +49,8 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     val extras = edit.extras
     val resource = draft.resource
     val previewTitle = if (resource != null && form?.resourceDate != null) resource.title(form.resourceDate, draft.title, true) else draft.title
+    val topicTitle = currentTopic?.takeIf { it.ref.id == draft.target.topic?.id }?.title
+    val floorLabel = draft.target.floor?.let { if (it == 0) "首楼" else "第 $it 楼" }
     var confirm by remember { mutableStateOf(false) }
     var accepted by remember(confirm) { mutableStateOf(false) }
     val risky = !draft.pending && (op.needsConsent || extras.packet.isNotBlank())
@@ -168,8 +170,8 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                     }
                     if (op.writing && edit.saved && (large || inlineTools)) Text("已保存到当前账号的本机草稿箱", style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary)
-                    if (reply) currentTopic?.takeIf { it.ref.id == draft.target.topic?.id }?.let { topic ->
-                        Text((draft.target.floor?.let { if (it == 0) "首楼 · " else "第 $it 楼 · " } ?: "") + topic.title,
+                    if (reply && topicTitle != null) {
+                        Text(listOfNotNull(floorLabel, topicTitle).joinToString(" · "),
                             style = MaterialTheme.typography.labelMedium, color = colors.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!locked && !form?.notice.isNullOrBlank()) Text(form.notice, style = MaterialTheme.typography.bodySmall)
@@ -311,8 +313,12 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                 })
                 if (previewTitle.isNotBlank()) Text(previewTitle, fontWeight = FontWeight.SemiBold)
                 if (op.post && !draft.pending) {
-                    Text("版块 ${draft.target.board}" + (draft.target.topic?.let { " · 主题 ${it.id}" } ?: "") +
-                        (draft.target.floor?.let { " · $it 楼" } ?: ""))
+                    val board = draft.target.board?.let { id ->
+                        val home by reader.home.state.collectAsStateWithLifecycle()
+                        home.value?.boards?.singleOrNull { it.id == id }?.title ?: "版块 $id"
+                    }
+                    val topic = topicTitle ?: draft.target.topic?.let { "主题 ${it.id}" }
+                    Text(listOfNotNull(board, topic, floorLabel).joinToString(" · "))
                     if (draft.keywords.isNotBlank()) Text("关键词可能通知用户 · ${draft.keywords}")
                     if ("[sell=" in draft.body.lowercase()) Text("正文包含出售内容，请核对标价和版规。", color = MaterialTheme.colorScheme.error)
                 }

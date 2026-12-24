@@ -78,7 +78,7 @@ class MediaDeviceTest {
         ui.onNodeWithText("分享本楼文字").assertIsDisplayed().performClick()
         ui.waitForIdle()
         val text = shared.single()
-        assertTrue(text.startsWith(forum.topic.title + "\n沿着山脊走到日落"))
+        assertTrue(text.startsWith("山间的傍晚\n沿着山脊走到日落"))
         assertTrue("[表情][表情]" in text && "[图片]" in text && "拍摄笔记" in text)
         for (hidden in listOf("慢快门", "不可见", "喜欢第一张", "https://", "sf=")) assertFalse(hidden in text)
         assertSame(session, reader.journey.session)
