@@ -39,9 +39,17 @@ class PreferencesDeviceTest {
 
     @After fun close() { store.write(original); forum.close() }
 
-    private fun start(narrow: Boolean = false): Reader {
+    private fun start(narrow: Boolean = false, resume: ReadingPosition? = null): Reader {
         val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
         store.write(Appearance())
+        if (resume != null) {
+            // Seed before the first layout. Adding history above a visible feed preserves its scroll anchor.
+            ui.runOnUiThread {
+                reader.library.observed(forum.topic, resume)
+                reader.library.flush()
+            }
+            ui.waitUntil(10_000) { reader.library.data.value.positions[forum.topic.ref.id]?.floor == resume.floor }
+        }
         ui.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides if (narrow) Density(density.density, 2f) else density) {
@@ -204,12 +212,8 @@ class PreferencesDeviceTest {
     }
 
     @Test fun resumeShowsTheWholeOfflineStatusAt320DpWithDoubleFontSize() {
-        val reader = start(narrow = true)
-        ui.runOnIdle {
-            reader.library.observed(forum.topic, ReadingPosition(11, 328, 0, 0, 0))
-            reader.library.flush()
-        }
-        ui.waitUntil(10_000) { reader.library.data.value.positions[forum.topic.ref.id]?.floor == 328 }
+        start(narrow = true, resume = ReadingPosition(11, 328, 0, 0, 0))
+        text("继续阅读").assertIsDisplayed()
         val layouts = mutableListOf<TextLayoutResult>()
         val status = ui.onNodeWithText("第 11 页需联网", substring = true, useUnmergedTree = true)
         status.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
