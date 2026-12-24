@@ -16,6 +16,7 @@ import app.kf.domain.Section
 import app.kf.domain.Draft
 import app.kf.domain.Operation
 import app.kf.domain.CommunityPage
+import app.kf.domain.ForumQuery
 import app.kf.domain.PostId
 import app.kf.site.ForumClient
 import kotlinx.coroutines.CoroutineScope
@@ -59,12 +60,22 @@ internal class Reader(
     private val warning = MutableStateFlow<Problem?>(null)
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
-    val composer = Composer(scope, library, repository, client, expired, ::warn) { target ->
+    val favoriteSync = FavoriteSync(scope, library, client, expired, ::warn)
+    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified ->
         val current = route.value
         val profile = target.operation == Operation.Profile
         home.invalidate()
         if (current.board != null && (current.board.id == target.board || profile)) listing.invalidate()
-        if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) reading.invalidate()
+        val key = verified?.page
+        if (key != null && verified.post != null && target.operation != Operation.Edit) {
+            val topic = current.topic?.takeIf { it.ref.id == key.topic.id }?.copy(ref = key.topic) ?: Topic(key.topic, "已发表的主题")
+            listing.pause()
+            home.pause()
+            current.panel?.cancel()
+            journey.startAt(topic, key, verified.post)
+        } else if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) {
+            if (target.operation == Operation.Buy) reading.invalidate(target.page) else reading.invalidate()
+        }
         if (target.operation == Operation.Mail || target.operation == Operation.DeleteMail) {
             val affected = if (target.operation == Operation.Mail) setOf(Section.Outbox, Section.Tracking) else setOf(target.box)
             // Keep each mailbox's page and position. A hidden list refreshes on return only.
@@ -73,7 +84,9 @@ internal class Reader(
                 if (it !== mailboxes[it.route.section]) it.invalidateMailbox()
                 it.load()
             }
-        } else if (current.panel?.route?.section in setOf(Section.Favorites, Section.Member, Section.Banned)) {
+        } else if (target.operation in setOf(Operation.Move, Operation.Folder, Operation.Favorite, Operation.Unfavorite)) {
+            favoriteSync.refresh()
+        } else if (current.panel?.route?.section in setOf(Section.Member, Section.Banned)) {
             current.panel?.load()
         }
     }
@@ -95,9 +108,22 @@ internal class Reader(
     }
     private val mailboxes = mutableMapOf<Section, CommunityFrame>()
     private var selectedBox = Section.Inbox
-    private var lastResults: CommunityPage? = null
-    val hasResults get() = lastResults != null
-    fun reopenResults() { lastResults?.let { show(CommunityRoute(Section.Results), it) } }
+    internal class SavedResults(val state: CommunityState, val index: Int, val offset: Int)
+    private val savedResults = MutableStateFlow<SavedResults?>(null)
+    val lastResults = savedResults.asStateFlow()
+    fun reopenResults() { savedResults.value?.let {
+        show(CommunityRoute(Section.Results), it.state.page)
+        route.value.panel?.takeIf { frame -> frame.route.section == Section.Results }?.restore(it.state, it.index, it.offset)
+    } }
+    fun searchForum(query: ForumQuery, fresh: Boolean = false) {
+        if (viewer == null || route.value.panel?.route?.section == Section.Results) return
+        val last = savedResults.value?.state
+        if (!fresh && last?.remote == query && last.issue == null) return reopenResults()
+        library.rememberSearch(query.keyword)
+        show(Section.Results)
+        route.value.panel?.remote(query)
+    }
+    fun forgetSearches() { library.clearSearches(); savedResults.value = null }
     val journey = ReadingJourney(scope, repository, reading, library, expired, ::warn) { topic ->
         route.value = route.value.copy(topic = topic, step = ++sequence)
     }
@@ -149,7 +175,7 @@ internal class Reader(
         val target = draft.target
         target.operation.activity?.let { show(if (target.operation == Operation.BuyItem) Section.Inventory else it); return }
         when (target.operation) {
-            Operation.Favorite, Operation.Unfavorite, Operation.Folder, Operation.Move -> show(Section.Favorites)
+            Operation.Favorite, Operation.Unfavorite, Operation.Folder, Operation.Move -> favoriteSync.refresh()
             Operation.Mail -> show(Section.Outbox)
             Operation.DeleteMail -> show(CommunityRoute(target.box ?: Section.Inbox, page = target.page))
             Operation.Profile -> viewer?.let { show(CommunityRoute(Section.Member, app.kf.domain.MemberRef(it))) }
@@ -166,7 +192,7 @@ internal class Reader(
             Operation.Transfer, Operation.Withdraw -> show(Section.Ledger)
             Operation.Rate, Operation.Recommend -> show(Section.Scores)
             Operation.Dispute -> show(CommunityRoute(Section.Scores, selector = "8"))
-            Operation.Search, Operation.ByMember, Operation.MoreSearch -> show(Section.Bank)
+            Operation.Search, Operation.ByMember, Operation.MoreSearch -> show(Section.Local)
             Operation.Block -> show(Section.Banned)
             else -> target.topic?.let { ref ->
                 val current = route.value.topic
@@ -181,7 +207,7 @@ internal class Reader(
 
     fun openReply(topic: Topic, id: PostId) {
         val panel = route.value.panel ?: return
-        if (id is PostId.Reply) panel.resolve(topic, id) { key ->
+        if (id is PostId.Reply) panel.resolve(topic, id, ::warn) { key ->
             if (route.value.panel === panel) {
                 panel.cancel()
                 journey.startAt(topic.copy(ref = key.topic), key, id)
@@ -257,7 +283,9 @@ internal class Reader(
             current.messageRoot -> select(Tab.Feed)
             current.panel != null -> {
                 val frame = current.panel
-                if (frame.route.section == Section.Results) lastResults = frame.state.value.page
+                if (frame.route.section == Section.Results && frame.state.value.page != null) {
+                    savedResults.value = SavedResults(frame.state.value, frame.firstIndex, frame.firstOffset)
+                }
                 frame.cancel()
                 val origin = frame.origin
                 route.value = origin.copy(topic = null)
@@ -266,7 +294,7 @@ internal class Reader(
                 // A cancelled or interrupted detail request may already have marked the message read.
                 else if (frame.route.section == Section.Message &&
                     origin.panel?.route?.section == Section.Inbox && origin.panel.state.value.page?.rows?.any {
-                        it.target == frame.route && it.confirmRead
+                        it.target == frame.route && it.refreshOnReturn
                     } == true) origin.panel.load()
                 else if (origin.panel == null) resumeParent(origin)
             }
@@ -307,7 +335,7 @@ internal class Reader(
     }
     fun dismiss() { warning.value = null }
     fun warn(problem: Problem) { warning.value = problem }
-    fun toggle(topic: Topic) = library.toggle(topic)
+    fun toggle(topic: Topic) = favoriteSync.change(listOf(topic), topic.ref.id !in library.data.value.confirmedBookmarks)
     fun retryBookmarks() = library.reload()
     fun imageKey(address: String) = "$imageNamespace:$address"
 

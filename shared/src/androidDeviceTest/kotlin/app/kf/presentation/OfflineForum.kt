@@ -42,6 +42,16 @@ internal class OfflineForum : AutoCloseable {
     @Volatile var community = false
     val submissions = java.util.concurrent.atomic.AtomicInteger()
     val resultPages = java.util.concurrent.atomic.AtomicInteger()
+    val saved = java.util.concurrent.CopyOnWriteArraySet<Long>()
+    val bookmarkWrites = java.util.concurrent.atomic.AtomicInteger()
+    val purchases = java.util.concurrent.atomic.AtomicInteger()
+    private fun savedPage() = buildString {
+        append(app.kf.site.viewerMenu)
+        append("<div class=k_fav><div class=k_fav_sub>收藏主题 ${saved.size} 篇</div><form method=post action='profile.php?action=favor&'>")
+        append("<input type=radio name=job value=clear><table class=k_fav_tbl>")
+        for (id in saved) append("<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$id&sf=abc'>示例主题</a></td><td><input name='delid[]' value=$id></td></tr>")
+        append("</table></form></div>")
+    }
     val detailReads = java.util.concurrent.atomic.AtomicInteger()
     @Volatile var mailboxFixture: ((String?) -> String?)? = null
     @Volatile var onMessage: suspend () -> Unit = {}
@@ -51,6 +61,26 @@ internal class OfflineForum : AutoCloseable {
     private fun newModel() = ForumModel(scope, files) { session, persist ->
         val engine = MockEngine { request ->
             if (request.url.encodedPath == "/login.php") loginRequests.incrementAndGet()
+            if (community && request.url.encodedPath == "/job.php") {
+                check(request.url.parameters["action"] == "buytopic" && request.url.parameters["pid"] == "tpc")
+                purchases.incrementAndGet()
+                return@MockEngine respond("操作完成")
+            }
+            if (request.url.encodedPath == "/kf_tidfavor.php") {
+                bookmarkWrites.incrementAndGet()
+                saved.add(request.url.parameters["tid"]!!.toLong())
+                return@MockEngine respond("收藏成功")
+            }
+            if (!community && request.url.encodedPath == "/profile.php" && request.url.parameters["action"] == "favor") {
+                if (request.method == HttpMethod.Post) {
+                    val fields = parseQueryString((request.body as io.ktor.client.request.forms.FormDataContent).bytes().decodeToString())
+                    check(fields["job"] == "clear")
+                    saved.remove(fields["delid[]"]!!.toLong())
+                    bookmarkWrites.incrementAndGet()
+                    return@MockEngine respond("操作完成")
+                }
+                return@MockEngine respond(savedPage())
+            }
             if (community && request.url.encodedPath != "/login.php" && request.method == HttpMethod.Post) {
                 submissions.incrementAndGet()
                 if (request.url.encodedPath == "/message.php") mailboxFixture?.invoke(null)?.let { return@MockEngine respond(it) }

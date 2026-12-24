@@ -40,15 +40,21 @@ def check_memory(samples):
     return values
 
 
-def build(folder, offline, reader_upgrade=False, ui_upgrade=False):
+def versions_for(reader_upgrade=False, ui_upgrade=False, release_upgrade=False):
+    if release_upgrade:
+        return {4: "baseline4", 5: "v5"}
+    if ui_upgrade:
+        return {3: "baseline3", 4: "v4"}
+    return {2: "baseline2", 3: "v3"} if reader_upgrade else {1: "v1", 2: "v2"}
+
+
+def build(folder, offline, reader_upgrade=False, ui_upgrade=False, release_upgrade=False):
     wrapper = [ROOT / "gradlew.bat"] if os.name == "nt" else ["sh", "gradlew"]
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools" / "37.0.0"
     aapt = tools / ("aapt2.exe" if os.name == "nt" else "aapt2")
     signer = tools / ("apksigner.bat" if os.name == "nt" else "apksigner")
     certificates = set()
-    versions = {2: "baseline2", 3: "v3"} if reader_upgrade else {1: "v1", 2: "v2"}
-    if ui_upgrade:
-        versions = {3: "baseline3", 4: "v4"}
+    versions = versions_for(reader_upgrade, ui_upgrade, release_upgrade)
     for version, source in versions.items():
         print(f"Building v{version}", flush=True)
         args = [*wrapper, "--no-daemon", "-Pkotlin.compiler.execution.strategy=in-process", "--console=plain", "--quiet",
@@ -141,10 +147,8 @@ class Device:
             finally:
                 self.shell("rm", "-f", remote)
 
-    def run(self, reader_upgrade=False, ui_upgrade=False):
-        old, new = ("v2", "v3") if reader_upgrade else ("v1", "v2")
-        if ui_upgrade:
-            old, new = "v3", "v4"
+    def run(self, reader_upgrade=False, ui_upgrade=False, release_upgrade=False, *, new_first=False):
+        old, new = (f"v{i}" for i in versions_for(reader_upgrade, ui_upgrade, release_upgrade))
         installed = self.shell("pm", "list", "packages", "app.kf").splitlines()
         if any(f"package:{pkg}" in installed for pkg in (TARGET, TEST)):
             raise RuntimeError(f"Remove the previous isolated test packages {TARGET} and {TEST} before measuring")
@@ -158,15 +162,23 @@ class Device:
                 cleanup.callback(self.shell, "wm", "user-rotation", "lock", old_rotation)
             self.adb("install", "-t", self.folder / "test.apk")
             cleanup.callback(self.adb, "uninstall", TEST)
+            if new_first:
+                # Drop the whole temporary installation before starting the normal upgrade path.
+                self.adb("install", "-t", self.folder / f"{new}.apk")
+                try:
+                    self.measure(new)
+                finally:
+                    self.adb("uninstall", TARGET)
             self.adb("install", "-t", self.folder / f"{old}.apk")
             cleanup.callback(self.adb, "uninstall", TARGET)
             self.measure(old)
             self.instrument("bookmark", "FixtureChecks#createLegacyBookmark")
             self.adb("install", "-t", "-r", self.folder / f"{new}.apk")
-            self.instrument("migration", "FixtureChecks#verifyReaderUpgrade" if reader_upgrade or ui_upgrade else "FixtureChecks#verifyMigration")
+            self.instrument("migration", "FixtureChecks#verifyMigration" if old == "v1" else "FixtureChecks#verifyReaderUpgrade")
             if self.shell("pm", "clear", TARGET) != "Success":
                 raise RuntimeError("Could not reset the isolated fixture")
-            self.measure(new)
+            if not new_first:
+                self.measure(new)
             print(self.instrument("navigation", "FixtureChecks#thirtyTopicsWithRefreshRotationAndSlowResponses"))
 
 
@@ -176,12 +188,14 @@ if __name__ == "__main__":
     parser.add_argument("--offline", action="store_true", help="Use only Gradle's local dependencies")
     upgrade = parser.add_mutually_exclusive_group()
     upgrade.add_argument("--reader-upgrade", action="store_true", help="Compare pinned v0.2 with the workspace")
-    upgrade.add_argument("--ui-upgrade", action="store_true", help="Compare pinned v0.3 with the v0.4 workspace")
+    upgrade.add_argument("--ui-upgrade", action="store_true", help="Compare pinned v0.3 with the workspace")
+    upgrade.add_argument("--release-upgrade", action="store_true", help="Compare pinned v1.0.0 sources with the workspace")
+    parser.add_argument("--new-first", action="store_true", help="Measure the workspace first, then run the old-to-new upgrade check")
     parser.add_argument("--heaps", action="store_true", help="Capture post-GC heaps on supported test systems")
     options = parser.parse_args()
     folder = ROOT / ".local" / "benchmarks" / datetime.now().strftime("%Y%m%d-%H%M%S")
     folder.mkdir(parents=True)
     print(folder, flush=True)
     device = Device(options.serial, folder, options.heaps)
-    build(folder, options.offline, options.reader_upgrade, options.ui_upgrade)
-    device.run(options.reader_upgrade, options.ui_upgrade)
+    build(folder, options.offline, options.reader_upgrade, options.ui_upgrade, options.release_upgrade)
+    device.run(options.reader_upgrade, options.ui_upgrade, options.release_upgrade, new_first=options.new_first)

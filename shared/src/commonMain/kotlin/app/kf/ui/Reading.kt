@@ -107,6 +107,17 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
     }
 }
 
+@Composable
+internal fun CommunityContent(reader: Reader, blocks: List<Block>) {
+    val rows = remember(blocks) { listOf(app.kf.presentation.PageRow("content", 1, Post(null, null, null, blocks))) }
+    val media = rememberMedia(reader, rows)
+    var external by remember { mutableStateOf<BodyLink?>(null) }
+    val actions = remember(reader, media) { PostActions(reader, emptySet(), media) { external = it } }
+    external?.let { ExternalLink(it) { external = null } }
+    media.preview?.let { Gallery(it, media) { media.preview = null } }
+    Box(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) { Blocks(blocks, actions) }
+}
+
 private class PostActions(
     val reader: Reader, private val ids: Set<PostId>, val media: ReadingMedia, val confirm: (BodyLink) -> Unit,
 ) {
@@ -114,10 +125,15 @@ private class PostActions(
 
     fun follow(link: BodyLink, label: String) {
         when (link) {
-            is BodyLink.Forum -> reader.followBoard(link.target, label)
+            is BodyLink.Forum -> if (reader.journey.session != null) reader.followBoard(link.target, label)
             is BodyLink.Member -> if (reader.viewer != null) reader.show(CommunityRoute(Section.Member, link.target))
                 else reader.warn(Problem.UnknownOwner)
-            is BodyLink.Discussion -> if (canOpen(link.target)) reader.journey.follow(link.target, label)
+            is BodyLink.Discussion -> if (reader.journey.session == null) {
+                link.target.page?.let { key ->
+                    val topic = Topic(key.topic, label)
+                    link.target.post?.let { reader.openReply(topic, it) } ?: reader.open(topic)
+                }
+            } else if (canOpen(link.target)) reader.journey.follow(link.target, label)
             is BodyLink.External -> if (link.address.bodyLink() == link) confirm(link)
             is BodyLink.File -> if (link.address.bodyLink() == link) confirm(link)
         }

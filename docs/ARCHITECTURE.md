@@ -15,7 +15,7 @@ Compose 1.13 的 Android 依赖要求编译 SDK 至少为 37.1。图片库选择
 
 ## 维护约束
 
-避免把个人信息、会话值和完整 HTML 带入日志与测试。书签写入本机，站内收藏由独立操作处理，允许用户主动合并到本机。站点没有返回的字段保持未知。整页关键结构消失时返回可见错误，保留上次成功数据。iOS 共享测试已在 macOS 上链接并运行，应用宿主仍需补齐凭据保护、文件生命周期和系统交互。
+避免把个人信息、会话值和完整 HTML 带入日志与测试。书签与收藏列表共用论坛记录，旧版本地项目仅在用户操作后上传。站点没有返回的字段保持未知。整页关键结构消失时返回可见错误，保留上次成功数据。iOS 共享测试可在 macOS 上链接并运行，应用宿主仍需补齐凭据保护、文件生命周期和系统交互。
 
 ## 实际数据路径
 
@@ -25,7 +25,10 @@ flowchart LR
     R -->|请求页| Repo[ForumRepository]
     R -->|阅读位置与跳转| Journey[ReadingJourney]
     Journey --> Library
-    R -->|收藏与历史| Library[Library]
+    R -->|历史与进度| Library[Library]
+    R -->|同步或改变收藏| Favorites[FavoriteSync]
+    Favorites -->|清单和单项操作| Client
+    Favorites -->|账号副本| Library
     R -->|个人页面与搜索| Frame[CommunityFrame]
     Frame -->|本机搜索| Repo
     Frame -->|会话内读取| Client
@@ -49,7 +52,7 @@ flowchart LR
 
 `ForumModel` 管理登录态。每次成功登录创建随机命名空间、数据库文件、网络客户端和监督协程。Cookie 仅用于固定 HTTPS 源，禁用自动重定向，保留相对时限和绝对时限，浏览器会话期值不落盘。先校验响应结构和可见身份，再接收会话更新。应用不保存密码，退出只操作本机，服务器端会话仍按网站策略失效。
 
-首次关联要求成功登录后的首页或旧会话的在线首页。`ForumParser` 在顶部账号菜单查找唯一的同源资料入口，检查路径、参数和正整数 `uid`。无法确认时，收藏仅属于本次会话。已验证的会话可从加密票据离线恢复。后续响应出现不同的有效标识会触发退出，首页缺失标识只报告页面变化。作者、昵称、输入名和链接中的 `sf` 均不用于关联。
+首次关联要求成功登录后的首页或旧会话的在线首页。`ForumParser` 在顶部账号菜单查找唯一的同源资料入口，检查路径、参数和正整数 `uid`。无法确认时禁止同步收藏及提交，历史和进度仅属于本次会话。已验证的会话可从加密票据离线恢复。后续响应出现不同的有效标识会触发退出，首页缺失标识只报告页面变化。作者、昵称、输入名和链接中的 `sf` 均不用于关联。
 
 Android 在免备份目录用 Keystore 分别管理会话、页、临时记录和每个账号的 AES-GCM 密钥。设备级 HMAC-SHA256 密钥将 `uid` 映射为本机文件名，管理界面只显示其前八位。加密的 `Ticket` 保存随机命名空间、可持久化会话值与已验证的身份。`AccountRecords` 以互斥锁串行读改写，`AtomicFile` 替换后回读核对。不可读记录和未知版本会阻止覆盖。应用只在关联成功后加载长期记录。这种锁定依赖客户端的会话检查与系统沙箱，密钥不由用户密码派生。
 
@@ -59,7 +62,9 @@ Android 在免备份目录用 Keystore 分别管理会话、页、临时记录�
 
 [AndroidKfApp](../shared/src/androidMain/kotlin/app/kf/ui/AndroidKfApp.kt) 沿用 `appearance` 的 `dynamic` 键，另存主题模式、字号和行距级别。读取时限定数值范围。共享层的 [Appearance](../shared/src/commonMain/kotlin/app/kf/ui/Appearance.kt) 同时决定正文、引用和设置预览的字号与行高。宿主同步系统栏前景，并在 Android 12 以上提供动态色。设备外观不包含账号信息。
 
-常用版块顺序和最近访问分别使用 `AccountData.boards` 和 `recentBoards`。后者以版块编号去重，最多八项，旧记录默认空列表。暂停历史也暂停最近访问。批量操作按主题编号集合提交一次 `LibraryStore.update`。删除历史先撤销对应的待写入位置。筛选排序由 [LibraryList](../shared/src/commonMain/kotlin/app/kf/presentation/LibraryList.kt) 在本地计算，不改变收藏与续读的缓存保护顺序。
+常用版块顺序和最近访问分别使用 `AccountData.boards` 和 `recentBoards`。后者以版块编号去重，最多八项，旧记录默认空列表。暂停历史也暂停最近访问与搜索历史。删除历史先撤销对应的待写入位置。筛选排序由 [LibraryList](../shared/src/commonMain/kotlin/app/kf/presentation/LibraryList.kt) 在本地计算。
+
+[FavoriteSync](../shared/src/commonMain/kotlin/app/kf/presentation/FavoriteSync.kt) 属于当前 `Reader`。`AccountData.confirmedBookmarks` 标明已在论坛见过的主题，旧版本默认为空。只在全部清单总数、表格、逐行编号、分类与分页状态都可信时移除消失的副本。局部结果只补充，历史、进度和未合并项目独立保留。写入前先读取清单，比对目标状态，逐项执行并重新读取，遇到失败停止。不会在启动或重连时上传。
 
 页面占用统计本会话 SQLite 目录的文件长度，包含数据库附属文件。图片磁盘与内存用量分别来自 Coil，未统计显示中的独立图片。清页面时先等待已经排队的账号写入，再关闭旧任务和数据库，销毁页面密钥并删除目录，沿用会话重建阅读器。单清图片只清理 Coil，不关闭数据库。退出和整组清理仍会清除两类缓存。
 
@@ -85,7 +90,7 @@ Android 在免备份目录用 Keystore 分别管理会话、页、临时记录�
 
 [ReadingMedia](../shared/src/commonMain/kotlin/app/kf/ui/ReadingMedia.kt) 给 Coil 指定[独立的 Ktor 客户端](../shared/src/commonMain/kotlin/app/kf/site/MediaClient.kt)，关闭自动重定向，不注入会话或来源页。站内表情的内存与磁盘缓存键包含随机会话命名空间。独立图片禁用 Coil 内存与磁盘缓存，界面持有已解码的当前图片。按需模式下，预览复用入口图片，翻页停稳后仍需点按才能加载其他图片。收起的折叠区不参加图库。图片偏好随账号记录加密，读取偏好之前使用纯文字模式。
 
-图片和折叠项按正文对象区分。同地址图片可以有不同位置与加载授权。`TopicScreen` 在缓存核验只改变时间戳时沿用原行，组合成功后才更新媒体列表。复制与分享按展开状态取楼层文字，分享只增加主题标题，系统分享器由 Android 宿主提供。
+图片和折叠项按正文对象区分。同地址图片可以有不同位置与加载授权。`TopicScreen` 在缓存核验只改变时间戳时沿用原行，组合成功后才更新媒体列表。复制与分享按展开状态取楼层文字，分享只增加主题标题，系统分享器由 Android 宿主提供。Android 的 `coil-gif` 按平台自动注册解码器。加载成功后由 `LifecycleStartEffect` 在正文和预览间移交播放，详见[媒体验证](v1.1/MEDIA.md)。
 
 ### 阅读位置与返回
 
@@ -105,22 +110,22 @@ Android 在免备份目录用 Keystore 分别管理会话、页、临时记录�
 
 [CommunityFrame](../shared/src/commonMain/kotlin/app/kf/presentation/CommunityFrame.kt) 保存来源、查询、滚动位置、加载任务和代数。取消或离开后拒收迟到结果。同一栏目的翻页替换当前层，跨栏目保留来源，进入主题复用阅读导航。收发件箱、私信、资料、评分、银行、活动和远端结果不写入页面库。只有用户主动打开的普通主题会继续走正常缓存和阅读记录路径。
 
-消息的五个栏目在当前 `Reader` 内按需建立和保留。只有明确未读的收件标记色点，状态未知时仍要确认。离开发件或删除流程后，已失效的可见邮箱立即刷新，隐藏邮箱只在下次打开时刷新。离开可能改变已读状态的详情时重读对应收件箱。切换栏目不会提前打开详情。
+消息的五个栏目在当前 `Reader` 内按需建立和保留。只有明确未读的收件标记色点。点按直接读取，离开可能改变已读状态的详情时重读对应收件箱。离开发件或删除流程后，已失效的可见邮箱立即刷新，隐藏邮箱只在下次打开时刷新。切换栏目不会提前打开详情。
 
-[LocalSearch](../shared/src/commonMain/kotlin/app/kf/data/LocalSearch.kt) 在后台按需解密收藏、历史和按时间排列的至多 241 份快照，按主题编号去重。搜索不占阅读窗口、不创建明文全文索引。论坛查询在 `Composer` 确认后发出，结果页句柄与请求地址的映射只保存在当前 `ForumClient`，最多 12 项，退出清空。校验同源、相同结果标识和连续页码，每个句柄仅用一次。查询和续页不进入自动联网恢复。
+[LocalSearch](../shared/src/commonMain/kotlin/app/kf/data/LocalSearch.kt) 在后台按需解密收藏、历史和按时间排列的至多 241 份快照，按主题编号去重。搜索不占阅读窗口、不创建明文全文索引。论坛查询由 `CommunityFrame` 调用 `ForumClient.search`，独立于编辑和交易。结果页句柄与请求地址的映射只保存在当前客户端，最多 12 项，按账号、条件、同源地址、结果标识及连续页码校验，成功后消费。查询和续页不进入自动联网恢复。最近 12 个关键词可写入加密账号记录，结果列表、用户名条件与翻页参数仅在内存中。读取旧记录时过滤旧版搜索待核对项。
 
 ### 写入、结果与恢复
 
 快捷回复、完整编辑和本机预览使用同一次 `Composer` 编辑。`EditorScreen` 在内存中保存输入法组合与选区，配置变化只额外保存起止下标。预览使用独立子树，避免关闭输入框时的选区回调覆盖原范围。缩略图只读取本次选择的字节，禁用图片请求的内存、磁盘及网络缓存。
 
-1. [Composer](../shared/src/commonMain/kotlin/app/kf/presentation/Composer.kt) 等待账号记录恢复，优先展示同一目标的待核对标记。每次只保留一个编辑器。创作草稿编辑后约 550 毫秒保存，离开或转后台立即请求写入。密码、附件字节、搜索词和交易选项不进入长期记录。
+1. [Composer](../shared/src/commonMain/kotlin/app/kf/presentation/Composer.kt) 等待账号记录恢复，优先展示同一目标的待核对标记。每次只保留一个编辑器。创作草稿编辑后约 550 毫秒保存，离开或转后台立即请求写入。密码、附件字节和交易选项不进入长期记录。
 2. [WriteForms](../shared/src/commonMain/kotlin/app/kf/site/WriteForms.kt) 解析当前账号可见的表单、链接与有限的脚本模式，不执行脚本。`Prepared` 绑定客户端、账号和目标，校验操作、路径、字段与权限。超过 120 秒、交易或关键设置变化时重新取表单核对条件。过期的续页句柄拒绝提交。
-3. 编辑器确认后，先在同一账号的加密文件中写入待核对标记并回读，再允许网络请求。高风险操作另需勾选。`androidForum` 关闭 OkHttp 连接失败重试、自动跳转和 503 立即重放。具有副作用的 GET 和 POST 使用相同的提交路径，和普通读取共用账号互斥锁与请求间隔。
-4. `ForumClient` 区分明确拒绝、已核实、搜索结果、结果不明。回读证据见[创作与交易](PHASE_3E.md)。超时、断线、无法确认的跳转或内容均不能宣告成功。过期则退出，保留已落盘的标记。重新登录不会自动提交。人工解锁需再次确认，随后重新准备表单。
+3. `Composer` 发送前先在同一账号的加密文件中写入待核对标记并回读。普通回复直接提交，支付按钮一次确认金额，其余敏感操作按目标和风险确认。书签加入和移除由 `FavoriteSync` 依据独立读取的站内清单核对，不创建编辑草稿。`androidForum` 关闭 OkHttp 连接失败重试、自动跳转和 503 立即重放。具有副作用的 GET 和 POST 使用相同的提交路径，和普通读取共用账号互斥锁与请求间隔。
+4. `ForumClient` 区分明确拒绝、已核实、结果不明。回复核对提交前末页、回执、本人身份和新增正文，购买比对目标楼层、标价和解锁区。证据不足则保留待核对标记。再次打开待核对的购买只查原楼，手动解除锁定不会重发。详见[实站记录](v1.1/SITE.md)。
 5. 对可能改变状态的操作，`ForumRepository.invalidate` 在索引锁内摘除相关在途任务，清除对应内存项，并将 SQLite 时间标为过期，保留离线数据。范围包括首页、目标主题及相关版块的筛选页。资料改变影响分页偏好，整库标为过期。确认成功后可见页更新，已暂停页恢复时更新。站内个人页面单独刷新。
 
 Android 文件选择与导出位于 [AttachmentPicker](../shared/src/androidMain/kotlin/app/kf/ui/AttachmentPicker.kt)。只接受系统选择的内容 URI，限制读取字节数，使用生成的上传文件名。可导出的静态直链由 [DirectFile](../shared/src/commonMain/kotlin/app/kf/site/DirectFile.kt) 核对协议、路径、状态、长度、媒体类型与文件头。使用独立无账号凭据的媒体客户端，用户通过系统文件选择器决定保存位置。
 
 ## Android 基准隔离
 
-仅当显式传入 `-PkfBenchmark` 并选择 `v1`、`v2`、`baseline2`、`v3`、`baseline3` 或 `v4` 时，[Gradle 设置](../settings.gradle.kts)加入 `benchApp` 与 `benchmark`。`--ui-upgrade` 配对 `baseline3` 和 `v4`，从 `4708c96` 取出旧源码。同组前后两个版本在同一个独立包名下运行，拥有自己的 Android UID、Keystore 和 SQLite 文件。[基准宿主](../benchApp/src/main/kotlin/app/kf/bench/BenchActivity.kt)只接收进程内的虚构响应，清单移除了联网权限。另一个包通过 UI Automator 操作真实界面。常规客户端和共享库不依赖这两个模块。构建方法和计量范围见[基准说明](../benchmark/README.md)。
+仅当显式传入允许的 `-PkfBenchmark` 参数时，[Gradle 设置](../settings.gradle.kts)加入 `benchApp` 与 `benchmark`。`--release-upgrade` 配对 `baseline4` 和 `v5`，从 `13ae43e` 取出 v1.0.0 源码。同组前后两个版本在同一个独立包名下运行，拥有自己的 Android UID、Keystore 和 SQLite 文件。[基准宿主](../benchApp/src/main/kotlin/app/kf/bench/BenchActivity.kt)只接收进程内的虚构响应，清单移除了联网权限。另一个包通过 UI Automator 操作实际界面。常规客户端和共享库不依赖这两个模块。构建方法和计量范围见[基准说明](../benchmark/README.md)。

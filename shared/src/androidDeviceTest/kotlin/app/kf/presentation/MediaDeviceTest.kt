@@ -1,12 +1,17 @@
 package app.kf.presentation
 
 import android.content.ClipboardManager
+import android.graphics.BitmapFactory
+import android.graphics.Rect
 import android.os.Debug
+import android.os.ParcelFileDescriptor
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
@@ -37,7 +42,16 @@ class MediaDeviceTest {
     private val images = OfflineImages()
     private lateinit var host: android.view.View
 
-    @After fun close() = forum.close()
+    private val legacyDecoder = android.os.Build.VERSION.SDK_INT < 28
+    private var sampledMotion = false
+
+    @After fun close() {
+        // MovieDrawable invalidates every draw on Oreo. Stop the visible lifecycle before
+        // ActivityScenario.close waits for the main looper's idle handler.
+        if (legacyDecoder && sampledMotion) InstrumentationRegistry.getInstrumentation().uiAutomation
+            .performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+        forum.close()
+    }
 
     private fun start(narrow: Boolean = false, share: ((String) -> Unit)? = null, export: ExportFile? = null): Reader {
         val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
@@ -51,7 +65,7 @@ class MediaDeviceTest {
         }
         ui.runOnIdle { reader.open(forum.topic) }
         ui.waitUntil(10_000) { reader.reading.state.value.value != null }
-        ui.waitForIdle()
+        if (!legacyDecoder || !sampledMotion) ui.waitForIdle()
         return reader
     }
 
@@ -66,6 +80,169 @@ class MediaDeviceTest {
     }
 
     private fun external() = images.paths.filterNot { it.startsWith("/000/post/") }
+
+    // Espresso's idle check never completes while MovieDrawable is visible. Advance Compose's
+    // test clock and use the actual accessibility tree for gestures during those frames.
+    private fun motionNode(label: String, click: Boolean = false): Rect {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val bounds = Rect()
+        // Android 8 does not index virtual Compose children in findAccessibilityNodeInfosByText.
+        fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (node.isVisibleToUser && (node.text?.toString() == label || node.contentDescription?.toString() == label)) return node
+            for (index in 0 until node.childCount) node.getChild(index)?.let { find(it) }?.let { return it }
+            return null
+        }
+        ui.waitUntil("Visible motion control: $label", 12_000) {
+            val node = automation.rootInActiveWindow?.let(::find) ?: return@waitUntil false
+            node.getBoundsInScreen(bounds)
+            if (!click) return@waitUntil !bounds.isEmpty
+            val button = generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
+            button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        }
+        return bounds
+    }
+
+    private fun assertAnimated(label: String) {
+        if (legacyDecoder) {
+            // Only one animated face is present. The larger picture appears alongside it.
+            if (label == "表情") assertDialogPlays() else assertDialogPlays(area = motionNode(label))
+            return
+        }
+        val node = ui.onNodeWithContentDescription(label, useUnmergedTree = true)
+        var red = false
+        var blue = false
+        ui.waitUntil(8_000) {
+            val pixels = node.captureToImage().toPixelMap()
+            val sample = pixels[pixels.width / 2, pixels.height / 2]
+            red = red || sample.red > .85f && sample.blue < .15f
+            blue = blue || sample.blue > .85f && sample.red < .15f
+            red && blue
+        }
+    }
+
+    // The full-screen dialog continuously redraws while playing. Sample the display independently
+    // of Compose's idle detection so a live animation cannot hold the test open indefinitely.
+    private fun assertDialogPlays(centerOnly: Boolean = false, area: Rect? = null) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val deadline = android.os.SystemClock.elapsedRealtime() + 12_000
+        val colors = mutableSetOf<Int>()
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            if (legacyDecoder) ui.mainClock.advanceTimeBy(48)
+            // Oreo's WindowManager can reject a screenshot when the logical display is
+            // taller than the panel. screencap reads the same visible frame from SurfaceFlinger.
+            val screen = automation.takeScreenshot() ?: if (legacyDecoder) {
+                ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("screencap -p")).use {
+                    requireNotNull(BitmapFactory.decodeStream(it)) { "Cannot capture the test display" }
+                }
+            } else continue
+            try {
+                val readable = if (screen.config == android.graphics.Bitmap.Config.HARDWARE)
+                    screen.copy(android.graphics.Bitmap.Config.ARGB_8888, false) else screen
+                val w = readable.width
+                val h = readable.height
+                val sample = when {
+                    area != null -> Rect(area).apply { check(intersect(0, 0, w, h)) }
+                    centerOnly -> Rect(w / 2 - 20, h / 2 - 20, w / 2 + 20, h / 2 + 20)
+                    else -> Rect(0, 0, w, h)
+                }
+                val width = sample.width()
+                val height = sample.height()
+                val pixels = IntArray(width * height)
+                readable.getPixels(pixels, 0, width, sample.left, sample.top, width, height)
+                if (readable !== screen) readable.recycle()
+                var red = 0
+                var blue = 0
+                for (row in 0 until height step 4) for (col in 0 until width step 4) {
+                    when (pixels[row * width + col]) {
+                        android.graphics.Color.RED -> red++
+                        android.graphics.Color.BLUE -> blue++
+                    }
+                }
+                if (red >= 24 && blue == 0) colors.add(1)
+                if (blue >= 24 && red == 0) colors.add(2)
+                if (colors.size == 2) return
+            } finally { screen.recycle() }
+            android.os.SystemClock.sleep(83)
+        }
+        fail("Expected two visible GIF frames, saw ${colors.size}")
+    }
+
+    @Test fun changingGifFramesInQuoteBodyAndGalleryReuseTheSameDownload() {
+        sampledMotion = true
+        forum.customPage = { _, _ -> """<h1 class=k_head_title>动图</h1><div class=k_flr id=pidtpc><div class=k_flr_body>
+            <blockquote>表情<img src='000/post/motion.gif'></blockquote><img src='https://images.example.org/motion.gif'></div></div>""" }
+        start()
+        ui.waitUntil(10_000) { "/000/post/motion.gif" in images.paths }
+        assertAnimated("表情")
+        assertTrue(external().isEmpty())
+        if (legacyDecoder) motionNode("加载图片", click = true) else {
+            ui.onNodeWithText("加载图片").performClick()
+            waitFor(hasContentDescription("预览图片"))
+        }
+        assertAnimated("预览图片")
+        if (legacyDecoder) {
+            motionNode("预览图片", click = true)
+            motionNode("大图")
+        } else ui.onNodeWithContentDescription("预览图片").performClick()
+        assertDialogPlays(centerOnly = true)
+        InstrumentationRegistry.getInstrumentation().uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        assertEquals(listOf("/motion.gif"), external())
+        assertFalse(images.receivedCredentials)
+    }
+
+    @Test fun editorPlaysTheSelectedFaceAndLocalGifWithoutSubmittingOrFetchingExternalMedia() {
+        sampledMotion = true
+        forum.community = true
+        forum.customPage = null
+        val reader = start()
+        ui.runOnIdle {
+            reader.back()
+            reader.composer.open(app.kf.domain.Target(app.kf.domain.Operation.New, board = 1))
+        }
+        ui.waitUntil(12_000) { reader.composer.state.value?.defaults != null }
+        ui.onNodeWithContentDescription("表情").performClick()
+        ui.waitUntil(12_000) { images.paths.any { it.endsWith("/em01.gif") } }
+        assertDialogPlays()
+        if (legacyDecoder) motionNode("插入表情 10", click = true) else ui.onNodeWithContentDescription("插入表情 10").performClick()
+        ui.onNodeWithText("预览").performClick()
+        if (legacyDecoder) motionNode("继续编辑") else {
+            waitFor(hasText("继续编辑"))
+            ui.onAllNodesWithContentDescription("表情", useUnmergedTree = true).apply {
+                ui.waitUntil(10_000) { fetchSemanticsNodes().size == 1 }
+            }
+        }
+        assertDialogPlays()
+        if (legacyDecoder) motionNode("继续编辑", click = true) else ui.onNodeWithText("继续编辑").performClick()
+        ui.runOnIdle {
+            val draft = checkNotNull(reader.composer.state.value).draft
+            assertEquals(" [s:10] ", draft.body)
+            reader.composer.edit(draft.copy(body = "本机附件", files = 1),
+                app.kf.domain.Extras(uploads = listOf(app.kf.domain.Upload("gif", motionGif()))))
+        }
+        ui.onNodeWithText("预览").performClick()
+        if (legacyDecoder) motionNode("附件 1 预览") else ui.onNodeWithContentDescription("附件 1 预览").assertIsDisplayed()
+        assertDialogPlays()
+        assertTrue(images.paths.all { it.startsWith("/0000000000/post/smile/") })
+        assertFalse(images.receivedCredentials)
+        assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun messageAndMemberSignaturePlayEmoticonsWithoutFetchingExternalImages() {
+        sampledMotion = true
+        forum.community = true
+        val reader = start()
+        ui.runOnIdle { reader.back(); reader.select(Tab.Messages) }
+        waitFor(hasText("周六观星的集合时间"))
+        ui.onNodeWithText("周六观星的集合时间").performClick()
+        ui.waitUntil(12_000) { reader.navigation.value.panel?.state?.value?.page?.content?.isNotEmpty() == true }
+        assertAnimated("表情")
+        ui.runOnUiThread { reader.show(app.kf.domain.CommunityRoute(app.kf.domain.Section.Member, app.kf.domain.MemberRef(82))) }
+        ui.waitUntil(12_000) { reader.navigation.value.panel?.state?.value?.page?.content?.isNotEmpty() == true }
+        if (legacyDecoder) motionNode("日均发帖")
+        assertAnimated("表情")
+        assertTrue(external().isEmpty())
+        assertFalse(images.receivedCredentials)
+    }
 
     @Test fun longPressSharesOnlyTheVisibleFloorTextWithoutFollowingLinks() {
         val shared = mutableListOf<String>()

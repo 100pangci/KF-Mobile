@@ -21,11 +21,30 @@ class ReadingDeviceTest {
 
     @After fun close() = forum.close()
 
+    @Test fun bookmarkButtonWritesOnceAndUpdatesTheSameLibraryFromTheForum() {
+        forum.customPage = { _, _ -> app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+            <div class=k_head_acts><a href='kf_tidfavor.php?action=favor&tid=2&sf=abc'>收藏</a></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_body>日落</div></div>""" }
+        val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
+        ui.setContent { KfApp(forum.model, handleBack = { _, _ -> }) }
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.favoriteSync.state.value.refreshed && !reader.favoriteSync.state.value.busy }
+        ui.onNodeWithContentDescription("加入收藏").performClick()
+        ui.runOnIdle { reader.toggle(forum.topic) }
+        ui.waitUntil(12_000) { 2L in reader.library.data.value.confirmedBookmarks && !reader.favoriteSync.state.value.busy }
+        assertEquals(1, forum.bookmarkWrites.get())
+        assertNull(reader.composer.state.value)
+        ui.onNodeWithContentDescription("取消收藏").performClick()
+        ui.waitUntil(12_000) { reader.favorites.value.isEmpty() && !reader.favoriteSync.state.value.busy }
+        assertEquals(2, forum.bookmarkWrites.get())
+        assertTrue(forum.saved.isEmpty())
+    }
+
     @Test fun logoutAndDeleteRequireSeparateConfirmationsAndHideTopicTitles() {
         val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
         val label = "本机账号 · ${forum.files.accountSlot(71).take(8).uppercase()}"
         ui.setContent { KfApp(forum.model, handleBack = { _, _ -> }) }
-        ui.runOnIdle { reader.toggle(forum.topic) }
+        ui.runOnIdle { reader.library.toggle(forum.topic) }
         ui.waitUntil(10_000) { reader.favorites.value.isNotEmpty() }
         ui.onNodeWithContentDescription("更多").performClick()
         ui.onNodeWithText(label).assertIsDisplayed()

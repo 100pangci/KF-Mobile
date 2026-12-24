@@ -100,7 +100,7 @@ class BenchActivity : ComponentActivity() {
         super.dump(prefix, fd, writer, args)
         reader?.let {
             val busy = it.home.state.value.busy || it.reading.state.value.busy
-            writer.println("KFStats pages=${readingPages(it)} requests=${requests.get()} saved=${it.favorites.value.size} busy=$busy")
+            writer.println("KFStats pages=${readingPages(it)} requests=${requests.get()} saved=${it.favorites.value.size} busy=$busy favoriteReads=${favoriteReads.get()}")
         }
     }
 }

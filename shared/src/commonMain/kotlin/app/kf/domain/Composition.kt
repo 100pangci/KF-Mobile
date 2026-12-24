@@ -26,7 +26,7 @@ internal enum class Operation(val label: String) {
         Aura -> Section.Auras
         else -> null
     }
-    val needsConsent get() = money || search || this == Rate || this == Promote || this == Recommend || this == Buy || this == Dispute || activity != null
+    val needsConsent get() = money || this == Rate || this == Promote || this == Recommend || this == Buy || this == Dispute || activity != null
 }
 
 @Serializable
@@ -89,6 +89,13 @@ internal fun Draft.postError(defaults: EditorDefaults): String? {
 private val saleTag = Regex("""\[sell=([^]\n]*)]""", RegexOption.IGNORE_CASE)
 private val saleEnd = Regex("""\[/sell]""", RegexOption.IGNORE_CASE)
 private val fileTag = Regex("""\[upload=([^]\n]*)]""", RegexOption.IGNORE_CASE)
+
+internal fun Draft.requiresConfirmation(extras: Extras): Boolean {
+    val op = target.operation
+    return pending || op.needsConsent || op == Operation.DeleteMail || op == Operation.Block ||
+        op == Operation.Profile && (extras.newPassword.isNotEmpty() || extras.uploads.isNotEmpty()) ||
+        op.post && (extras.packetEnabled || extras.packet.isNotBlank() || keywords.isNotBlank() || saleTag.containsMatchIn(body))
+}
 
 internal class Upload(val extension: String, val bytes: ByteArray)
 
@@ -160,5 +167,4 @@ internal sealed interface Receipt {
     data object Unknown : Receipt
     data class Rejected(val problem: Problem, val reason: String? = null) : Receipt
     data object Confirmed : Receipt
-    class Results(val result: CommunityPage) : Receipt
 }

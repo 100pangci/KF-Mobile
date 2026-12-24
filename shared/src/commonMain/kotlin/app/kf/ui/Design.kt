@@ -163,4 +163,7 @@ internal val Problem.message get() = when (this) {
     Problem.UserData -> "本机记录无法读取，原件已保留。请重试或更新应用。若加密密钥已丢失，记录无法恢复。"
     Problem.UnknownOwner -> "无法确认当前账号，请重新登录"
     Problem.Unexpected -> "读取失败，请重试"
+    Problem.SearchExpired -> "搜索结果已过期，请重新搜索"
+    Problem.SearchFee -> "论坛提示搜索可能收费，已停止查询"
+    Problem.SearchInvalid -> "请检查关键词长度或更换关键词"
 }

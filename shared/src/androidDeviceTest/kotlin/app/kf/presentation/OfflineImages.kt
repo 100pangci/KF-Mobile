@@ -21,6 +21,7 @@ internal class OfflineImages {
             }
             paths.add(path)
             when {
+                path.endsWith("/motion.gif") || path.endsWith("/em01.gif") -> respond(motionGif(), headers = headersOf(HttpHeaders.ContentType, "image/gif"))
                 path == "/retry.png" && paths.count { it == path } == 1 -> respond("", HttpStatusCode.ServiceUnavailable)
                 path == "/redirect.png" -> respond("", HttpStatusCode.Found,
                     headersOf(HttpHeaders.Location, "https://example.org/unrequested.png"))
@@ -29,6 +30,11 @@ internal class OfflineImages {
         }) { mediaDefaults() }
     }
 }
+
+// Two uniform 16 x 16 frames, 220 ms each, infinite loop. No production resources.
+internal fun motionGif() = android.util.Base64.decode(
+    "R0lGODlhEAAQAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQAFgAAACwAAAAAEAAQAAAIHQABCBxIsKDBgwgTKlzIsKHDhxAjSpxIsaLFgQEBACH5BAEWAAEALAAAAAAQABAAgQAA/wAAAAAAAAAAAAgdAAEIHEiwoMGDCBMqXMiwocOHECNKnEixosWBAQEAOw==",
+    android.util.Base64.DEFAULT)
 
 internal fun fixturePng(path: String): ByteArray {
     val icon = path.startsWith("/000/post/") || path.startsWith("/0000000000/post/smile/")

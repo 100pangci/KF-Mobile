@@ -142,6 +142,47 @@ class CleanupTest(unittest.TestCase):
             call.instrument('navigation', 'FixtureChecks#thirtyTopicsWithRefreshRotationAndSlowResponses'),
         ])
 
+    def test_release_upgrade_uses_the_last_published_sources_and_the_dedicated_host(self):
+        from run import versions_for
+        self.assertEqual({4: 'baseline4', 5: 'v5'}, versions_for(release_upgrade=True))
+        self.device.shell.side_effect = ['package:app.kf.mobile', 'free', '1', 'Success', '', '']
+        with unittest.mock.patch('builtins.print'):
+            Device.run(self.device, release_upgrade=True)
+        self.assertEqual([call('v4'), call('v5')], self.device.measure.call_args_list)
+        self.device.instrument.assert_any_call('migration', 'FixtureChecks#verifyReaderUpgrade')
+        self.device.adb.assert_any_call('install', '-t', '-r', self.device.folder / 'v5.apk')
+
+    def test_new_first_reverses_measurement_only_and_upgrades_the_old_install(self):
+        self.device.shell.side_effect = ['package:app.kf.mobile', 'free', '1', 'Success', '', '']
+        with unittest.mock.patch('builtins.print'):
+            Device.run(self.device, release_upgrade=True, new_first=True)
+        self.assertEqual(self.device.measure.call_args_list, [call('v5'), call('v4')])
+        self.device.assert_has_calls([
+            call.adb('install', '-t', self.device.folder / 'v5.apk'),
+            call.measure('v5'),
+            call.adb('uninstall', TARGET),
+            call.adb('install', '-t', self.device.folder / 'v4.apk'),
+            call.measure('v4'),
+            call.instrument('bookmark', 'FixtureChecks#createLegacyBookmark'),
+            call.adb('install', '-t', '-r', self.device.folder / 'v5.apk'),
+            call.instrument('migration', 'FixtureChecks#verifyReaderUpgrade'),
+            call.shell('pm', 'clear', TARGET),
+            call.instrument('navigation', 'FixtureChecks#thirtyTopicsWithRefreshRotationAndSlowResponses'),
+            call.adb('uninstall', TARGET),
+            call.adb('uninstall', TEST),
+        ])
+
+    def test_new_first_measurement_failure_still_removes_only_the_test_packages(self):
+        self.device.measure.side_effect = RuntimeError('measurement failed')
+        with self.assertRaisesRegex(RuntimeError, 'measurement failed'):
+            Device.run(self.device, release_upgrade=True, new_first=True)
+        self.assertEqual(self.device.adb.call_args_list, [
+            call('install', '-t', self.device.folder / 'test.apk'),
+            call('install', '-t', self.device.folder / 'v5.apk'),
+            call('uninstall', TARGET), call('uninstall', TEST),
+        ])
+        self.assertEqual(self.device.shell.call_args_list[-1], call('wm', 'user-rotation', 'free'))
+
     def test_failed_uninstall_still_attempts_other_cleanup(self):
         self.device.measure.side_effect = RuntimeError("measurement failed")
         self.device.adb.side_effect = ["Success", "Success", RuntimeError("uninstall failed"), "Success"]

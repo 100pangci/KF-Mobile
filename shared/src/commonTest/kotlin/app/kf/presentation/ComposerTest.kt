@@ -40,6 +40,32 @@ class ComposerTest {
     }
     private suspend fun Composer.ready() = state.first { it != null && !it.loading && !it.sending && it.restored }!!
 
+    @Test fun restoringAnUncertainPurchaseOnlyReadsTheOriginalFloorAndCannotReplayPayment() = runTest {
+        val buy = Target(Operation.Buy, topic = TopicRef(2, "abc"), post = PostId.Original, floor = 0)
+        val marker = Draft(buy, pending = true)
+        val store = Store().apply { records = AccountData(1, drafts = listOf(marker)) }
+        var html = buyExample
+        val engine = MockEngine { request ->
+            assertEquals("/read.php", request.url.encodedPath)
+            assertEquals(HttpMethod.Get, request.method)
+            respond(html)
+        }
+        api(engine).use { client ->
+            val editor = backgroundScope.editor(store, client)
+            editor.open(buy)
+            assertEquals(Receipt.Unknown, editor.ready().receipt)
+            editor.send(accepted = true)
+            assertEquals(listOf(marker), store.records.drafts)
+            html = buyExample.substringBefore("<input type=button") + "</legend>可读的新段落</fieldset></div></div>"
+            editor.checkPurchase()
+            editor.checkPurchase()
+            editor.state.first { it == null }
+            assertEquals(2, engine.requestHistory.size)
+            assertEquals(1, store.invalidations)
+            assertTrue(store.records.drafts.isEmpty())
+        }
+    }
+
     @Test fun aRestoredEditAndAChangedServerVersionEachRequireTheirOwnComparison() = runTest {
         val edit = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
         val draft = Draft(edit, body = "手机上改过的文字", category = "2")
@@ -77,23 +103,62 @@ class ComposerTest {
         }
     }
 
-    @Test fun stoppingASearchKeepsTheLockWithoutPersistingKeywordsOrReplaying() = runTest {
+    @Test fun searchRetryDistinguishesAnInterruptedNextPageFromARefreshWithOldRows() = runTest {
+        val store = Store()
+        val query = ForumQuery("星空")
+        var posts = 0
+        val engine = MockEngine { request -> when {
+            request.url.encodedPath == "/index.php" -> respond(searchExample)
+            request.method == HttpMethod.Post && ++posts == 1 -> respond(resultExample.replace("sf=abc", "sf=abc&spid=42"))
+            request.url.encodedPath == "/read.php" && request.url.parameters["spid"] == "42" -> respond("", HttpStatusCode.Forbidden)
+            else -> throw IOException("offline")
+        } }
+        api(engine).use { client ->
+            val frame = CommunityFrame(1, CommunityRoute(Section.Results), Navigation(), backgroundScope,
+                ForumRepository(backgroundScope, store, { fail() }), Library(backgroundScope, store) {}, client) { fail() }
+            frame.remote(query)
+            val rows = assertNotNull(frame.state.first { !it.loading }.page)
+            val next = assertNotNull(rows.searchNext)
+            suspend fun failedLookup() {
+                val original = frame.state.value
+                val entry = rows.rows.single()
+                var warning: Problem? = null
+                frame.resolve(assertNotNull(entry.topic), assertNotNull(entry.reply), { warning = it }) { fail() }
+                assertEquals(original, frame.state.first { !it.loading })
+                assertEquals(Problem.Denied, warning)
+                assertEquals(1, posts)
+            }
+            failedLookup()
+            frame.remote(query, next)
+            assertSame(next, frame.state.first { !it.loading }.failedPage)
+            failedLookup()
+            frame.remote(query)
+            val failed = frame.state.first { !it.loading }
+            assertSame(rows, failed.page)
+            assertEquals(Problem.Offline, failed.issue)
+            assertNull(failed.failedPage)
+            assertEquals(2, posts)
+        }
+    }
+
+    @Test fun stoppingASearchNeverOpensAnEditorLocksOrReplays() = runTest {
         val store = Store()
         val gate = CompletableDeferred<Unit>()
+        var submissions = 0
         val engine = MockEngine { request ->
-            if (request.method == HttpMethod.Post) { gate.complete(Unit); awaitCancellation() }
+            if (request.method == HttpMethod.Post) { submissions++; gate.complete(Unit); awaitCancellation() }
             respond(searchExample)
         }
         api(engine).use { client ->
             val editor = backgroundScope.editor(store, client)
             val query = Target(Operation.Search)
-            editor.open(query); editor.ready(); editor.edit(Draft(query, title = "敏感检索")); editor.send(accepted = true)
-            gate.await(); assertTrue(editor.state.value!!.waitingForSearch)
-            editor.stopWaiting()
-            assertEquals(Receipt.Unknown, editor.ready().receipt)
-            assertEquals(Draft(query, pending = true), store.records.drafts.single())
-            editor.send(accepted = true); editor.close()
-            editor.open(query); assertTrue(editor.ready().draft.pending)
+            editor.open(query)
+            assertNull(editor.state.value)
+            val request = backgroundScope.launch { client.search(ForumQuery("检索")) }
+            gate.await()
+            request.cancelAndJoin()
+            assertTrue(store.records.drafts.isEmpty())
+            assertEquals(1, submissions)
             assertEquals(0, store.invalidations)
         }
     }

@@ -25,6 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/build-tools
       - name: Build unsigned Release and matching source
@@ -35,10 +36,32 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           mkdir staging
           cp androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk staging/unsigned.apk
-          git archive --format=zip -o staging/source.zip HEAD
+          git archive --format=zip --add-virtual-file="version-code.txt:$(git rev-list --count HEAD)" -o staging/source.zip HEAD
+          python3 -B tools/release_check.py archive --out diagnostics
           cd staging
           sha256sum unsigned.apk source.zip > SHA256SUMS.txt
           echo "bundle=unsigned-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      # Never publish plaintext deobfuscation data in a public repository. The optional
+      # recipient is a separate, public PEM certificate. Its private key stays offline.
+      - name: Encrypt R8 archive for its maintainer when configured
+        env:
+          RECIPIENT: ${{ vars.R8_ARCHIVE_CERT_PEM }}
+        run: |
+          if [[ -n "$RECIPIENT" ]]; then
+            printf '%s\n' "$RECIPIENT" > "$RUNNER_TEMP/recipient.pem"
+            openssl cms -encrypt -binary -aes-256-gcm -outform DER -in diagnostics/*.zip \
+              -out "diagnostics/r8-$GITHUB_SHA.cms" "$RUNNER_TEMP/recipient.pem"
+          else
+            echo '::notice::Only the R8 digest manifest will be retained. No archive recipient configured.'
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostics-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            diagnostics/*.json
+            diagnostics/*.cms
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.stage.outputs.bundle }}
@@ -79,10 +102,16 @@ jobs:
           with zipfile.ZipFile('staging/source.zip') as source:
               if source.comment.decode('ascii') != os.environ['GITHUB_SHA']:
                   raise SystemExit('Source revision mismatch')
+              count = int(source.read('version-code.txt'))
+              if count <= 5:
+                  raise SystemExit('Release version must upgrade v1.0.0')
+              with open(os.environ['RUNNER_TEMP'] + '/version-code', 'w') as out:
+                  out.write(str(count))
           PY
           "$tools/zipalign" -c -P 16 4 staging/unsigned.apk
           "$tools/aapt2" dump badging staging/unsigned.apk > "$RUNNER_TEMP/apk.txt"
           grep -Fq "package: name='app.kf.mobile' " "$RUNNER_TEMP/apk.txt"
+          grep -Fq "versionCode='$(cat "$RUNNER_TEMP/version-code")'" "$RUNNER_TEMP/apk.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/apk.txt"; then exit 1; fi
           version=$(sed -n "s/^package: .* versionName='\([a-zA-Z0-9.-]*\)'.*/\1/p" "$RUNNER_TEMP/apk.txt")
           [[ "$version" =~ ^[a-zA-Z0-9.-]+$ ]]
@@ -128,6 +157,7 @@ jobs:
           grep -Eq "^(V3\.0 Signer:|Signer #1) certificate SHA-256 digest: $EXPECTED_CERT$" "$report"
           sha256sum "$apk" "$NAME-source.zip" signer.cer > SHA256SUMS.txt
           sha256sum --check --strict SHA256SUMS.txt
+          sha256sum ../staging/unsigned.apk | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
           sed 's/^/    /' SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

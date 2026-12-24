@@ -4,16 +4,22 @@
 
 ```powershell
 adb devices
-python benchmark/run.py --ui-upgrade --serial emulator-5554
+python benchmark/run.py --release-upgrade --serial $env:ANDROID_SERIAL
 ```
 
-当前开发版使用 `--ui-upgrade`。脚本从 `4708c968543ec54ada76cfc91a69b1b57754347c` 提取 v0.3 共享与 Android 源码（`baseline3`），再构建工作区（`v4`）。两版都通过实际界面暂停历史。计时后创建收藏、覆盖安装，检查两次冷启动的会话、收藏与首页。输出目录下的两份结果为 `v3.json` 和 `v4.json`，含环境、耗时分布、帧、请求数、内存采样与 APK 摘要。
+v1.1.0 使用 `--release-upgrade`，按下面的命令运行。脚本从 `13ae43eab3e0732bfb8071d91cf1db2ec9c6c9f1` 提取 v1.0.0 的共享与 Android 源码（`baseline4`），再构建工作区（`v5`）。两版均运行在同一款无网络权限的基准宿主。`v4.json` 和 `v5.json` 分别记录环境、耗时分布、帧、请求数、内存采样与 APK 摘要。正式打包的优化与升级另见[构建记录](../docs/v1.1/RELEASE.md)。
+
+```powershell
+python -B benchmark/run.py --offline --release-upgrade --serial $env:ANDROID_SERIAL
+```
+
+历史对照使用 `--ui-upgrade`，从 `4708c968543ec54ada76cfc91a69b1b57754347c` 提取 v0.3 共享与 Android 源码（`baseline3`），再构建工作区（`v4`），分别输出 `v3.json` 和 `v4.json`。
 
 ```powershell
 python -B benchmark/run.py --offline --ui-upgrade --serial emulator-5554
 ```
 
-仍可单独选择 `--reader-upgrade` 从 `68e138b299539cc26112c2d47eecb32f70370d7b` 提取 v0.2（`baseline2`），将当前源码以 `v3` 标识打包。两个开关互斥。都不传时走原先的 v0.1 升级路径。要复现历史版本的准确对照，需检出相应时期的开发提交。旧测量见[上轮验证](../docs/PHASE_3G.md)。
+仍可单独选择 `--reader-upgrade` 从 `68e138b299539cc26112c2d47eecb32f70370d7b` 提取 v0.2（`baseline2`），将当前源码以 `v3` 标识打包。三个开关互斥。都不传时走原先的 v0.1 升级路径。要复现历史版本的准确对照，需检出相应时期的开发提交。旧测量见[上轮验证](../docs/PHASE_3G.md)。
 
 ```powershell
 python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
@@ -23,9 +29,9 @@ python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
 
 ## 执行顺序
 
-1. [run.py](run.py) 根据选项构建 `:benchApp:assembleBenchmark` 两次，并构建 `:benchmark:assembleBenchmark`。`--ui-upgrade` 依次使用 `-PkfBenchmark=baseline3` 和 `-PkfBenchmark=v4`。两次构建共享输出路径，脚本先保存独立副本，再安装。构建后检查包名、版本、非调试标志、可分析标志、联网权限与签名一致性。不要同时运行两个版本的 Gradle 打包任务。
+1. [run.py](run.py) 根据选项构建 `:benchApp:assembleBenchmark` 两次，并构建 `:benchmark:assembleBenchmark`。`--release-upgrade` 依次使用 `-PkfBenchmark=baseline4` 和 `-PkfBenchmark=v5`。两次构建共享输出路径，脚本先保存独立副本，再安装。构建后检查包名、版本、非调试标志、可分析标志、联网权限与签名一致性。不要同时运行两个版本的 Gradle 打包任务。
 2. 安装 `app.kf.benchmark` 和 `app.kf.mobile.bench`。若设备已有这两个测试包中的任意一个，脚本会在安装前停止，以保留已有实验。脚本不安装、不覆盖、不清理 `app.kf.mobile`。
-3. 运行旧版四项计时与独立内存采样。随后在旧版通过界面创建一项收藏，使用 `adb install -r` 覆盖安装新版。连续两次强制停止后启动，验证收藏、会话核验次数与首页缓存可用性。
+3. 运行旧版四项计时与独立内存采样。随后在计时区外刷新首页，避免测量时长超过两分钟的缓存期限。通过界面创建一项收藏，使用 `adb install -r` 覆盖安装新版。连续两次强制停止后启动，分别检查打开收藏前的会话核验次数、打开后的单次收藏读取和原条目。测试不会提交合并。
 4. 仅清空独立目标包的样本，以相同条件运行新版，再进行 30 个主题的导航检查。完成后恢复旋转设置并卸载测试包。若主机断电或 `adb` 断开，请在同一测试设备上核对旋转设置及这两个包的状态。
 
 ## 数据与构建边界
@@ -55,8 +61,8 @@ python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
 
 ```powershell
 $run = Get-ChildItem .local/benchmarks -Directory | Sort-Object Name -Descending | Select-Object -First 1
-python benchmark/summarize.py "$($run.FullName)/v3/app.kf.benchmark-benchmarkData.json"
 python benchmark/summarize.py "$($run.FullName)/v4/app.kf.benchmark-benchmarkData.json"
+python benchmark/summarize.py "$($run.FullName)/v5/app.kf.benchmark-benchmarkData.json"
 ```
 
 [汇总脚本](summarize.py)拒绝重复或缺失场景、轮数不足、计时缺失、帧数不匹配及计时期间出现样本请求的结果。执行完整对照时，`run.py` 还逐轮核对 Perfetto 文件，拒绝缺失、空文件和重复引用，并核对每个内存采样点的顺序、阅读页数和请求数。独立汇总只需要原始 JSON。
@@ -68,8 +74,8 @@ python benchmark/summarize.py "$($run.FullName)/v4/app.kf.benchmark-benchmarkDat
 可选的 [trace_summary.py](trace_summary.py) 使用本地 Perfetto Python 库和 `trace_processor_shell`，本次使用 `perfetto 0.60.0`。先结束设备测量。在已安装依赖的终端中把 `$processor` 指向本地可执行文件，`$run` 取上文的实验目录。原始轨迹留在本机。
 
 ```powershell
-python -B benchmark/trace_summary.py "$($run.FullName)/v3/app.kf.benchmark-benchmarkData.json" --processor $processor
 python -B benchmark/trace_summary.py "$($run.FullName)/v4/app.kf.benchmark-benchmarkData.json" --processor $processor
+python -B benchmark/trace_summary.py "$($run.FullName)/v5/app.kf.benchmark-benchmarkData.json" --processor $processor
 ```
 
 脚本先按 JSON 核对轮次、请求、帧和轨迹，再逐份查询目标进程主线程的 `Choreographer#doFrame`、`traversal` 以及渲染线程的 `DrawFrame` 或 `DrawFrames`。每轮先计次数和总时长，再分别取跨轮中位数。缺失切片时报错。该统计覆盖整份轨迹，包含手势和后续绘制。首帧提交耗时与超时帧率仍用上面的 Macrobenchmark 指标。
@@ -97,6 +103,14 @@ GROUP BY thread_name, section
 ```
 
 ### 检查顺序影响
+
+用 `--new-first` 复现 [v1.1.0 的换序复测](../docs/v1.1/PERFORMANCE.md#先测新版)。同一台设备上分别执行默认和换序两轮，保留两个目录。换序只改变计时与内存采样的先后。先安装工作区版本，测完后卸载独立目标包，再全新安装旧版并测量。之后照常创建旧收藏、覆盖升级、核对两次启动、清空独立样本并检查导航。两种顺序都不降级覆盖已安装的应用。
+
+```powershell
+python -B benchmark/run.py --offline --release-upgrade --new-first --serial $env:ANDROID_SERIAL
+```
+
+以下交叉复测步骤适用于历史 v0.4 对照。
 
 两版都保留完整四项测量。若相同旧版在不同轮次也出现较大波动，可在主流程结束后对滚动单独交叉复测。沿用同一目录中的 `test.apk`、`v3.apk` 和 `v4.apk`，事先核对版本、签名和两份 JSON 中的 `sha256`，不要重新打包。只使用没有安装这两个基准包的专用设备。
 

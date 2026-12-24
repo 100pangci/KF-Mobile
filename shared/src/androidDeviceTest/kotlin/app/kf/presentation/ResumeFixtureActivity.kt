@@ -14,9 +14,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.kf.data.AndroidFiles
 import app.kf.domain.Draft
+import app.kf.domain.CommunityRoute
+import app.kf.domain.ForumQuery
 import app.kf.domain.Operation
 import app.kf.domain.Section
 import app.kf.domain.Target
+import app.kf.domain.Topic
+import app.kf.domain.TopicRef
 import app.kf.site.ForumClient
 import app.kf.site.Samples
 import app.kf.site.viewerMenu
@@ -43,6 +47,7 @@ class ResumeFixtureActivity : ComponentActivity() {
         enableEdgeToEdge()
         holder.offline = intent.getBooleanExtra("offlineExample", false)
         if (savedInstanceState == null && intent.getBooleanExtra("communityExamples", false)) holder.showExamples()
+        if (savedInstanceState == null) intent.getStringExtra("sampleScreen")?.let { holder.showScreen(it) }
         setContent { CompositionLocalProvider(LocalMediaClient provides holder.images.client) {
             AndroidReaderHost(holder.model) { dark ->
                 val bars = SystemBarStyle.auto(0, 0) { dark }
@@ -80,9 +85,12 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
                 "/thread.php" -> respond(fixtureControls(request.url.parameters["fid"]!!.toLong()) + fixtureListing)
                 "/read.php" -> {
                     val tid = request.url.parameters["tid"]!!.toLong()
+                    if (tid == 11L) return@MockEngine respond(sampleGate)
                     val original = fixturePage(tid, request.url.parameters["page"]?.toInt() ?: 1, returning)
                     respond(if (tid == 4L) dailyReading else original)
                 }
+                "/profile.php" -> respond(if (request.url.parameters["action"] == "favor") sampleLibrary else communityFixture(request.url))
+                "/message.php" -> respond(communityFixture(request.url).replace("000/post/motion.gif", "000/post/one.png"))
                 else -> respond(communityFixture(request.url))
             }
         }
@@ -95,6 +103,22 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Opt-in screenshot content in the offline test APK only. Do not replace existing edits. */
+    fun showScreen(name: String) = viewModelScope.launch {
+        val reader = (model.state.first { it is AppState.Active } as AppState.Active).reader
+        reader.library.awaitWrites()
+        when (name) {
+            "search" -> {
+                listOf("星图", "山间", "摄影").forEach(reader.library::rememberSearch)
+                reader.show(Section.Local)
+            }
+            "results" -> reader.searchForum(ForumQuery("星"))
+            "library" -> reader.openLibrary()
+            "message" -> reader.show(CommunityRoute(Section.Message, selector = "read", id = 2))
+            "gate" -> reader.open(Topic(TopicRef(11, "abc"), "北山日落机位与徒步路线"))
+            "read" -> reader.open(Topic(TopicRef(4, "media"), "山间的傍晚"))
+        }
+    }
+
     fun showExamples() = viewModelScope.launch {
         val reader = (model.state.first { it is AppState.Active } as AppState.Active).reader
         reader.library.awaitWrites()
@@ -109,6 +133,19 @@ class FixtureModel(app: Application) : AndroidViewModel(app) {
         reader.show(Section.Drafts)
     }
 }
+
+private val sampleGate = app.kf.site.buyExample.replace("示例游记", "北山日落机位与徒步路线")
+    .replace("可读段落", "从山脚到观景台约四十分钟。下面整理了沿线拍摄点、日落时间和返程公交。")
+    .replace("tid=2", "tid=11")
+
+private val sampleLibrary = viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 4 篇</div>
+    <div class=k_fav_cate><a href='profile.php?action=favor&type=1'>摄影</a><a href='profile.php?action=favor&type=2'>旅行</a></div>
+    <table class=k_fav_tbl>""" + listOf(4L to "山间的傍晚", 7L to "雨天的旧书店和一张手绘地图", 8L to "整理了一份适合周末出发的近郊徒步路线",
+        9L to "分享几张秋天的城市速写").joinToString("") { (id, title) ->
+        val locator = if (id == 4L) "media" else "abc"
+        """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$id&sf=$locator'>$title</a></td>
+            <td><input type=checkbox name='delid[]' value=$id></td></tr>"""
+    } + "</table></div>"
 
 private const val accountSummary = """<div class=topmenuo><a href='guanjianci.php?gjc=example'>被@记录</a></div>
     <div class=ind_smcard><div class=ind_sm_rank>月下旅人</div><div class=ind_sm_top>

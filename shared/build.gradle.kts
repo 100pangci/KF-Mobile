@@ -42,6 +42,7 @@ kotlin {
             implementation(libs.activity.compose)
             implementation(libs.ktor.okhttp)
             implementation(libs.coil.base)
+            implementation(libs.coil.gif)
         }
         getByName("androidDeviceTest").dependencies {
             implementation(libs.lifecycle.viewmodel)

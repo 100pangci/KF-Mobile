@@ -8,8 +8,9 @@ plugins {
 
 val target = providers.gradleProperty("kfBenchmark").get()
 val legacy = target == "v1"
-val pinnedReader = target in setOf("baseline2", "baseline3")
+val pinnedReader = target in setOf("baseline2", "baseline3", "baseline4")
 val baseline = when (target) {
+    "baseline4" -> "13ae43eab3e0732bfb8071d91cf1db2ec9c6c9f1"
     "baseline3" -> "4708c968543ec54ada76cfc91a69b1b57754347c"
     "baseline2" -> "68e138b299539cc26112c2d47eecb32f70370d7b"
     else -> "3e9db0d1df0e0711d887387cd4e97244f0474518"
@@ -74,7 +75,8 @@ android {
         versionCode = when (target) {
             "v1" -> 1
             "v3", "baseline3" -> 3
-            "v4" -> 4
+            "v4", "baseline4" -> 4
+            "v5" -> 5
             else -> 2
         }
         versionName = "0.$versionCode.0-bench"
@@ -119,6 +121,7 @@ dependencies {
     implementation(libs.ksoup)
     implementation(libs.sqlite)
     implementation(libs.coil.base)
+    if (!legacy && !pinnedReader) implementation(libs.coil.gif)
     implementation(libs.coil.compose)
     implementation(libs.coil.network)
 }

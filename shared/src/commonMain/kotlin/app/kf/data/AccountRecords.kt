@@ -46,8 +46,19 @@ internal data class AccountData(
     val furthest: Map<Long, ReadingPosition> = emptyMap(),
     val recentBoards: List<Board> = emptyList(),
     val drafts: List<Draft> = emptyList(),
+    val searches: List<String> = emptyList(),
+    val confirmedBookmarks: Set<Long> = emptySet(),
 ) {
-    fun withBookmarks(topics: List<Topic>) = copy(bookmarks = topics)
+    fun withBookmarks(topics: List<Topic>) = copy(bookmarks = topics,
+        confirmedBookmarks = confirmedBookmarks.intersect(topics.map { it.ref.id }.toSet()))
+
+    /** Old versions only wrote bookmarks. Never interpret those rows as permission to upload them. */
+    fun syncBookmarks(topics: List<Topic>, complete: Boolean): AccountData {
+        val ids = topics.mapTo(mutableSetOf()) { it.ref.id }
+        val keep = bookmarks.filter { it.ref.id !in ids && (!complete || it.ref.id !in confirmedBookmarks) }
+        return copy(bookmarks = topics.distinctBy { it.ref.id } + keep,
+            confirmedBookmarks = if (complete) ids else confirmedBookmarks + ids)
+    }
 
     fun record(topic: Topic, position: ReadingPosition): AccountData {
         if (!preferences.recordHistory) return this
@@ -97,7 +108,9 @@ internal class AccountRecords(private val files: SecureFiles, private val slot: 
     private fun load(): AccountData {
         try {
             val bytes = files.readRecords(slot) ?: return AccountData(1)
-            return Json.decodeFromString<AccountData>(bytes.decodeToString()).also { check(it.version == 1) }
+            val data = Json.decodeFromString<AccountData>(bytes.decodeToString()).also { check(it.version == 1) }
+            // The old client kept empty search locks in drafts. They have no recoverable content.
+            return data.copy(drafts = data.drafts.filterNot { it.target.operation.search })
         } catch (_: Exception) {
             throw ForumFailure(Problem.UserData)
         }

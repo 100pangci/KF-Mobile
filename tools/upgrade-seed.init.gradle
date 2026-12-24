@@ -1,0 +1,13 @@
+// Apply only to a separate v1.0.0 source export. The fixture has no INTERNET permission.
+beforeProject { project ->
+    if (project.path != ':benchApp') return
+    project.pluginManager.withPlugin('com.android.application') {
+        project.androidComponents.finalizeDsl { android ->
+            assert !project.rootProject.file('.git').exists()
+            assert project.providers.gradleProperty('kfBenchmark').get() == 'v4'
+            assert android.defaultConfig.applicationId == 'app.kf.mobile.bench'
+            android.defaultConfig.applicationId = 'app.kf.mobile'
+            android.buildTypes.getByName('benchmark').signingConfig = null
+        }
+    }
+}

@@ -162,7 +162,8 @@ sealed interface PageKey {
 }
 
 enum class Problem {
-    Offline, Busy, Denied, Verification, Login, FormChanged, Expired, Changed, Storage, UserData, UnknownOwner, Unexpected
+    Offline, Busy, Denied, Verification, Login, FormChanged, Expired, Changed, Storage, UserData, UnknownOwner, Unexpected,
+    SearchExpired, SearchFee, SearchInvalid,
 }
 
-class ForumFailure(val problem: Problem) : Exception(problem.name)
+class ForumFailure(val problem: Problem, val waitSeconds: Int? = null) : Exception(problem.name)

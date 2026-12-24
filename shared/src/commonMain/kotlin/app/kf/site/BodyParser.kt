@@ -10,6 +10,18 @@ import com.fleeksoft.ksoup.nodes.TextNode
 internal fun bodyBlocks(body: Element): List<Block> = if (body.excluded() || body.parents().any { it.invisible() })
     emptyList() else Body(0).read(body)
 
+/** The site keeps the price and purchaser list after unlocking. Never include that list in a snapshot. */
+internal fun Element.unlockedPrice(): Int? {
+    if (tagName() != "fieldset" || parent()?.hasClass("k_flr_body") != true || excluded() || parents().any { it.invisible() }) return null
+    val legend = children().singleOrNull { it.tagName() == "legend" } ?: return null
+    if (legend.excluded()) return null
+    val price = legend.priceLabel() ?: return null
+    if (legend.selectFirst("select") == null || selectFirst("input,button,fieldset fieldset,form,[hidden],.hidden") != null ||
+        gated.containsMatchIn(text()) || "购买后可见本内容" in text()) return null
+    val content = Body(1).read(this, legend)
+    return price.takeIf { content.any { it is Block.Text && it.value.isNotBlank() || it is Block.Picture } }
+}
+
 private const val MAX_CONTAINERS = 3
 private const val MAX_DOM_DEPTH = 40
 private val paragraphs = setOf("p", "div", "li", "pre", "tr", "fieldset", "legend", "summary", "blockquote", "details")
@@ -22,7 +34,7 @@ private val hiddenStyle = Regex("(?:^|;)\\s*(?:display\\s*:\\s*none|visibility\\
 private val strikeStyle = Regex("(?:^|;)\\s*text-decoration(?:-line)?\\s*:[^;]*\\bline-through\\b", RegexOption.IGNORE_CASE)
 private val gated = Regex("权限不足|无权(?:查看|访问|阅读)|需要权限|需(?:要)?(?:登录|回复|购买|付费)|付费内容|购买后|隐藏内容|阅读权限")
 
-private fun Element.invisible() = hasAttr("hidden") || attr("aria-hidden").trim().equals("true", true) ||
+internal fun Element.invisible() = hasAttr("hidden") || attr("aria-hidden").trim().equals("true", true) ||
     hasClass("hidden") || hiddenStyle.containsMatchIn(attr("style"))
 
 private fun Element.excluded() = tagName() in ignored || invisible() || classNames().any { it in excludedClasses }
@@ -157,9 +169,17 @@ private class Body(private val level: Int) {
         val caption = node.children().firstOrNull { it.tagName() == captionTag }
         val label = caption?.visibleLabel().orEmpty()
         val quote = node.tagName() == "blockquote" || label.startsWith("Quote:", ignoreCase = true)
-        if (!quote && (gated.containsMatchIn(label) || gated.containsMatchIn(node.ownText().take(96)) || "此帖售价" in label)) {
+        // A malformed/hidden caption must never make a locked fieldset look like normal body text.
+        val sale = !fold && node.children().any { it.tagName() == "legend" &&
+            ("此帖售价" in it.text() || it.selectFirst("input[onclick]") != null) }
+        if (sale && node.unlockedPrice() != null) {
             flush()
-            blocks.add(Block.Notice(if ("此帖售价" in label) "购买后可见本内容" else label.takeIf { gated.containsMatchIn(it) } ?: "此处有访问限制"))
+            blocks.addAll(Body(level + 1).read(node, caption))
+            return true
+        }
+        if (sale || !quote && (gated.containsMatchIn(label) || gated.containsMatchIn(node.ownText().take(96)) || "此帖售价" in label)) {
+            flush()
+            blocks.add(Block.Notice(if (sale || "此帖售价" in label) "购买后可见本内容" else label.takeIf { gated.containsMatchIn(it) } ?: "此处有访问限制"))
             return true
         }
         if (!fold && !quote) return false

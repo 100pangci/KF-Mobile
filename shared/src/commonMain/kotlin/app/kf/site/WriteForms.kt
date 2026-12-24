@@ -24,6 +24,8 @@ internal class Prepared internal constructor(
     private var used = false
     private var issuer: ForumClient? = null
     private var account: Long? = null
+    var verifiedPost: PostLink? = null
+    var verifiedFavorites: CommunityPage? = null
     fun bind(client: ForumClient): Prepared {
         checkForm(issuer == null && client.viewer != null)
         issuer = client
@@ -67,7 +69,7 @@ internal class Prepared internal constructor(
                     checkForm(draft.body.isNotBlank() && (op != New || draft.title.isNotBlank()))
                     checkForm(draft.postError(defaults) == null)
                     val details = draft.resource
-                    if (details == null) append("atc_title", draft.title) else {
+                    if (details == null) append("atc_title", draft.title.ifBlank { if (op == Reply || op == Quote) defaults.draft.title else "" }) else {
                         append("atc_title", details.title(defaults.resourceDate ?: changed(), draft.title))
                         if (details.recent) append("diy_xinzuo", "1")
                     }
@@ -329,6 +331,8 @@ internal object WriteForms {
         }
         if (op == Search) {
             val f = doc.form("search.php") { if (target.board == null) it.closest(".k_thhead_search") == null else it.closest(".k_thhead_search") != null }
+            f.requireFreeSearch()
+            f.closest(".k_thhead_search")?.requireFreeSearch()
             val fields = f.preserved(setOf("step", "method", "sch_area", "s_type", "f_fid", "orderway", "asc", "submit"))
             checkForm(fields["step"] == "2" && fields["f_fid"] == (target.board?.toString() ?: "all"))
             f.field("keyword"); f.field("pwuser")
@@ -338,6 +342,7 @@ internal object WriteForms {
             val member = target.member ?: changed()
             val profile = CommunityPages.member(doc, member)
             checkForm(profile.searchableMember == member)
+            (doc.select(".k_prf_ops a[href]").singleOrNull { it.attr("href").route("search.php")?.number("authorid") == member.uid } ?: changed()).requireFreeSearch()
             val url = doc.select(".k_prf_ops a[href]").mapNotNull { it.attr("href").route("search.php") }.singleOrNull {
                 it.only("authorid") && it.number("authorid") == member.uid
             } ?: changed()
@@ -348,9 +353,11 @@ internal object WriteForms {
         if (op == Buy) {
             val pid = target.post ?: changed()
             val floor = doc.select(".k_flr").singleOrNull { it.attr("id").postId() == pid } ?: changed()
+            checkForm(floor.matchesPurchase(target))
             val (price, link) = floor.sale(topic, pid) ?: changed()
             checkForm(title.isNotBlank())
-            return Prepared(EditorDefaults(blank, notice = "$title · ${target.floor ?: "?"} 楼\n购买后可见本内容", price = price),
+            val label = if (pid == PostId.Original) "首楼" else "第 ${target.floor} 楼"
+            return Prepared(EditorDefaults(blank, notice = "$title · $label\n购买后可见本内容", price = price),
                 source, link.toString(), emptyMap(), getAction = true)
         }
         if (op == Rate) return Prepared(EditorDefaults(blank, notice = "$title\n站点提示评分可能获得奖励，此入口可能立即产生记录，尚未核实后续页面。"),
@@ -382,19 +389,23 @@ internal object WriteForms {
     }
 
     /** An HTTP 200, a redirect or an echoed message is never enough evidence of a successful write. */
-    fun receipt(op: Operation, html: String, uid: Long, page: Int = 1, previous: String? = null,
-                issue: (Int, String) -> SearchCursor = { n, _ -> SearchCursor(n) }, destination: (String) -> Unit = {}): Receipt {
+    fun receipt(op: Operation, html: String, uid: Long, destination: (String) -> Unit = {}): Receipt {
         val doc = Ksoup.parse(html)
         if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
         if (doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
-        if (op.search && ForumParser.owner(doc) == uid) searchResults(doc, page, previous, issue)?.let { return it }
+        if (op.post) {
+            // Present but malformed or contradictory destinations must not fall back to the thread tail.
+            for (refresh in doc.select("meta[http-equiv]").filter { it.attr("http-equiv").equals("refresh", true) }) {
+                destination(refreshUrl.matchEntire(refresh.attr("content").trim())?.groupValues?.get(1).orEmpty())
+            }
+        }
         val box = doc.select(".k_msgbox .k_msgbox_txt").singleOrNull()
         val text = (box?.text() ?: doc.text()).trim()
         if (text.length > 400 || (box == null && doc.body().children().isNotEmpty())) return Receipt.Unknown
         if (op.post && box != null && ForumParser.owner(doc) == uid &&
             text in setOf("发帖成功", "回复成功", "编辑成功", "发表成功", "修改成功")) {
             doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
-                .distinct().singleOrNull()?.let(destination)
+                .distinct().forEach(destination)
         }
         // Mixed responses (e.g. a successful post followed by an error) must not release a lock.
         return when (text.trimEnd('。', '！', '!', '.')) {
@@ -404,23 +415,24 @@ internal object WriteForms {
             "积分不足", "贡献不足", "余额不足", "KFB不足", "KFB 不足" -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
             "标题不能为空", "内容过短", "没有选择主题分类" -> Receipt.Rejected(Problem.FormChanged, "站点拒绝了标题、分类或正文，请核对表单。")
             "用户不存在", "收件人不存在" -> Receipt.Rejected(Problem.Denied, "站点未找到目标用户。")
-            "没有符合条件的主题", "未找到相关主题" -> if (op.search && ForumParser.owner(doc) == uid) Receipt.Results(CommunityPage()) else Receipt.Unknown
             else -> Receipt.Unknown
         }
     }
 }
+
+private val refreshUrl = Regex("""[0-9]{1,3}\s*;\s*url\s*=\s*['"]?([^\s'"<>]+)['"]?""", RegexOption.IGNORE_CASE)
 
 internal fun String.writeDestination(draft: Draft): PostLink? {
     val target = draft.target
     val url = route("read.php") ?: return null
     val page = url.readKey() ?: return null
     val anchor = url.fragment
-    val id = if (anchor.isBlank()) null else (anchor.postId() ?: "pid$anchor".postId() ?: return null)
+    val id = if (anchor.isBlank() || anchor == "a") null else (anchor.postId() ?: "pid$anchor".postId() ?: return null)
     if (target.operation == New) {
         if (page.page != 1 || id != null && id != PostId.Original) return null
         return PostLink(page, PostId.Original)
     }
     if (page.topic.id != target.topic?.id || (target.operation == Edit && id != target.post) ||
-        (target.operation != Edit && id !is PostId.Reply)) return null
+        (target.operation != Edit && id != null && id !is PostId.Reply)) return null
     return PostLink(page, id)
 }

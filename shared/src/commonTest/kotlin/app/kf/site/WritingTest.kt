@@ -157,11 +157,93 @@ class WritingTest {
         assertEquals(10, result.posts.single().controls.price)
         val page = Json.encodeToString(result)
         for (private in listOf("受限段落", "verify", "job.php", "once")) assertFalse(private in page)
+        for (hidden in listOf("hidden", "aria-hidden=true", "style='display:none'")) {
+            val html = buyExample.replace("<legend>", "<legend $hidden>")
+            val reading = ForumParser.parse(PageKey.Read(topic), html) as ForumPage.Reading
+            assertFalse("受限段落" in Json.encodeToString(reading))
+            assertNull(reading.posts.single().controls.price)
+            assertFailsWith<ForumFailure> { WriteForms.prepare(buy, html, 71) }
+        }
         for (bogus in listOf(buyExample.replace("tid=2", "tid=3"), buyExample.replace("job.php", "https://example.org/job.php"),
             buyExample.replace("location.href", "execute();location.href"), buyExample.replace("10 KFB", "-1 KFB"),
             buyExample.replace("pid=tpc", "pid=4"), buyExample.replace("amp;verify", "amp;x=1&amp;verify"))) {
             assertFailsWith<ForumFailure> { WriteForms.prepare(buy, bogus, 71) }
         }
+    }
+
+    @Test fun purchasedContentKeepsThePriceButExcludesTheBuyerListAndOnlyTheSameFloorCanConfirm() = runTest {
+        val locked = buyExample.replace("可读段落<fieldset>", "可读段落<br><fieldset>").replace("10 KFB", "10 KFB,已有 2 人购买")
+        val visible = locked.substringBefore("<input type=button") + "</legend><br>已解锁的示例<br></fieldset></div></div>"
+        assertEquals(10, WriteForms.prepare(buy, locked, 71).defaults.price)
+        assertTrue(unlocked(visible, 71, buy, 10))
+        val wrongTopic = "<div class=k_head_acts><a href='post.php?action=reply&tid=3&fid=1'>回复</a></div>"
+        assertFalse(unlocked(visible + wrongTopic, 71, buy, 10))
+        assertFalse(unlocked(visible.replace("<legend>", "<legend hidden>"), 71, buy, 10))
+        for (page in listOf(locked, visible.replace("已解锁的示例", "购买后可见本内容"), visible.replace("已解锁的示例", ""),
+            visible.replace("data-no=0", "data-no=1"), visible.replace("10 KFB", "11 KFB"))) assertFalse(unlocked(page, 71, buy, 10))
+        val text = (ForumParser.parse(PageKey.Read(topic), visible) as ForumPage.Reading).posts.single().content.plainText()
+        assertTrue("已解锁的示例" in text && "购买名单" !in text)
+        var payments = 0
+        val engine = MockEngine { request -> when (request.url.encodedPath) {
+            "/read.php" -> respond(if (payments == 0) locked else visible)
+            "/hack.php" -> respond(bankExample)
+            "/job.php" -> { payments++; throw kotlinx.io.IOException("response lost") }
+            else -> fail()
+        } }
+        client(engine).use { api ->
+            val form = api.prepare(buy)
+            assertEquals(Receipt.Confirmed, api.submit(form, Draft(buy), Extras(accepted = true)))
+            assertTrue(api.checkPurchase(buy))
+            assertFailsWith<ForumFailure> { api.submit(form, Draft(buy), Extras(accepted = true)) }
+            assertEquals(1, payments)
+        }
+    }
+
+    @Test fun replyMetaRefreshHasNoFloorAndMustResolveOneNewMatchingAuthorAndBody() = runTest {
+        val target = Target(Operation.Reply, 1, topic)
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val before = viewerMenu + """<h1 class=k_head_title>星空</h1><div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pid22><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a><div class=k_flr_body>晚风和星星</div></div>"""
+        val row = """<div class=k_flr id=pid23><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a><div class=k_flr_body>晚风和<b>星星</b></div></div>"""
+        val receiptTag = "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;sf=abc&amp;page=1#a'>"
+        val other = receiptTag.replace("tid=2", "tid=3")
+        for ((addition, redirect) in listOf(row to receiptTag, "" to receiptTag, row.replace("uid=71", "uid=15") to receiptTag,
+            (row + row.replace("pid23", "pid24")) to receiptTag, row to other, row to other + receiptTag,
+            row to receiptTag.replace("url=", "unexpected="), row to "missing location")) {
+            var posted = false
+            val engine = MockEngine { request -> when {
+                request.method == HttpMethod.Post -> {
+                    posted = true
+                    if (redirect == "missing location") respond("", HttpStatusCode.Found) else respond(redirect + "发帖完成")
+                }
+                request.url.encodedPath == "/post.php" -> respond(form)
+                else -> respond(before + if (posted) addition else "")
+            } }
+            client(engine).use { api ->
+                val prepared = api.prepare(target)
+                val receipt = api.submit(prepared, Draft(target, body = "晚风和[b]星星[/b]", category = "2"), Extras())
+                val valid = addition == row && redirect == receiptTag
+                assertEquals(if (valid) Receipt.Confirmed else Receipt.Unknown, receipt)
+                assertEquals(if (valid) PostId.Reply(23) else null, prepared.verifiedPost?.post)
+                if (redirect != receiptTag) assertEquals(3, engine.requestHistory.size)
+                assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
+            }
+        }
+    }
+
+    @Test fun quotedMatchingRequiresTheIntendedFloorAndOrderedEmoticons() {
+        val quote = Target(Operation.Quote, 1, topic, post = PostId.Reply(8))
+        val draft = Draft(quote, body = "[quote]前文[/quote]\n[b]很漂亮[/b] [s:10][s:11]")
+        val table = parseEmoticons("0000000000", "face[10]=['em/em01.gif',''];\nface[11]=['em/em02.gif',''];")
+        val text = Block.Text("很漂亮 \uFFFC\uFFFC", table.values.toList())
+        val quoted = Block.Quote("前文", PostLink(null, quote.post))
+        val post = Post(9, "甲", null, listOf(quoted, text))
+        assertTrue(post.matchesBody(draft, table))
+        assertFalse(post.matchesBody(draft, emptyMap()))
+        assertFalse(post.copy(content = listOf(quoted.copy(target = null), text)).matchesBody(draft, table))
+        assertFalse(post.copy(content = listOf(text)).matchesBody(draft, table))
+        assertFalse(post.copy(content = listOf(quoted, text.copy(emoticons = text.emoticons.reversed()))).matchesBody(draft, table))
+        assertFalse(post.matchesBody(draft.copy(target = quote.copy(post = PostId.Reply(7))), table))
     }
 
     @Test fun aChangedPriceOrInsufficientBalanceStopsBeforeTheActionLink() = runTest {
@@ -203,7 +285,7 @@ class WritingTest {
             val draft = form.defaults.draft.copy(title = "示例", body = "测试", saveCopy = true)
             assertEquals(Receipt.Unknown, api.submit(form, draft, Extras()))
             assertFailsWith<ForumFailure> { api.submit(form, draft, Extras()) }
-            assertEquals(listOf("write", "sendbox", null), engine.requestHistory.map { it.url.parameters["action"] })
+            assertEquals(listOf("write", "sendbox", null, "sendbox"), engine.requestHistory.map { it.url.parameters["action"] })
             assertEquals(2, engine.requestHistory.count { it.url.parameters["action"] != "sendbox" })
             val sent = engine.requestHistory.single { it.method == HttpMethod.Post }
             assertEquals("1", parseQueryString((sent.body as FormDataContent).bytes().decodeToString())["ifsave"])

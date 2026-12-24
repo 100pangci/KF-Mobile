@@ -25,7 +25,7 @@ internal fun ConfirmLocalAction(
             else "将清除会话和缓存。${slot.accountLabel()} 的收藏、历史、草稿、待核对操作、进度、版块和图片偏好会加密保留，再次登录相同账号后可用。设备外观保留。"
         LocalAction.Delete -> if (slot == null) "永久删除已隔离的旧版数据，包括未迁移的收藏。此操作无法撤销。"
             else (if (active) "将退出登录并清除缓存。" else "") +
-                "永久删除${slot.accountLabel()} 的收藏、历史、草稿、待核对操作、进度、固定和最近访问的版块及账号偏好。设备外观保留。不会更改论坛账号，此操作无法撤销。"
+                "永久删除${slot.accountLabel()} 的收藏副本、尚未合并的旧版收藏、历史、草稿、待核对操作、进度、固定和最近访问的版块及账号偏好。论坛收藏和设备外观会保留。此操作无法撤销。"
     }
     val destructive = action == LocalAction.Delete
     AlertDialog(onDismissRequest = dismiss, title = { Text("${action.label}？") },
