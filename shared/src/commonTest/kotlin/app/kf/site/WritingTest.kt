@@ -195,18 +195,23 @@ class WritingTest {
         val before = viewerMenu + """<h1 class=k_head_title>星空</h1><div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
             <div class=k_flr id=pid22><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a><div class=k_flr_body>晚风和星星</div></div>"""
         val row = """<div class=k_flr id=pid23><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a><div class=k_flr_body>晚风和<b>星星</b></div></div>"""
-        for (addition in listOf(row, "", row.replace("uid=71", "uid=15"), row + row.replace("pid23", "pid24"))) {
+        val receiptTag = "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;sf=abc&amp;page=1#a'>"
+        val other = receiptTag.replace("tid=2", "tid=3")
+        for ((addition, redirect) in listOf(row to receiptTag, "" to receiptTag, row.replace("uid=71", "uid=15") to receiptTag,
+            (row + row.replace("pid23", "pid24")) to receiptTag, row to other, row to other + receiptTag, row to receiptTag.replace("url=", "unexpected="))) {
             var posted = false
             val engine = MockEngine { request -> when {
-                request.method == HttpMethod.Post -> { posted = true; respond("<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;sf=abc&amp;page=1#a'>发帖完成") }
+                request.method == HttpMethod.Post -> { posted = true; respond(redirect + "发帖完成") }
                 request.url.encodedPath == "/post.php" -> respond(form)
                 else -> respond(before + if (posted) addition else "")
             } }
             client(engine).use { api ->
                 val prepared = api.prepare(target)
                 val receipt = api.submit(prepared, Draft(target, body = "晚风和[b]星星[/b]", category = "2"), Extras())
-                assertEquals(if (addition == row) Receipt.Confirmed else Receipt.Unknown, receipt)
-                assertEquals(if (addition == row) PostId.Reply(23) else null, prepared.verifiedPost?.post)
+                val valid = addition == row && redirect == receiptTag
+                assertEquals(if (valid) Receipt.Confirmed else Receipt.Unknown, receipt)
+                assertEquals(if (valid) PostId.Reply(23) else null, prepared.verifiedPost?.post)
+                if (redirect != receiptTag) assertEquals(3, engine.requestHistory.size)
                 assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
             }
         }

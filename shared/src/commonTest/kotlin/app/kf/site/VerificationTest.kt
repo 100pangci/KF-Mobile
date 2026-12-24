@@ -124,6 +124,27 @@ class VerificationTest {
         }
     }
 
+    @Test fun aChangedQueryRedirectAndAFormCooldownStopBeforeAnotherRequest() = runTest {
+        val wrong = MockEngine { request ->
+            if (request.url.encodedPath == "/index.php") respond(searchExample)
+            else respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location,
+                "search.php?step=2&sid=43&seekfid=all&keyword=different&page=1"))
+        }
+        client(wrong).use { api ->
+            assertEquals(Problem.Changed, assertFailsWith<ForumFailure> { api.search(ForumQuery("night")) }.problem)
+            assertEquals(2, wrong.requestHistory.size)
+        }
+        val busy = MockEngine { respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "30")) }
+        client(busy).use { api ->
+            for (query in listOf("night", "day")) {
+                val problem = assertFailsWith<ForumFailure> { api.search(ForumQuery(query)) }
+                assertEquals(Problem.Busy, problem.problem)
+                assertTrue(assertNotNull(problem.waitSeconds) in 1..30)
+            }
+            assertEquals(1, busy.requestHistory.size)
+        }
+    }
+
     @Test fun searchRejectsMismatchedResultIdsAndIgnoresQuotedPagination() {
         val source = "search.php?searchid=sample"
         for (bad in listOf("$source&page=2&page=2", "$source&page=2&extra=1", "https://outside.invalid/$source&page=2",

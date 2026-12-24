@@ -13,6 +13,22 @@ internal const val profileCard = """<div class=k_prf><div class=k_prf_name>小�
     <div class=k_prf_item><span>发帖数量</span><b>12</b></div><div class=k_prf_sign>等一场流星雨</div></div>"""
 
 class CommunityTest {
+    @Test fun partialOrAmbiguousFavoritesCannotProveTheAbsenceOfATopic() {
+        val row = """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=4&sf=abc'>山路</a></td>
+            <td><input name='delid[]' value=4></td></tr>"""
+        val table = "<table class=k_fav_tbl>$row</table>"
+        val tab = "<div class=k_fav_cate><a aria-current=page href='profile.php?action=favor&type=2'>旅途</a></div>"
+        val sample = viewerMenu + "<div class=k_fav><div class=k_fav_sub>收藏主题 1 篇</div>$table</div>"
+        fun complete(html: String) = CommunityPages.parse(CommunityRoute(Section.Favorites), html, 71).complete
+        assertTrue(complete(sample))
+        for (bad in listOf(tab, tab + tab, "<div class=pages>2</div>", "<table class=k_fav_tbl></table>")) {
+            assertFalse(complete(sample.replace(table, bad + table)))
+        }
+        assertFalse(complete(sample.replace("value=4", "value=5")))
+        assertFalse(complete(sample.replace("1 篇", "2 篇").replace(row, row + row)))
+        assertFailsWith<ForumFailure> { complete(sample + "<div class=k_fav></div>") }
+    }
+
     @Test fun memberLinksInPostsAndRankingsOnlyAllowAnUnambiguousPublicProfile() {
         val path = "profile.php?action=show&uid=82"
         val expected = MemberRef(82)

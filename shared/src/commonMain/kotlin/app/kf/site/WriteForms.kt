@@ -393,10 +393,9 @@ internal object WriteForms {
         if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
         if (doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
         if (op.post) {
-            val refresh = doc.select("meta[http-equiv][content]").singleOrNull { it.attr("http-equiv").equals("refresh", true) }
-            val link = refresh?.let { refreshUrl.matchEntire(it.attr("content").trim())?.groupValues?.get(1) }
-            if (link != null) {
-                destination(link)
+            // Present but malformed or contradictory destinations must not fall back to the thread tail.
+            for (refresh in doc.select("meta[http-equiv]").filter { it.attr("http-equiv").equals("refresh", true) }) {
+                destination(refreshUrl.matchEntire(refresh.attr("content").trim())?.groupValues?.get(1).orEmpty())
             }
         }
         val box = doc.select(".k_msgbox .k_msgbox_txt").singleOrNull()
@@ -405,7 +404,7 @@ internal object WriteForms {
         if (op.post && box != null && ForumParser.owner(doc) == uid &&
             text in setOf("发帖成功", "回复成功", "编辑成功", "发表成功", "修改成功")) {
             doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
-                .distinct().singleOrNull()?.let(destination)
+                .distinct().forEach(destination)
         }
         // Mixed responses (e.g. a successful post followed by an error) must not release a lock.
         return when (text.trimEnd('。', '！', '!', '.')) {

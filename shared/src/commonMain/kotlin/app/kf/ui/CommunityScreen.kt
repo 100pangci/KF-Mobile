@@ -157,7 +157,7 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
     }
     val next = page?.searchNext
     val query = state.remote
-    if (next?.continuous == true && query != null && state.issue == null && !state.loading) {
+    if (next?.continuous == true && query != null && state.issue == null && !state.loading && !state.pagingPaused) {
         LaunchedEffect(next, list, state.limit) {
             snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collectLatest { last ->
                 if (last > 0 && last >= page.rows.size - 4 && list.isScrollInProgress) frame.remote(query, next)

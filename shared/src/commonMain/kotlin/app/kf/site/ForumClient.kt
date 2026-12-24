@@ -63,21 +63,28 @@ internal class ForumClient(
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             if (blockedUntil.hasNotPassedNow()) throw ForumFailure(Problem.Busy, (-blockedUntil.elapsedNow().inWholeSeconds).toInt() + 1)
             val page = cursor?.page ?: 1
-            fun remember(number: Int, address: String): SearchCursor {
+            fun checkScope(address: String): Boolean {
                 val link = address.route("search.php") ?: throw ForumFailure(Problem.Changed)
                 if (link.number("sid") != null && (link.parameters["seekfid"] != (query.board?.toString() ?: "all") ||
                         link.parameters["keyword"] != query.keyword)) throw ForumFailure(Problem.Changed)
-                val known = link.number("sid") != null && link.parameters["seekfid"] == "all" &&
+                return link.number("sid") != null && link.parameters["seekfid"] == "all" &&
                     query.member == null && query.board == null && query.author.isEmpty() && link.parameters["keyword"] == query.keyword
+            }
+            fun remember(number: Int, address: String): SearchCursor {
+                val known = checkScope(address)
                 if (searches.size >= 12) searches.remove(searches.keys.first())
                 return SearchCursor(number, known).also { searches[it] = ResultLink(query, address) }
+            }
+            fun throttled(e: ForumFailure): Nothing {
+                if (e.problem == Problem.Busy && e.waitSeconds != null) blockedUntil = TimeSource.Monotonic.markNow() + e.waitSeconds.seconds
+                throw e
             }
             val source: String
             val send = if (cursor == null) {
                 if (query.member == null && query.keyword.isBlank() && query.author.isBlank() ||
                     query.keyword.length > 120 || query.author.length > 100) throw ForumFailure(Problem.SearchInvalid)
                 val target = query.member?.let { Target(Operation.ByMember, member = it) } ?: Target(Operation.Search, board = query.board)
-                val form = fetchForm(target, uid)
+                val form = try { fetchForm(target, uid) } catch (e: ForumFailure) { throttled(e) }
                 source = form.source
                 form.consume(Draft(target, title = query.keyword, recipient = query.author), Extras())
             } else {
@@ -94,7 +101,7 @@ internal class ForumClient(
                 var redirectTo: String? = null
                 val result = request(send.address, send.body, source, redirect = { url ->
                     if (cursor != null) throw ForumFailure(Problem.SearchExpired)
-                    redirectTo = url.resultAddress(1) ?: throw ForumFailure(Problem.Changed)
+                    redirectTo = url.resultAddress(1)?.also { checkScope(it) } ?: throw ForumFailure(Problem.Changed)
                     CommunityPage()
                 }) { parse(it, send.address.takeIf { cursor != null }) }
                 val loaded = redirectTo?.let { url -> request(url) { parse(it, url) } } ?: result
@@ -103,10 +110,7 @@ internal class ForumClient(
                 if (cursor != null) searches.remove(cursor)
                 persist(session.encode())
                 loaded
-            } catch (e: ForumFailure) {
-                if (e.problem == Problem.Busy && e.waitSeconds != null) blockedUntil = TimeSource.Monotonic.markNow() + e.waitSeconds.seconds
-                throw e
-            }
+            } catch (e: ForumFailure) { throttled(e) }
         }
     }
 
@@ -294,8 +298,9 @@ internal class ForumClient(
             var invalidDestination = false
             fun destination(location: String) {
                 if (!op.post) return
-                returned = location.writeDestination(draft)
-                invalidDestination = returned == null
+                val next = location.writeDestination(draft)
+                if (next == null || returned != null && returned != next) invalidDestination = true
+                returned = next
             }
             val result = try {
                 request(send.address, send.body, prepared.source, mutation = true, redirect = { location ->

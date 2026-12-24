@@ -204,7 +204,8 @@ internal object CommunityPages {
             Favorites -> Triple(".k_fav", ".k_fav_r", ".k_fav_title a[href]")
             else -> Triple(".k_gjc_body", ".k_gjc_r", ".k_gjc_title a[href]")
         }
-        val root = doc.selectFirst(container) ?: ForumParser.fail(doc)
+        val root = (if (route.section == Favorites) doc.select(container).singleOrNull() else doc.selectFirst(container))
+            ?: ForumParser.fail(doc)
         val rows = root.select(rowSelector).mapNotNull { row ->
             val a = row.selectFirst(titleSelector) ?: return@mapNotNull null
             val url = a.attr("href").route("read.php") ?: return@mapNotNull null
@@ -218,15 +219,18 @@ internal object CommunityPages {
             Entry(topic.title, topic = topic, reply = url.number("spid")?.let { PostId.Reply(it) })
         }
         if (rows.isEmpty() && (root.selectFirst(rowSelector) != null || root.selectFirst("table") == null)) ForumParser.fail(doc)
-        val selected = root.select(".k_fav_cate a[href]").singleOrNull {
+        val selectedTabs = root.select(".k_fav_cate a[href]").filter {
             it.hasClass("k_fav_cate_on") || it.attr("aria-current") == "page"
-        }?.attr("href")?.route("profile.php")?.takeIf { it.only("action", "type") && it.parameters["action"] == "favor" }
+        }
+        val selected = selectedTabs.singleOrNull()?.attr("href")?.route("profile.php")
+            ?.takeIf { it.only("action", "type") && it.parameters["action"] == "favor" }
         val active = selected?.parameters?.get("type")?.toLongOrNull()
         // The all-items page does not always mark a selected tab. Compare the total and every row ID.
         val total = root.select(".k_fav_sub").singleOrNull()?.let {
             Regex("""收藏主题\s*([0-9]+)\s*篇""").findAll(it.text()).singleOrNull()?.groupValues?.get(1)?.toIntOrNull()
         }
-        val complete = route.section == Favorites && route.id == null && active == null && total == rows.size &&
+        val allItems = selectedTabs.isEmpty() || selected != null && "type" !in selected.parameters
+        val complete = route.section == Favorites && route.id == null && allItems && total == rows.size &&
             root.selectFirst(".pages,.k_fav_pages") == null && root.select("table.k_fav_tbl").size == 1 &&
             rows.distinctBy { it.topic?.ref?.id }.size == rows.size && root.select(rowSelector).size == rows.size &&
             root.select(rowSelector).zip(rows).all { (row, entry) ->

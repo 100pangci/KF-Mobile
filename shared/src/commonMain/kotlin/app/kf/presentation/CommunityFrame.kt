@@ -11,7 +11,7 @@ internal data class CommunityState(
     val page: CommunityPage? = null, val loading: Boolean = false, val issue: Problem? = null,
     val query: LocalQuery? = null, val version: Int = 0,
     val limit: Int = 25,
-    val remote: ForumQuery? = null, val wait: Int = 0,
+    val remote: ForumQuery? = null, val wait: Int = 0, val pagingPaused: Boolean = false,
 )
 
 /** Requests only start on navigation, explicit refresh or search submission. */
@@ -42,7 +42,7 @@ internal class CommunityFrame(
 
     fun results(page: CommunityPage) { current.value = CommunityState(page = page) }
     fun restore(state: CommunityState, index: Int, offset: Int) {
-        current.value = state.copy(loading = false, wait = 0)
+        current.value = state.copy(loading = false, wait = 0, pagingPaused = state.pagingPaused || state.loading)
         firstIndex = index
         firstOffset = offset
     }
@@ -87,7 +87,7 @@ internal class CommunityFrame(
         if (next != null && (old.page?.searchNext !== next || old.remote != query)) return
         cancel()
         val token = generation
-        current.value = old.copy(loading = true, remote = query, issue = null)
+        current.value = old.copy(loading = true, remote = query, issue = null, pagingPaused = false)
         request = scope.launch {
             try {
                 val result = client.search(query, next)
@@ -130,7 +130,8 @@ internal class CommunityFrame(
         generation++
         request?.cancel()
         request = null
-        current.value = current.value.copy(loading = false, wait = 0)
+        val old = current.value
+        current.value = old.copy(loading = false, wait = 0, pagingPaused = old.pagingPaused || old.remote != null && old.loading)
     }
 
     private fun launch(query: LocalQuery?, action: suspend () -> CommunityPage) {
