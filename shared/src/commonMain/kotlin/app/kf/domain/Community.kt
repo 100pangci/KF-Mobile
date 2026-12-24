@@ -24,7 +24,7 @@ internal class Entry(
     val title: String, val subtitle: String = "", val topic: Topic? = null, val target: CommunityRoute? = null,
     val member: MemberRef? = null, val confirmRead: Boolean = false, val post: Post? = null, val reply: PostId.Reply? = null,
     val actions: List<Target> = emptyList(), val color: Int? = null,
-    val correspondent: String? = null, val unread: Boolean = false,
+    val correspondent: String? = null, val unread: Boolean = false, val priceLabel: String? = null,
 )
 
 internal class CommunityPage(

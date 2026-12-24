@@ -238,7 +238,7 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                         if (entry.confirmRead) confirm = entry.target else reader.show(entry.target)
                     }
                     route.section == Section.Ledger -> MenuRow(entry.title, entry.subtitle, icon = Symbol.Wallet)
-                    route.section in setOf(Section.Account, Section.Game) && entry.subtitle.isNotBlank() -> Statistic(entry)
+                    route.section in setOf(Section.Account, Section.Game) && entry.subtitle.isNotBlank() && entry.actions.isEmpty() -> Statistic(entry)
                     route.section == Section.Scores && entry.topic != null -> {
                         MenuRow(entry.title, entry.subtitle, icon = Symbol.Star) { reader.open(entry.topic) }
                         entry.actions.singleOrNull()?.let { action ->
@@ -260,11 +260,20 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                                     Box(Modifier.size(26.dp).background(Color(rgb or 0xff000000.toInt()), CircleShape))
                                     Spacer(Modifier.width(12.dp))
                                 }
-                                Text(entry.title, style = MaterialTheme.typography.titleSmall)
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(entry.title, style = MaterialTheme.typography.titleSmall)
+                                    if (entry.subtitle.isNotBlank()) Text(entry.subtitle, style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
-                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                                for (target in entry.actions) OutlinedButton({ reader.composer.open(target) }, enabled = reader.viewer != null) {
-                                    Text(target.operation.label)
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                itemVerticalAlignment = Alignment.CenterVertically) {
+                                if (entry.priceLabel != null) Text("标价 · ${entry.priceLabel}", Modifier.weight(1f),
+                                    color = MaterialTheme.colorScheme.warning, style = MaterialTheme.typography.labelLarge)
+                                for (target in entry.actions) OutlinedButton({ reader.composer.open(target) }, enabled = reader.viewer != null,
+                                    shape = MaterialTheme.shapes.medium) {
+                                    if (target.operation == Operation.Smelt) Glyph(Symbol.Warning, size = 16, tint = MaterialTheme.colorScheme.warning)
+                                    Text(target.operation.label, Modifier.padding(horizontal = 3.dp))
                                 }
                             }
                         }
@@ -361,7 +370,7 @@ private fun CommunityHeader(section: Section, page: CommunityPage) {
                 if (page.detail.isNotEmpty() && !bank) Text(page.detail, Modifier.padding(top = 5.dp), color = c.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        if (member || bank) {
+        if ((member || bank) && page.rows.isNotEmpty()) {
             val columns = if (LocalDensity.current.fontScale > 1.3f) 2 else 3
             Column(Modifier.fillMaxWidth().background(if (bank) c.tertiaryContainer else c.surfaceContainerLow, MaterialTheme.shapes.medium).padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -372,8 +381,8 @@ private fun CommunityHeader(section: Section, page: CommunityPage) {
                     }
                 }
             }
-            if (bank) Text(page.detail, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
         }
+        if (bank && page.detail.isNotBlank()) Text(page.detail, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
     }
 }
 
