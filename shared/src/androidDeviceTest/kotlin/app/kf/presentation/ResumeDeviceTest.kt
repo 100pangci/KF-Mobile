@@ -1,6 +1,7 @@
 package app.kf.presentation
 
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -21,6 +22,7 @@ class ResumeDeviceTest {
     @get:Rule val ui = createComposeRule()
     private val forum = OfflineForum().apply { customPage = { id, n -> fixturePage(id, n, false) } }
     private val key = PageKey.Read(forum.topic.ref, 11, 1, blankToRead = true)
+    private val located = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "定位到的楼层")
 
     @After fun close() = forum.close()
 
@@ -54,10 +56,12 @@ class ResumeDeviceTest {
         jump("跳楼", 328)
         ui.waitUntil(10_000) { state.value.pages.singleOrNull()?.number == 11 }
         ui.onNodeWithText("328 楼").assertIsDisplayed()
+        ui.onNode(located).assert(hasText("328 楼"))
         ui.onNode(hasScrollToIndexAction()).performSemanticsAction(SemanticsActions.ScrollBy) {
             assertTrue(it(0f, 1203f))
         }
         ui.waitForIdle()
+        ui.onNode(located).assertDoesNotExist()
         ui.waitUntil(10_000) { reader.library.data.value.positions[2L]?.floor == 328 }
         val position = reader.library.data.value.positions.getValue(2)
         assertEquals(PostId.Reply(1028), position.post)
@@ -100,11 +104,13 @@ class ResumeDeviceTest {
         fun back(): Float {
             ui.onNodeWithContentDescription("返回").performClick()
             ui.waitUntil(10_000) { reader.reading.state.value.value?.source == key }
+            ui.onNode(located).assertDoesNotExist()
             return paragraph().also { assertEquals(y, it, 1f) }
         }
         ui.onNodeWithText("查看原回复").performClick()
         ui.waitUntil(10_000) { reader.reading.state.value.value?.source == key }
         ui.onNodeWithText("323 楼").assertIsDisplayed()
+        ui.onNode(located).assert(hasText("323 楼"))
         val quoted = back()
         ui.onNodeWithText("查看另一主题").performClick()
         ui.waitUntil(10_000) { reader.reading.state.value.value?.source?.topic?.id == 3L }
@@ -117,6 +123,7 @@ class ResumeDeviceTest {
         ui.onNodeWithText("第 322 楼").performClick()
         ui.waitUntil(10_000) { reader.reading.state.value.value?.source == key }
         ui.onNodeWithText("322 楼").assertIsDisplayed()
+        ui.onNode(located).assert(hasText("322 楼"))
         val author = back()
         assertEquals(original, reader.library.data.value.positions.getValue(2))
         assertEquals(1, reader.library.data.value.history.size)

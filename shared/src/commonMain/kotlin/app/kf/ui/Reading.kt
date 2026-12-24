@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
@@ -100,7 +101,7 @@ internal fun TopicScreen(reader: Reader, topic: Topic) {
             view.geometry[row.key] = metrics
             onDispose { view.geometry.remove(row.key) }
         }
-        PostContent(row.item, body, metrics, original != null && original == row.item.authorId, topic, row.page,
+        PostContent(row.item, body, metrics, original != null && original == row.item.authorId, view.highlighted == row.key, topic, row.page,
             load.pages.firstOrNull { it.number == row.page }?.data?.controls?.replyBoard)
         DividerInset()
     }
@@ -125,7 +126,7 @@ private class PostActions(
 
 @Suppress("DEPRECATION") // Common Compose clipboard API for plain text on both targets.
 @Composable
-private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, byOriginal: Boolean,
+private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, byOriginal: Boolean, highlighted: Boolean,
                         topic: Topic, page: Int, board: Long?) {
     val colors = MaterialTheme.colorScheme
     val clipboard = LocalClipboardManager.current
@@ -136,12 +137,17 @@ private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, by
     fun quote() = reader.composer.open(Target(Operation.Quote, board, topic.ref, post.member, post.id, post.number, page = page))
     val member = post.member?.takeIf { reader.viewer != null }
     val actions = reader.viewer != null && post.controls.let { it.author || it.quote || it.edit && post.authorId == reader.viewer || it.recommend }
-    Column(Modifier.fillMaxWidth().onGloballyPositioned { metrics.row = it }.padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 16.dp)) {
+    val marker = if (!highlighted) Modifier else Modifier.drawBehind {
+        drawRect(colors.primary.copy(alpha = .065f))
+        drawRect(colors.primary, size = Size(3.dp.toPx(), size.height))
+    }
+    Column(Modifier.fillMaxWidth().then(marker).onGloballyPositioned { metrics.row = it }.padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).combinedClickable(onLongClickLabel = "楼层操作", onLongClick = { menu = true },
                 onClickLabel = if (member != null) "查看用户主页" else "楼层操作", onClick = {
                     if (member != null) reader.show(CommunityRoute(Section.Member, member)) else menu = true
-                }).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                }).then(if (highlighted) Modifier.semantics { stateDescription = "定位到的楼层" } else Modifier)
+                .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 val showAvatar = LocalDensity.current.fontScale < 1.7f
                 if (showAvatar) Avatar(post.author, 36)
                 Column(Modifier.padding(start = if (showAvatar) 10.dp else 0.dp)) {

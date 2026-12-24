@@ -64,6 +64,10 @@ internal class PostGeometry(count: Int) {
 internal class ReadingViewport(private val reader: Reader, private val owner: ReadingSession) {
     val geometry = mutableMapOf<String, PostGeometry>()
     private val initial = owner.last ?: owner.destination.position
+    // Only an explicit jump can mark a floor. Resume, return and approximate landings stay neutral.
+    private val markTarget = initial != null && owner.last == null && owner.recording == Recording.Preview && !owner.corrected
+    var highlighted by mutableStateOf<String?>(null)
+        private set
     private val end = owner.last == null && owner.destination.atEnd
     private var restoring by mutableStateOf(initial != null || end || owner.destination.key.page > 1)
     private var landed: Pair<String, Boolean>? = null
@@ -77,6 +81,7 @@ internal class ReadingViewport(private val reader: Reader, private val owner: Re
         LaunchedEffect(list) {
             list.interactionSource.interactions.collect {
                 if (it is DragInteraction.Start) {
+                    highlighted = null
                     owner.moved = true
                     owner.recording = Recording.Normal
                     restoring = false
@@ -115,6 +120,7 @@ internal class ReadingViewport(private val reader: Reader, private val owner: Re
             }
             lastKey = null
             landed = identity
+            if (markTarget && !owner.moved) highlighted = landing.row.key.takeIf { landing.exact }
             restoring = false
         }
         LaunchedEffect(list, keys, load.pages) {
@@ -138,6 +144,7 @@ internal class ReadingViewport(private val reader: Reader, private val owner: Re
                     previous.floor == row.item.number && previous.post == row.item.id) return@collect
                 val reflow = key == lastKey && lastSize != item.size && previous != null
                 val moved = unchanged && lastKey != null && !reflow && (key != lastKey || offset != lastOffset)
+                if (moved) highlighted = null
                 lastSize = item.size
                 lastKey = key
                 lastOffset = offset
