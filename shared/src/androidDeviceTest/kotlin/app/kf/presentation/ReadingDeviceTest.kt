@@ -29,15 +29,19 @@ class ReadingDeviceTest {
         ui.setContent { KfApp(forum.model, handleBack = { _, _ -> }) }
         ui.runOnIdle { reader.open(forum.topic) }
         ui.waitUntil(12_000) { reader.favoriteSync.state.value.refreshed && !reader.favoriteSync.state.value.busy }
-        ui.onNodeWithContentDescription("加入收藏").performClick()
-        ui.onNodeWithContentDescription("正在更新收藏").assertIsDisplayed()
-        ui.runOnIdle { reader.toggle(forum.topic) }
+        timedGesture("add", ui.onNodeWithContentDescription("正在更新收藏"), ui.onNodeWithContentDescription("取消收藏")) {
+            ui.onNodeWithContentDescription("加入收藏").performClick()
+            ui.onNodeWithContentDescription("正在更新收藏").assertIsDisplayed()
+            ui.runOnIdle { reader.toggle(forum.topic) }
+        }
         ui.waitUntil(12_000) { 2L in reader.library.data.value.confirmedBookmarks && !reader.favoriteSync.state.value.busy }
         assertEquals(1, forum.bookmarkWrites.get())
         assertNull(reader.composer.state.value)
         val added = forum.inventoryReads.get()
         assertEquals(1, forum.readRequests.size, "reuse the action issued with the reading page")
-        ui.onNodeWithContentDescription("取消收藏").performClick()
+        timedGesture("remove", ui.onNodeWithContentDescription("正在更新收藏"), ui.onNodeWithContentDescription("加入收藏")) {
+            ui.onNodeWithContentDescription("取消收藏").performClick()
+        }
         ui.waitUntil(12_000) { reader.favorites.value.isEmpty() && !reader.favoriteSync.state.value.busy }
         assertEquals(2, forum.bookmarkWrites.get())
         assertTrue(forum.saved.isEmpty())
