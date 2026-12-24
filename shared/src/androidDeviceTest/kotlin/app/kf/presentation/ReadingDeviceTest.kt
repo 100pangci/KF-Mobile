@@ -42,13 +42,14 @@ class ReadingDeviceTest {
         assertTrue(forum.files.listAccounts().isEmpty())
     }
 
+    // The clickable header merges the author, floor and time. Measure the floor label itself.
     // A prefetched LazyColumn item can already have non-zero bounds while its parent is unplaced.
-    private fun floorPositions() = ui.onAllNodes(hasText(" 楼", substring = true))
+    private fun floorPositions() = ui.onAllNodes(hasText(" 楼", substring = true), useUnmergedTree = true)
         .fetchSemanticsNodes().filter { node ->
             node.boundsInRoot.height > 0f && generateSequence(node.layoutInfo) { it.parentInfo }
                 .all { it.isAttached && it.isPlaced }
         }.map { node ->
-            node.config[SemanticsProperties.Text].first().text.removeSuffix(" 楼").toInt() to node.positionInRoot.y
+            node.config[SemanticsProperties.Text].single().text.removeSuffix(" 楼").toInt() to node.positionInRoot.y
         }
 
     private fun visibleNumbers() = floorPositions().map { it.first }
@@ -80,7 +81,7 @@ class ReadingDeviceTest {
         ui.waitForIdle()
     }
 
-    private fun top(number: Int) = ui.onNodeWithText("$number 楼").fetchSemanticsNode().positionInRoot.y
+    private fun top(number: Int) = ui.onNodeWithText("$number 楼", useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
 
     @Test fun boardRefreshAndTopicBackPreserveAnExpandedBoardAndItsThirdPage() {
         forum.longBoard = true
