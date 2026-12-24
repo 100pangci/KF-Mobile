@@ -38,6 +38,10 @@ android {
         }
     }
     buildFeatures { compose = true }
+    // Keep the default strings and the two supported UI languages, including system component strings.
+    androidResources.localeFilters.addAll(listOf("zh", "en"))
+    // Deliver one APK for all ABIs. Android extracts only the installed ABI's compressed libraries.
+    packaging.jniLibs.useLegacyPackaging = true
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

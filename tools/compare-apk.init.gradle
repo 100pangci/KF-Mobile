@@ -1,0 +1,15 @@
+// Only used by tools/compare_apk.py in an exported source tree. Normal builds always use D.
+beforeProject { project ->
+    if (project.path != ':androidApp') return
+    project.pluginManager.withPlugin('com.android.application') {
+        project.androidComponents.finalizeDsl { android ->
+            def stage = project.providers.gradleProperty('kfCompare').get()
+            assert stage in ['A', 'B', 'C']
+            def release = android.buildTypes.getByName('release')
+            release.minifyEnabled = stage != 'A'
+            release.shrinkResources = stage == 'C'
+            android.androidResources.localeFilters.clear()
+            android.packaging.jniLibs.useLegacyPackaging = false
+        }
+    }
+}
