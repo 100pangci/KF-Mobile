@@ -51,6 +51,7 @@ class CommunityDeviceTest {
         ui.onNodeWithText("购买后可见本内容").assertDoesNotExist()
         assertSame(session, reader.journey.session)
         assertEquals(1, forum.purchases.get())
+        assertEquals(4, forum.readRequests.size, "open, quote, revalidate and verify once")
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 
@@ -69,6 +70,7 @@ class CommunityDeviceTest {
         ui.onNodeWithText("发送").performClick()
         ui.waitUntil(20_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(42) && !reader.reading.state.value.busy }
         ui.onNodeWithText("晚风和星星").assertIsDisplayed()
+        assertEquals(3, forum.readRequests.size)
         assertEquals(1, forum.submissions.get())
         assertNull(reader.composer.state.value)
         assertTrue(reader.library.data.value.drafts.isEmpty())

@@ -21,7 +21,7 @@ internal data class Editing(
 internal class Composer(
     private val scope: CoroutineScope, private val library: Library, private val repository: ForumRepository,
     private val client: ForumClient?, private val expired: () -> Unit, private val warn: (Problem) -> Unit,
-    private val confirmed: (Target, PostLink?) -> Unit = { _, _ -> },
+    private val confirmed: (Target, PostLink?, ForumPage.Reading?) -> Unit = { _, _, _ -> },
 ) {
     private val current = MutableStateFlow<Editing?>(null)
     val state = current.asStateFlow()
@@ -175,12 +175,12 @@ internal class Composer(
             try {
                 val unlocked = client.checkPurchase(target)
                 if (token != generation) return@launch
-                if (!unlocked) { current.value = active.copy(loading = false); return@launch }
+                if (unlocked == null) { current.value = active.copy(loading = false); return@launch }
                 current.value = active.copy(sending = true)
-                repository.invalidate(target)
+                try { repository.invalidate(target, unlocked) } catch (e: Exception) { warn(e.problem()) }
                 if (save(active.draft, remove = true, resolve = true)) {
                     current.value = null
-                    confirmed(target, null)
+                    confirmed(target, null, unlocked)
                 } else current.value = active.copy(issue = Problem.Storage)
             } catch (e: Exception) {
                 val issue = e.problem()
@@ -235,7 +235,7 @@ internal class Composer(
                 }
             }
             if (outcome !is Receipt.Rejected) {
-                try { repository.invalidate(target) } catch (e: Exception) { warn(e.problem()) }
+                try { repository.invalidate(target, form.verifiedPage) } catch (e: Exception) { warn(e.problem()) }
             }
             val complete = outcome == Receipt.Confirmed || outcome == Receipt.Accepted || outcome == Receipt.Moderated
             val pending = outcome == Receipt.Unknown || !save(active.draft,
@@ -249,7 +249,8 @@ internal class Composer(
                 if (target.operation == Operation.Mail) feedback.value = if (outcome == Receipt.Accepted)
                     "论坛已受理私信，暂时无法确认送达" else "已发送，副本已保存到发件箱"
                 if (target.operation == Operation.Buy || target.operation.writing || form.verifiedPost != null) close()
-                confirmed(target, form.verifiedPost)
+                form.partial?.let { feedback.value = it }
+                confirmed(target, form.verifiedPost, form.verifiedPage)
             }
         }
     }

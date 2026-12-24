@@ -193,7 +193,7 @@ class WritingTest {
         client(engine).use { api ->
             val form = api.prepare(buy)
             assertEquals(Receipt.Confirmed, api.submit(form, Draft(buy), Extras(accepted = true)))
-            assertTrue(api.checkPurchase(buy))
+            assertEquals(assertNotNull(form.verifiedPage), api.checkPurchase(buy))
             assertFailsWith<ForumFailure> { api.submit(form, Draft(buy), Extras(accepted = true)) }
             assertEquals(1, payments)
         }

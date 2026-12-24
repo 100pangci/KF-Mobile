@@ -26,6 +26,14 @@ internal fun unlocked(html: String, uid: Long, target: Target, price: Int?): Boo
     return price == null || price == observed
 }
 
+internal fun purchasedPage(html: String, uid: Long, target: Target, price: Int?): ForumPage.Reading? {
+    if (!unlocked(html, uid, target, price)) return null
+    val key = PageKey.Read(target.topic ?: return null, target.page)
+    val page = ForumParser.parse(key, html) as ForumPage.Reading
+    val floor = page.posts.singleOrNull { it.id == target.post && it.number == target.floor } ?: return null
+    return page.takeIf { floor.controls.price == null && floor.content.isNotEmpty() }
+}
+
 private val formatting = Regex("""\[/?(?:b|i|u|s|strike|font|color|backcolor|size|url|align|center|code|quote)(?:=[^]\r\n]*)?]""", RegexOption.IGNORE_CASE)
 private val spaces = Regex("[\\s\\u00a0]+")
 private val smile = Regex("""\[s:([1-9][0-9]{0,2})]""", RegexOption.IGNORE_CASE)

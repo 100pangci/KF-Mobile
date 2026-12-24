@@ -61,10 +61,10 @@ internal class Reader(
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
     val favoriteSync = FavoriteSync(scope, library, client, expired, ::warn)
-    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified ->
+    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified, page ->
         val current = route.value
         val profile = target.operation == Operation.Profile
-        home.invalidate()
+        if (target.operation.post || profile) home.invalidate()
         if (current.board != null && (current.board.id == target.board || profile)) listing.invalidate()
         val key = verified?.page
         if (key != null && verified.post != null && target.operation != Operation.Edit) {
@@ -72,9 +72,9 @@ internal class Reader(
             listing.pause()
             home.pause()
             current.panel?.cancel()
-            journey.startAt(topic, key, verified.post)
+            journey.startAt(topic, key, verified.post, page)
         } else if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) {
-            if (target.operation == Operation.Buy) reading.invalidate(target.page) else reading.invalidate()
+            if (page != null) reading.accept(page) else if (target.operation != Operation.Buy) reading.invalidate()
         }
         if (target.operation == Operation.Mail || target.operation == Operation.DeleteMail) {
             val affected = if (target.operation == Operation.Mail) setOf(Section.Outbox, Section.Tracking) else setOf(target.box)

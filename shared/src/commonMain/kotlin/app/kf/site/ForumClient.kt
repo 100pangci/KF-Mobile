@@ -281,11 +281,11 @@ internal class ForumClient(
             }
         }
 
-    suspend fun checkPurchase(target: Target): Boolean = withContext(Dispatchers.Default) {
+    suspend fun checkPurchase(target: Target, price: Int? = null): ForumPage.Reading? = withContext(Dispatchers.Default) {
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             if (target.operation != Operation.Buy) throw ForumFailure(Problem.FormChanged)
-            request(WriteForms.source(target)) { unlocked(it, uid, target, null) }
+            request(WriteForms.source(target)) { purchasedPage(it, uid, target, price) }
         }
     }
 
@@ -375,8 +375,13 @@ internal class ForumClient(
             // After crossing the network boundary even a malformed verification page means unknown.
             try {
                 val verified = confirmState(draft, extras, uid, returned, sentBefore, before, prepared)
-                persist(session.encode())
-                if (verified) Receipt.Confirmed else Receipt.Unknown
+                if (verified) {
+                    try { persist(session.encode()) } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        prepared.partial = "操作已完成，本机登录状态未能保存"
+                    }
+                    Receipt.Confirmed
+                } else Receipt.Unknown
             } catch (e: ForumFailure) {
                 if (e.problem == Problem.Expired) throw e
                 Receipt.Unknown
@@ -411,9 +416,13 @@ internal class ForumClient(
                 } ?: return false
                 if ((op == Operation.New || op == Operation.Edit && post.id == PostId.Original) && page.title != draft.title) return false
                 prepared.verifiedPost = PostLink(page.source, post.id)
+                prepared.verifiedPage = page
                 true
             }
-            Operation.Buy -> request(WriteForms.source(target)) { unlocked(it, uid, target, prepared.defaults.price) }
+            Operation.Buy -> {
+                prepared.verifiedPage = request(WriteForms.source(target)) { purchasedPage(it, uid, target, prepared.defaults.price) }
+                prepared.verifiedPage != null
+            }
             Operation.Folder, Operation.Move, Operation.Favorite, Operation.Unfavorite -> {
                 val category = if (op == Operation.Move) draft.category.toLongOrNull() ?: return false else null
                 val favorites = communityPage(CommunityRoute(Section.Favorites, id = category))
