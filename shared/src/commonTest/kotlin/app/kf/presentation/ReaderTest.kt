@@ -66,6 +66,12 @@ class ReaderTest {
         reader.navigation.value.panel!!.append(CommunityPage(rows = listOf(Entry("重复", topic = topic), Entry("二", topic = other))))
         reader.back(); reader.reopenResults(); runCurrent()
         assertEquals(listOf(topic, other), reader.navigation.value.panel!!.state.value.page!!.rows.map { it.topic })
+        reader.back()
+        assertNotNull(reader.lastResults.value)
+        assertTrue(store.data.searches.isEmpty())
+        reader.forgetSearches(); reader.reopenResults(); runCurrent()
+        assertNull(reader.lastResults.value)
+        assertEquals(Section.Local, reader.navigation.value.panel?.route?.section)
         assertEquals(1, calls)
     }
 

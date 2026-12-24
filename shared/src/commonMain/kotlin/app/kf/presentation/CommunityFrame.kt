@@ -12,6 +12,7 @@ internal data class CommunityState(
     val query: LocalQuery? = null, val version: Int = 0,
     val limit: Int = 25,
     val remote: ForumQuery? = null, val wait: Int = 0, val pagingPaused: Boolean = false,
+    val failedPage: SearchCursor? = null,
 )
 
 /** Requests only start on navigation, explicit refresh or search submission. */
@@ -50,7 +51,7 @@ internal class CommunityFrame(
         val old = current.value
         val rows = (old.page?.rows.orEmpty() + page.rows).distinctBy { it.topic?.ref?.id to it.reply }
         current.value = old.copy(page = CommunityPage(rows = rows, detail = page.detail, searchNext = page.searchNext),
-            issue = null, loading = false, limit = old.limit + 25)
+            issue = null, loading = false, failedPage = null, limit = old.limit + 25)
     }
     fun more() { current.value = current.value.let { it.copy(limit = it.limit + 25) } }
 
@@ -87,7 +88,7 @@ internal class CommunityFrame(
         if (next != null && (old.page?.searchNext !== next || old.remote != query)) return
         cancel()
         val token = generation
-        current.value = old.copy(loading = true, remote = query, issue = null, pagingPaused = false)
+        current.value = old.copy(loading = true, remote = query, issue = null, pagingPaused = false, failedPage = null)
         request = scope.launch {
             try {
                 val result = client.search(query, next)
@@ -99,7 +100,8 @@ internal class CommunityFrame(
                 if (token != generation) return@launch
                 if (problem == Problem.Expired) expired()
                 val wait = (e as? ForumFailure)?.waitSeconds ?: 0
-                current.value = current.value.copy(loading = false, issue = problem, wait = wait)
+                // A failed refresh can leave an older list on screen. Retry only the request that failed.
+                current.value = current.value.copy(loading = false, issue = problem, wait = wait, failedPage = next)
                 repeat(wait) {
                     delay(1000)
                     if (token != generation) return@launch

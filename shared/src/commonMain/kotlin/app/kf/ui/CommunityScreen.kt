@@ -174,7 +174,8 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
         when {
             route.section == Section.Message -> Hint(issue.message)
             state.wait > 0 -> Text("请在 ${state.wait} 秒后重试", Modifier.padding(16.dp))
-            query != null -> Failure(issue) { frame.remote(query, next.takeUnless { issue == Problem.SearchExpired }) }
+            query != null && issue in setOf(Problem.SearchFee, Problem.SearchExpired) -> Hint(issue.message)
+            query != null -> Failure(issue) { frame.remote(query, state.failedPage) }
             else -> Failure(issue, frame::load)
         }
     }
@@ -463,8 +464,9 @@ private fun SearchBox(reader: Reader, frame: CommunityFrame, state: CommunitySta
             Text("已取消本机搜索，可以修改条件后重新搜索。", style = MaterialTheme.typography.bodyMedium)
         }
         if (state.page == null && !state.loading && frame.route.member == null) {
-            if (reader.hasResults) MenuRow("上次论坛结果", icon = Symbol.History, click = reader::reopenResults)
-            if (data.searches.isNotEmpty() || reader.hasResults) {
+            val last by reader.lastResults.collectAsStateWithLifecycle()
+            if (last != null) MenuRow("上次论坛结果", icon = Symbol.History, click = reader::reopenResults)
+            if (data.searches.isNotEmpty() || last != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("搜索历史", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                     TextButton(reader::forgetSearches) { Text("清除历史") }

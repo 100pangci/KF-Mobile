@@ -94,6 +94,11 @@ class CommunityDeviceTest {
         assertEquals(1, forum.submissions.get())
         assertEquals(1, forum.resultPages.get())
         assertTrue(reader.library.data.value.drafts.isEmpty())
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.onNodeWithText("清除历史").performClick()
+        ui.onNodeWithText("上次论坛结果").assertDoesNotExist()
+        ui.waitUntil(5_000) { reader.library.data.value.searches.isEmpty() }
+        assertEquals(1, forum.submissions.get())
     }
 
     @Test fun unopenedPrivateMessageOpensOnceAndRefreshesTheSameMailboxOnReturn() {

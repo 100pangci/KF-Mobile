@@ -108,21 +108,22 @@ internal class Reader(
     }
     private val mailboxes = mutableMapOf<Section, CommunityFrame>()
     private var selectedBox = Section.Inbox
-    private class SavedResults(val state: CommunityState, val index: Int, val offset: Int)
-    private var lastResults: SavedResults? = null
-    val hasResults get() = lastResults != null
-    fun reopenResults() { lastResults?.let {
+    internal class SavedResults(val state: CommunityState, val index: Int, val offset: Int)
+    private val savedResults = MutableStateFlow<SavedResults?>(null)
+    val lastResults = savedResults.asStateFlow()
+    fun reopenResults() { savedResults.value?.let {
         show(CommunityRoute(Section.Results), it.state.page)
         route.value.panel?.takeIf { frame -> frame.route.section == Section.Results }?.restore(it.state, it.index, it.offset)
     } }
     fun searchForum(query: ForumQuery, fresh: Boolean = false) {
         if (viewer == null || route.value.panel?.route?.section == Section.Results) return
-        if (!fresh && lastResults?.state?.remote == query && lastResults?.state?.issue == null) return reopenResults()
+        val last = savedResults.value?.state
+        if (!fresh && last?.remote == query && last.issue == null) return reopenResults()
         library.rememberSearch(query.keyword)
         show(Section.Results)
         route.value.panel?.remote(query)
     }
-    fun forgetSearches() { library.clearSearches(); lastResults = null }
+    fun forgetSearches() { library.clearSearches(); savedResults.value = null }
     val journey = ReadingJourney(scope, repository, reading, library, expired, ::warn) { topic ->
         route.value = route.value.copy(topic = topic, step = ++sequence)
     }
@@ -283,7 +284,7 @@ internal class Reader(
             current.panel != null -> {
                 val frame = current.panel
                 if (frame.route.section == Section.Results && frame.state.value.page != null) {
-                    lastResults = SavedResults(frame.state.value, frame.firstIndex, frame.firstOffset)
+                    savedResults.value = SavedResults(frame.state.value, frame.firstIndex, frame.firstOffset)
                 }
                 frame.cancel()
                 val origin = frame.origin

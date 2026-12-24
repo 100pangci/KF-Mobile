@@ -103,6 +103,32 @@ class ComposerTest {
         }
     }
 
+    @Test fun searchRetryDistinguishesAnInterruptedNextPageFromARefreshWithOldRows() = runTest {
+        val store = Store()
+        val query = ForumQuery("星空")
+        var posts = 0
+        val engine = MockEngine { request -> when {
+            request.url.encodedPath == "/index.php" -> respond(searchExample)
+            request.method == HttpMethod.Post && ++posts == 1 -> respond(resultExample)
+            else -> throw IOException("offline")
+        } }
+        api(engine).use { client ->
+            val frame = CommunityFrame(1, CommunityRoute(Section.Results), Navigation(), backgroundScope,
+                ForumRepository(backgroundScope, store, { fail() }), Library(backgroundScope, store) {}, client) { fail() }
+            frame.remote(query)
+            val rows = assertNotNull(frame.state.first { !it.loading }.page)
+            val next = assertNotNull(rows.searchNext)
+            frame.remote(query, next)
+            assertSame(next, frame.state.first { !it.loading }.failedPage)
+            frame.remote(query)
+            val failed = frame.state.first { !it.loading }
+            assertSame(rows, failed.page)
+            assertEquals(Problem.Offline, failed.issue)
+            assertNull(failed.failedPage)
+            assertEquals(2, posts)
+        }
+    }
+
     @Test fun stoppingASearchNeverOpensAnEditorLocksOrReplays() = runTest {
         val store = Store()
         val gate = CompletableDeferred<Unit>()
