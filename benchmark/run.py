@@ -147,7 +147,7 @@ class Device:
             finally:
                 self.shell("rm", "-f", remote)
 
-    def run(self, reader_upgrade=False, ui_upgrade=False, release_upgrade=False):
+    def run(self, reader_upgrade=False, ui_upgrade=False, release_upgrade=False, *, new_first=False):
         old, new = (f"v{i}" for i in versions_for(reader_upgrade, ui_upgrade, release_upgrade))
         installed = self.shell("pm", "list", "packages", "app.kf").splitlines()
         if any(f"package:{pkg}" in installed for pkg in (TARGET, TEST)):
@@ -162,6 +162,13 @@ class Device:
                 cleanup.callback(self.shell, "wm", "user-rotation", "lock", old_rotation)
             self.adb("install", "-t", self.folder / "test.apk")
             cleanup.callback(self.adb, "uninstall", TEST)
+            if new_first:
+                # Drop the whole temporary installation before starting the normal upgrade path.
+                self.adb("install", "-t", self.folder / f"{new}.apk")
+                try:
+                    self.measure(new)
+                finally:
+                    self.adb("uninstall", TARGET)
             self.adb("install", "-t", self.folder / f"{old}.apk")
             cleanup.callback(self.adb, "uninstall", TARGET)
             self.measure(old)
@@ -170,7 +177,8 @@ class Device:
             self.instrument("migration", "FixtureChecks#verifyMigration" if old == "v1" else "FixtureChecks#verifyReaderUpgrade")
             if self.shell("pm", "clear", TARGET) != "Success":
                 raise RuntimeError("Could not reset the isolated fixture")
-            self.measure(new)
+            if not new_first:
+                self.measure(new)
             print(self.instrument("navigation", "FixtureChecks#thirtyTopicsWithRefreshRotationAndSlowResponses"))
 
 
@@ -182,6 +190,7 @@ if __name__ == "__main__":
     upgrade.add_argument("--reader-upgrade", action="store_true", help="Compare pinned v0.2 with the workspace")
     upgrade.add_argument("--ui-upgrade", action="store_true", help="Compare pinned v0.3 with the workspace")
     upgrade.add_argument("--release-upgrade", action="store_true", help="Compare pinned v1.0.0 sources with the workspace")
+    parser.add_argument("--new-first", action="store_true", help="Measure the workspace first, then run the old-to-new upgrade check")
     parser.add_argument("--heaps", action="store_true", help="Capture post-GC heaps on supported test systems")
     options = parser.parse_args()
     folder = ROOT / ".local" / "benchmarks" / datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -189,4 +198,4 @@ if __name__ == "__main__":
     print(folder, flush=True)
     device = Device(options.serial, folder, options.heaps)
     build(folder, options.offline, options.reader_upgrade, options.ui_upgrade, options.release_upgrade)
-    device.run(options.reader_upgrade, options.ui_upgrade, options.release_upgrade)
+    device.run(options.reader_upgrade, options.ui_upgrade, options.release_upgrade, new_first=options.new_first)
