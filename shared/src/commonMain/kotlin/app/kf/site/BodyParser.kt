@@ -151,7 +151,11 @@ private class Body(private val level: Int) {
         if ((tag == "fieldset" || tag == "blockquote" || tag == "details") && container(node)) return
 
         val format = when {
-            tag == "a" -> parent.copy(link = node.attr("href").trim().bodyLink())
+            tag == "a" -> {
+                val link = node.attr("href").trim().bodyLink()
+                val id = node.attr("data-aid").toLongOrNull()?.takeIf { it > 0 }
+                parent.copy(link = if (link is BodyLink.File && id != null) link.copy(attachmentId = id) else link)
+            }
             tag == "strong" || tag == "b" -> parent.copy(bold = true)
             tag == "em" || tag == "i" -> parent.copy(italic = true)
             tag == "code" -> parent.copy(code = true)

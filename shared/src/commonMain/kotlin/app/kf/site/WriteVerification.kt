@@ -108,7 +108,10 @@ private class Semantics {
                 }
                 for (span in block.spans) if (span.link != null || span.code) {
                     range(span.start)
-                    if (span.link != null) { mark("link", span.link); range(span.end); mark("/link") }
+                    if (span.link is BodyLink.File && span.link.attachmentId != null) {
+                        mark("file", span.link)
+                        pos = span.end
+                    } else if (span.link != null) { mark("link", span.link); range(span.end); mark("/link") }
                     else { code(block.value.substring(span.start, span.end)); pos = span.end }
                 }
                 range(block.value.length)
@@ -124,7 +127,7 @@ internal data class BodyMatch(val attachments: Int)
 
 internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, uploads: List<Upload> = emptyList(),
                             issued: List<Long> = emptyList()): BodyMatch? {
-    if (content.isEmpty()) return null
+    if (content.isEmpty() || issued.size > draft.files || issued.distinct().size != issued.size) return null
     var raw = draft.submittedBody()
     var parts = content
     if (draft.target.operation == Operation.Quote) {
@@ -157,10 +160,12 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, uploads: List
             "image" -> if ((next?.value as? Block.Picture)?.source != piece.value) return null
             "upload" -> {
                 val index = piece.value as Int
-                val picture = next?.value as? Block.Picture ?: continue
-                val url = picture.source.imageSource() ?: return null
-                val id = picture.attachmentId ?: return null
                 val extension = uploads.getOrNull(index - 1)?.extension?.lowercase() ?: return null
+                val (url, id) = when (val asset = next?.value) {
+                    is Block.Picture -> (asset.source.imageSource() ?: return null) to (asset.attachmentId ?: return null)
+                    is BodyLink.File -> (https(asset.address) ?: return null) to (asset.attachmentId ?: return null)
+                    else -> continue
+                }
                 if (!url.local() || url.encodedPath.substringAfterLast('.').lowercase().replace("jpeg", "jpg") != extension.replace("jpeg", "jpg") ||
                     issued.isNotEmpty() && issued.getOrNull(index - 1) != id || matched.any { (n, seen) -> (n == index) != (seen == id) }) return null
                 matched[index] = id

@@ -439,7 +439,11 @@ internal object WriteForms {
         }
         if (op.post && box != null && ForumParser.owner(doc) == uid &&
             text in setOf("发帖成功", "回复成功", "编辑成功", "发表成功", "修改成功")) {
-            attachments(doc.select(".k_msgbox [data-aid]").mapNotNull { it.attr("data-aid").toLongOrNull()?.takeIf { id -> id > 0 } })
+            val ids = doc.select(".k_msgbox [data-aid]").map { node ->
+                if (node.invisible() || node.parents().any { it.invisible() }) return Receipt.Unknown
+                node.attr("data-aid").toLongOrNull()?.takeIf { it > 0 } ?: return Receipt.Unknown
+            }
+            attachments(ids)
             doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
                 .distinct().forEach(destination)
         }

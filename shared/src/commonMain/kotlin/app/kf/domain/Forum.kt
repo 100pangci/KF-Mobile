@@ -72,7 +72,7 @@ sealed interface BodyLink {
     @Serializable data class Discussion(val target: PostLink) : BodyLink
     @Serializable data class Forum(val target: PageKey.Listing) : BodyLink
     @Serializable data class Member(val target: MemberRef) : BodyLink
-    @Serializable data class File(val address: String) : BodyLink
+    @Serializable data class File(val address: String, val attachmentId: Long? = null) : BodyLink
     @Serializable data class External(val address: String) : BodyLink
 }
 

@@ -48,6 +48,19 @@ class RichReplyTest {
         assertNull(render(draft.body + pair).matchBody(draft, emptyMap(), files, listOf(6, 5)))
         assertNull(render("<blockquote>${draft.body}</blockquote>" + pair).matchBody(draft, emptyMap(), files))
         assertEquals(2, render(pair).matchBody(draft.copy(body = ""), emptyMap(), files, listOf(5, 6))?.attachments)
+        assertNull(render(pair).matchBody(draft.copy(body = ""), emptyMap(), files))
+    }
+
+    @Test fun aTorrentNeedsTheIssuedNumberAndAVisibleLocalStaticFile() {
+        val draft = Draft(target, files = 1)
+        val files = listOf(Upload("torrent", byteArrayOf(1)))
+        val link = "<a data-aid=12 href='attachment/example.torrent'>文件</a>"
+        assertEquals(1, render(link).matchBody(draft, emptyMap(), files, listOf(12))?.attachments)
+        assertNull(render(link).matchBody(draft, emptyMap(), files))
+        for (bad in listOf(link.replace("12", "13"), link.replace("attachment/", "https://example.org/"),
+            link.replace("torrent", "png"), link.replace("data-aid", "hidden data-aid"), link.replace("example.torrent", "download.php?id=12"))) {
+            assertNull(render(bad).matchBody(draft, emptyMap(), files, listOf(12)))
+        }
     }
 
     @Test fun lostReplyResponseFollowsOneAdjacentPageAndRequiresUniqueCandidateAcrossBoth() = runTest {
