@@ -23,6 +23,7 @@ import app.kf.ui.KfApp
 import app.kf.ui.ExportFile
 import app.kf.ui.LocalExport
 import app.kf.ui.LocalMediaClient
+import app.kf.ui.LocalShare
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -38,12 +39,12 @@ class MediaDeviceTest {
 
     @After fun close() = forum.close()
 
-    private fun start(narrow: Boolean = false, export: ExportFile? = null): Reader {
+    private fun start(narrow: Boolean = false, share: ((String) -> Unit)? = null, export: ExportFile? = null): Reader {
         val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
         ui.setContent {
             host = LocalView.current
             val density = LocalDensity.current
-            CompositionLocalProvider(LocalMediaClient provides images.client, LocalExport provides export,
+            CompositionLocalProvider(LocalMediaClient provides images.client, LocalExport provides export, LocalShare provides share,
                 LocalDensity provides if (narrow) Density(density.density, 2f) else density) {
                 Box(if (narrow) Modifier.width(320.dp) else Modifier) { KfApp(forum.model, handleBack = { _, _ -> }) }
             }
@@ -65,6 +66,26 @@ class MediaDeviceTest {
     }
 
     private fun external() = images.paths.filterNot { it.startsWith("/000/post/") }
+
+    @Test fun longPressSharesOnlyTheVisibleFloorTextWithoutFollowingLinks() {
+        val shared = mutableListOf<String>()
+        val reader = start(share = { shared.add(it) })
+        val session = reader.journey.session
+        val calls = forum.readRequests.toList()
+        val author = ui.onNodeWithText("远山")
+        val y = author.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+        author.performTouchInput { longClick() }
+        ui.onNodeWithText("分享本楼文字").assertIsDisplayed().performClick()
+        ui.waitForIdle()
+        val text = shared.single()
+        assertTrue(text.startsWith(forum.topic.title + "\n沿着山脊走到日落"))
+        assertTrue("[表情][表情]" in text && "[图片]" in text && "拍摄笔记" in text)
+        for (hidden in listOf("慢快门", "不可见", "喜欢第一张", "https://", "sf=")) assertFalse(hidden in text)
+        assertSame(session, reader.journey.session)
+        assertEquals(y, author.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y, 1f)
+        assertEquals(calls, forum.readRequests.toList())
+        assertTrue(external().isEmpty())
+    }
 
     @Test fun tappingAnInlinePhotoAfterResumeAndRevalidationOpensTheSelectedOccurrence() {
         forum.customPage = { _, _ -> MEDIA_PAGE.replace("retry.png", "dusk.png") }
