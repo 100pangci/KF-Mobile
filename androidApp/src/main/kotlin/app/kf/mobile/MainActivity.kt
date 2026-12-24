@@ -7,15 +7,27 @@ import android.net.NetworkCapabilities
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.kf.data.AndroidFiles
 import app.kf.site.androidForum
 import app.kf.ui.AndroidKfApp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 internal class ReaderViewModel(app: Application) : AndroidViewModel(app) {
     val model = androidForum(viewModelScope, AndroidFiles(app))
@@ -56,11 +68,32 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
+            val swipe = remember { Animatable(0f) }
+            val scope = rememberCoroutineScope()
+            val motion = android.animation.ValueAnimator.areAnimatorsEnabled()
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                translationX = swipe.value * 30.dp.toPx()
+                scaleX = 1f - kotlin.math.abs(swipe.value) * .035f
+                scaleY = scaleX
+            }) {
             AndroidKfApp(reader.model, onDarkChanged = { dark ->
                 val bars = SystemBarStyle.auto(0, 0) { dark }
                 enableEdgeToEdge(bars, bars)
             }) { enabled, back ->
-                BackHandler(enabled, back)
+                val latest = rememberUpdatedState(back)
+                PredictiveBackHandler(enabled) { events ->
+                    try {
+                        events.collect { event ->
+                            if (motion) swipe.snapTo(if (event.swipeEdge == 0) event.progress else -event.progress)
+                        }
+                        swipe.snapTo(0f)
+                        latest.value()
+                    } catch (cancelled: CancellationException) {
+                        scope.launch { swipe.animateTo(0f, tween(130)) }
+                        throw cancelled
+                    }
+                }
+            }
             }
         }
     }

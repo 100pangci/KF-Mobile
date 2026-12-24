@@ -104,31 +104,32 @@ internal fun ReadingActions(reader: Reader, topic: Topic, save: (Appearance) -> 
     Box {
         IconButton({ expanded = true }, Modifier.size(48.dp)) { Glyph(Symbol.Menu, "阅读操作") }
         DropdownMenu(expanded, { expanded = false }) {
-            DropdownMenuItem({ Text("从头阅读") }, { expanded = false; reader.open(topic) })
-            DropdownMenuItem({ Text("回到顶部") }, { expanded = false; journey.page(1) }, enabled = available)
-            DropdownMenuItem({ Text("跳页") }, { expanded = false; dialog = Action.Page }, enabled = available)
-            DropdownMenuItem({ Text("跳楼") }, { expanded = false; dialog = Action.Floor }, enabled = available)
+            DropdownMenuItem({ Text("从头阅读") }, { expanded = false; reader.open(topic) }, leadingIcon = { Glyph(Symbol.Read, size = 19) })
+            DropdownMenuItem({ Text("回到顶部") }, { expanded = false; journey.page(1) }, enabled = available, leadingIcon = { Glyph(Symbol.Up, size = 19) })
+            DropdownMenuItem({ Text("跳页") }, { expanded = false; dialog = Action.Page }, enabled = available, leadingIcon = { Glyph(Symbol.Grid, size = 19) })
+            DropdownMenuItem({ Text("跳楼") }, { expanded = false; dialog = Action.Floor }, enabled = available, leadingIcon = { Glyph(Symbol.List, size = 19) })
             val last = load.pages.mapNotNull { it.data.last }.distinct().singleOrNull()
             DropdownMenuItem({ Text(if (last != null && last.page >= load.pages.last().number) "直达末页" else "跳到当前末楼") },
-                { expanded = false; journey.end() }, enabled = available)
+                { expanded = false; journey.end() }, enabled = available, leadingIcon = { Glyph(Symbol.Down, size = 19) })
             if (author != null && available) DropdownMenuItem({ Text("只看楼主 · 已加载") },
-                { expanded = false; dialog = Action.Author })
-            DropdownMenuItem({ Text("图片加载") }, { expanded = false; dialog = Action.Images })
-            DropdownMenuItem({ Text("字号与行距") }, { expanded = false; dialog = Action.Typography })
+                { expanded = false; dialog = Action.Author }, leadingIcon = { Glyph(Symbol.User, size = 19) })
+            HorizontalDivider()
+            DropdownMenuItem({ Text("图片加载") }, { expanded = false; dialog = Action.Images }, leadingIcon = { Glyph(Symbol.Picture, size = 19) })
+            DropdownMenuItem({ Text("字号与行距") }, { expanded = false; dialog = Action.Typography }, leadingIcon = { Glyph(Symbol.Size, size = 19) })
             val controls = load.value?.controls
             if (reader.viewer != null && controls != null) {
                 controls.replyBoard?.let { fid -> DropdownMenuItem({ Text("回复帖子") }, {
                     expanded = false; reader.composer.open(Target(Operation.Reply, fid, topic.ref))
-                }) }
+                }, leadingIcon = { Glyph(Symbol.Chat, size = 19) }) }
                 if (controls.favorite) DropdownMenuItem({ Text("加入站内收藏") }, {
                     expanded = false; reader.composer.open(Target(Operation.Favorite, topic = topic.ref))
-                })
+                }, leadingIcon = { Glyph(Symbol.Bookmark, size = 19) })
                 if (controls.promote) DropdownMenuItem({ Text("推帖") }, {
                     expanded = false; reader.composer.open(Target(Operation.Promote, topic = topic.ref))
-                })
+                }, leadingIcon = { Glyph(Symbol.Up, size = 19) })
                 if (controls.rate) DropdownMenuItem({ Text("评分与奖励") }, {
                     expanded = false; reader.composer.open(Target(Operation.Rate, topic = topic.ref))
-                })
+                }, leadingIcon = { Glyph(Symbol.Star, size = 19) })
             }
             if (load.problem == Problem.Changed) DropdownMenuItem({ Text("更新入口") },
                 { expanded = false; reader.refreshEntry(topic) })
@@ -178,7 +179,13 @@ private fun ReadingDialog(reader: Reader, topic: Topic, save: (Appearance) -> Un
         val valid = number != null && (!page || number in known)
         AlertDialog(onDismissRequest = dismiss, title = { Text(if (page) "跳页" else "跳楼") },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(if (page) "可用页码  ${known.joinToString("、", limit = 16)}" else "只在当前主题已加载和已缓存的页面中查找。")
+                Text(if (page) "当前第 ${load.focus} 页，选择已知页码或直接输入" else "只在当前主题已加载和已缓存的页面中查找。")
+                if (page) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (candidate in known.sortedBy { kotlin.math.abs(it - load.focus) }.take(8).sorted()) {
+                        OutlinedButton({ dismiss(); journey.page(candidate) }, shape = MaterialTheme.shapes.small,
+                            contentPadding = PaddingValues(8.dp), enabled = candidate != load.focus) { Text(candidate.toString()) }
+                    }
+                }
                 OutlinedTextField(value, { value = it.filter { c -> c in '0'..'9' }.take(10) },
                     label = { Text(if (page) "页码" else "楼号") }, singleLine = true,
                     isError = value.isNotEmpty() && !valid, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
