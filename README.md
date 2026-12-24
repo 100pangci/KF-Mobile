@@ -93,7 +93,7 @@ Android 可从全屏预览或文件链接确认保存无需登录的静态图片
 
 `v1.1.0` 的 Android `versionCode` 取构建提交的完整 Git 历史计数。Release 请使用完整克隆或 CI 附带 `version-code.txt` 的源码包。运行 `./gradlew :androidApp:assembleRelease` 可生成未签名的优化包。体积对照、临时签名检查和 R8 归档见[构建记录](docs/v1.1/RELEASE.md)。
 
-需要 JDK 21、Android SDK Platform 37.1、Build Tools 37.0.0 及 Platform Tools。将 `ANDROID_HOME` 指向 SDK 根目录。新版本 Android CLI 的安装命令为 `android sdk install platforms/android-37.1`。Windows 下使用 PowerShell 运行以下命令。
+需要 JDK 21、Android SDK Platform 37.1、Build Tools 37.0.0 及 Platform Tools。将 `ANDROID_HOME` 指向 SDK 根目录。新版本 Android CLI 的安装命令为 `android sdk install platforms/android-37.1`。构建优化包时另用 `sdkmanager 'ndk;28.2.13676358'` 安装 AGP 9.5.3 默认的 NDK，以便去掉原生库的调试符号。Windows 下使用 PowerShell 运行以下命令。
 
 ```powershell
 .\gradlew.bat :shared:testAndroidHostTest :shared:compileCommonMainKotlinMetadata :androidApp:lintDebug

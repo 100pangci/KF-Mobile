@@ -38,8 +38,12 @@ def validate(apk):
         raise ValueError('Invalid Release metadata')
     with zipfile.ZipFile(apk) as z:
         for abi in ['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64']:
-            if z.getinfo(f'lib/{abi}/libsqliteJni.so').file_size <= 0:
+            library = z.read(f'lib/{abi}/libsqliteJni.so')
+            if not library.startswith(b'\x7fELF'):
                 raise ValueError('Missing SQLite library')
+            # For the bundled SQLite build this section name remains when AGP skips llvm-strip.
+            if b'\0.symtab\0' in library:
+                raise ValueError(f'Unstripped SQLite library for {abi}. Install the NDK matching the Android Gradle plugin.')
         if any(name.endswith(('.jks', '.keystore', '.env', 'mapping.txt', 'configuration.txt')) for name in z.namelist()):
             raise ValueError('Unexpected APK input')
     return int(count)

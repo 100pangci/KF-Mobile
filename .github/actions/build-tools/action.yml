@@ -31,7 +31,11 @@ runs:
         test -x "$tools/sdkmanager"
         echo "$tools" >> "$GITHUB_PATH"
         echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-        "$tools/sdkmanager" 'platform-tools' 'platforms;android-37.1' 'build-tools;37.0.0'
+        # AGP 9.5.3 looks for its default NDK even when other revisions are preinstalled.
+        # Without llvm-strip, four copies of SQLite's static symbol table ship in the APK.
+        ndk=28.2.13676358
+        "$tools/sdkmanager" 'platform-tools' 'platforms;android-37.1' 'build-tools;37.0.0' "ndk;$ndk"
         test -s "$ANDROID_HOME/platforms/android-37.1/android.jar"
         test -x "$ANDROID_HOME/build-tools/37.0.0/apksigner"
+        test -x "$ANDROID_HOME/ndk/$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
         test -x "$ANDROID_HOME/platform-tools/adb"
