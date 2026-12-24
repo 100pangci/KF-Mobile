@@ -16,7 +16,48 @@ internal const val sentBox = viewerMenu + """<a class=k_msg_tab_on href='message
     <table class=k_msg_tbl><tr><td><input name='delid[]' value=14></td><td class=tl><a href='message.php?action=readsnd&mid=14'>星空</a></td>
     <td>远山</td><td><a href='profile.php?action=show&uid=82'>小川</a></td><td>周六</td><td>否</td></tr></table></form>"""
 
+internal val emptyTracking = emptySentBox.replace("sendbox", "scout").replace("发件箱", "消息跟踪")
+internal val trackingRow = sentBox.replace("sendbox", "scout").replace("readsnd", "readscout").replace("发件箱", "消息跟踪")
+
 class AccountActionsTest {
+    @Test fun trackingNeedsOneNewOutgoingRecordAndNeverRetrievesTheBody() = runTest {
+        for (case in listOf("new", "old", "other", "duplicate", "partial", "lower", "missing")) {
+            var writes = 0
+            val before = when (case) {
+                "old" -> trackingRow
+                "lower" -> trackingRow.replace("14", "15")
+                else -> emptyTracking
+            }
+            val row = trackingRow.substringAfter("<table class=k_msg_tbl>").substringBefore("</table>")
+            val after = when (case) {
+                "missing" -> emptyTracking
+                "partial" -> trackingRow + "<div class=pages><a href='#'>2</a></div>"
+                "duplicate" -> trackingRow.replace("</table>", row.replace("14", "16") + "</table>")
+                "other" -> trackingRow.replace("小川", "其他人")
+                else -> trackingRow
+            }
+            val engine = MockEngine { req -> when (req.url.parameters["action"]) {
+                "write" -> respond(mailExample)
+                "scout" -> respond(if (writes == 0) before else after)
+                null -> {
+                    val fields = parseQueryString((req.body as FormDataContent).bytes().decodeToString())
+                    assertNull(fields["ifsave"])
+                    writes++
+                    respond("处理结束")
+                }
+                else -> fail("Unexpected detail or inbox request")
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { client ->
+                client.bindOwner(71)
+                val target = Target(Operation.Mail)
+                val form = client.prepare(target)
+                val draft = Draft(target, "星空", "周末一起出发", recipient = "小川")
+                assertEquals(if (case == "new") Receipt.Accepted else Receipt.Unknown, client.submit(form, draft, Extras()))
+                assertEquals(case == "new", form.verifiedMailbox?.first == Section.Tracking)
+                assertEquals(1, writes)
+            }
+        }
+    }
     @Test fun onlyOneVisibleAccountScopedMailNoticeProvesAcceptanceAndNeverDelivery() {
         val notice = "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功！</div></div>"
         assertEquals(Receipt.Accepted, WriteForms.receipt(Operation.Mail, viewerMenu + notice, 71))

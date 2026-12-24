@@ -150,7 +150,7 @@ class CommunityDeviceTest {
         writeMessage(reader, copy = false)
         ui.waitUntil(12_000) { reader.composer.state.value?.sending != true }
         assertEquals(listOf(false), forum.copyChoices.toList())
-        assertEquals(listOf("receivebox", "write", "submit"), actions.toList())
+        assertEquals(listOf("receivebox", "write", "scout", "submit"), actions.toList())
         assertEquals(0, forum.detailReads.get())
         assertFalse(reader.composer.state.value?.draft?.pending == true, "default mail remained pending after one accepted POST")
         assertNull(reader.composer.state.value)
@@ -158,19 +158,25 @@ class CommunityDeviceTest {
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 
-    @Test fun accountShortcutSendsExactlyOnceAndNeverOpensAMailbox() {
+    @Test fun accountShortcutVerifiesANewTrackingRowWithoutReadingAnyMessageOrSavingACopy() {
         val actions = java.util.concurrent.CopyOnWriteArrayList<String>()
         forum.mailboxFixture = { action ->
             actions += action ?: "submit"
-            if (action == "write") app.kf.site.mailExample.replace("value=小川", "") else
-                app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功！</div></div>"
+            when (action) {
+                "write" -> app.kf.site.mailExample.replace("value=小川", "")
+                "scout" -> if (forum.submissions.get() == 0) app.kf.site.emptyTracking else app.kf.site.trackingRow
+                null -> "处理结束"
+                else -> error("Unexpected mailbox request")
+            }
         }
         val reader = open()
         ui.onNodeWithText("我的").performClick()
         writeMessage(reader, copy = false)
         ui.waitUntil(12_000) { reader.composer.state.value == null }
         ui.onNodeWithText("我的社区").assertIsDisplayed()
-        assertEquals(listOf("write", "submit"), actions.toList())
+        assertEquals(listOf("write", "scout", "submit", "scout"), actions.toList())
+        assertTrue(reader.library.data.value.attempts.isEmpty())
+        assertTrue(reader.library.data.value.drafts.isEmpty())
         assertEquals(listOf(false), forum.copyChoices.toList())
     }
 

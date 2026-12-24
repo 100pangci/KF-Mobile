@@ -173,7 +173,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                     val receipt = edit.receipt
                     when (receipt) {
                         Receipt.Unknown -> {
-                            RiskLine("暂时无法确认${op.label}结果")
+                            RiskLine(if (op == Mail) "暂时无法确认私信发送结果" else "暂时无法确认${op.label}结果")
                             Text(if (op == Mail && !draft.saveCopy) "未保存发件副本，暂时无法确认是否送达。请勿重复发送。" else
                                 "论坛可能已收到这次操作。请勿重复提交，稍后可在「我的」查看。")
                             Button({ reader.review(draft) }) { Text(when {
@@ -266,8 +266,10 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                             })
                         LaunchedEffect(locked, compact) { if (compact && !locked) focus.requestFocus() }
                     }
-                    if (op == Mail) CheckRow("保存到站内发件箱", draft.saveCopy, !locked) {
-                        composer.edit(draft.copy(saveCopy = it))
+                    if (op == Mail) {
+                        CheckRow("保存到站内发件箱", draft.saveCopy, !locked) { composer.edit(draft.copy(saveCopy = it)) }
+                        if (!locked) Text(if (draft.saveCopy) "发送后核对新增副本，不打开收件箱。" else "不留副本。发送时会核对消息跟踪列表。",
+                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                     if (op.post && !compact) {
                         val show = advanced

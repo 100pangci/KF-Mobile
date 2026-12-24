@@ -197,7 +197,8 @@ class ComposerTest {
             editor.edit(note.copy(body = "新草稿")); editor.send()
             assertEquals(Problem.Storage, editor.ready().issue)
             assertEquals(note, store.records.drafts.single())
-            assertEquals(1, engine.requestHistory.size)
+            assertEquals(listOf("write", "scout"), engine.requestHistory.map { it.url.parameters["action"] })
+            assertTrue(engine.requestHistory.all { it.method == HttpMethod.Get })
             assertEquals(0, store.invalidations)
         }
     }

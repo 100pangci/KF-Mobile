@@ -341,12 +341,13 @@ internal class ForumClient(
                     return@withLock Receipt.Rejected(e.problem, if (op == Operation.Buy) "价格或购买条件已变化，未付款。" else "条件已变化，操作未发出。")
                 }
             } else prepared
-            // Only a saved sent copy can be independently verified. Never open received messages here.
-            val sentBefore = if (op == Operation.Mail && draft.saveCopy) {
-                try { sentCopies(uid).takeIf { it.complete }?.rows?.mapNotNull { it.target?.id }?.toSet() }
+            // Tracking shows outgoing records without storing a sent copy or accessing a received message.
+            val sentBefore = if (op == Operation.Mail) {
+                try { outgoing(uid, draft.saveCopy).takeIf { it.complete }?.rows?.mapNotNull { it.target?.id }?.toSet() }
                 catch (e: ForumFailure) {
                     if (e.problem == Problem.Expired) throw e
-                    return@withLock Receipt.Rejected(e.problem, "无法核实发件箱，尚未发送。请检查站点状态。")
+                    if (!draft.saveCopy && e.problem == Problem.Changed) null
+                    else return@withLock Receipt.Rejected(e.problem, "无法核对发送记录，尚未发送。请检查站点状态。")
                 }
             } else null
             val reply = op == Operation.Reply || op == Operation.Quote
@@ -397,7 +398,7 @@ internal class ForumClient(
                         currentCoroutineContext().ensureActive()
                         prepared.partial = "操作已完成，本机登录状态未能保存"
                     }
-                    Receipt.Confirmed
+                    if (op == Operation.Mail && !draft.saveCopy) Receipt.Accepted else Receipt.Confirmed
                 } else result
             } catch (e: ForumFailure) {
                 if (e.problem == Problem.Expired) throw e
@@ -406,8 +407,8 @@ internal class ForumClient(
         }
     }
 
-    private suspend fun sentCopies(uid: Long): CommunityPage {
-        val route = CommunityRoute(Section.Outbox)
+    private suspend fun outgoing(uid: Long, saved: Boolean): CommunityPage {
+        val route = CommunityRoute(if (saved) Section.Outbox else Section.Tracking)
         return request(route.address()) { CommunityPages.parse(route, it, uid) }
     }
 
@@ -474,15 +475,21 @@ internal class ForumClient(
             }
             Operation.Mail -> {
                 if (sentBefore == null || draft.recipient.isBlank() || draft.body.isBlank()) return false
-                val after = sentCopies(uid)
+                val after = outgoing(uid, draft.saveCopy)
+                val high = sentBefore.maxOrNull() ?: 0L
                 val newCopy = after.rows.singleOrNull { entry ->
-                    entry.target?.id != null && entry.target.id !in sentBefore && entry.title == draft.title &&
+                    entry.target?.id != null && entry.target.id > high && entry.title == draft.title &&
                         entry.correspondent == draft.recipient && (target.member == null || target.member.uid == entry.member?.uid)
                 }?.target ?: return false
+                if (!draft.saveCopy) {
+                    if (!after.complete || newCopy.section != Section.Message || newCopy.selector != "readscout") return false
+                    prepared.verifiedMailbox = Section.Tracking to after
+                    return true
+                }
                 if (newCopy.section != Section.Message || newCopy.selector != "readsnd") return false
                 val copy = communityPage(newCopy)
                 if (copy.title != draft.title || copy.rows.singleOrNull()?.title?.trim() != draft.body.trim()) return false
-                prepared.verifiedOutbox = after
+                prepared.verifiedMailbox = Section.Outbox to after
                 true
             }
             Operation.DeleteMail -> {

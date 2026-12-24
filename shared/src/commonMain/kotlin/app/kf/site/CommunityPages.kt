@@ -150,9 +150,13 @@ internal object CommunityPages {
     private fun messages(doc: Document, route: CommunityRoute): CommunityPage {
         val box = mailboxes.getValue(route.section)
         val table = doc.select(".k_msg_tbl").singleOrNull() ?: ForumParser.fail(doc)
+        if (table.closest(".k_msg_read_body,.k_flr,blockquote,.signature") != null || table.invisible() ||
+            table.parents().any { it.invisible() }) ForumParser.fail(doc)
         if (doc.select(".k_msg_tab_on").singleOrNull()?.attr("href")?.route("message.php")?.parameters?.get("action") != box) ForumParser.fail(doc)
         val rows = table.select("tr").mapNotNull { row ->
             val title = row.selectFirst("td.tl a[href]") ?: return@mapNotNull null
+            if (title.invisible() || title.parents().any { it.invisible() } || title.closest("table") !== table ||
+                row.select("td.tl a[href]").size != 1) ForumParser.fail(doc)
             val link = title.attr("href").route("message.php") ?: ForumParser.fail(doc)
             val action = details.getValue(route.section)
             if (!link.only("action", "mid") || link.parameters["action"] != action) ForumParser.fail(doc)

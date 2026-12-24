@@ -61,7 +61,7 @@ internal class Reader(
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
     val favoriteSync = FavoriteSync(scope, library, client, expired, ::warn)
-    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified, page, outbox ->
+    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified, page, mailbox ->
         val current = route.value
         val profile = target.operation == Operation.Profile
         if (target.operation.post || profile) home.invalidate()
@@ -80,7 +80,7 @@ internal class Reader(
             val affected = if (target.operation == Operation.Mail) setOf(Section.Outbox, Section.Tracking) else setOf(target.box)
             // Keep each mailbox's page and position. A hidden list refreshes on return only.
             (mailboxes.values + listOfNotNull(current.panel)).distinct().filter { it.route.section in affected }.forEach { frame ->
-                if (frame.route.section == Section.Outbox && frame.route.page == 1 && outbox != null) frame.replaceMailbox(outbox)
+                if (mailbox != null && frame.route.section == mailbox.first && frame.route.page == 1) frame.replaceMailbox(mailbox.second)
                 else {
                     frame.invalidateMailbox()
                     if (frame === current.panel) frame.load()

@@ -30,7 +30,7 @@ internal class Prepared internal constructor(
     var attachmentIds: List<Long> = emptyList()
     var dispatched = false
     var verifiedFavorites: CommunityPage? = null
-    var verifiedOutbox: CommunityPage? = null
+    var verifiedMailbox: Pair<Section, CommunityPage>? = null
     fun bind(client: ForumClient): Prepared {
         checkForm(issuer == null && client.viewer != null)
         issuer = client

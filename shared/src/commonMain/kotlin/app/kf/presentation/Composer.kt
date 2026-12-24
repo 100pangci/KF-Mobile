@@ -24,7 +24,7 @@ internal data class Editing(
 internal class Composer(
     private val scope: CoroutineScope, private val library: Library, private val repository: ForumRepository,
     private val client: ForumClient?, private val expired: () -> Unit, private val warn: (Problem) -> Unit,
-    private val confirmed: (Target, PostLink?, ForumPage.Reading?, CommunityPage?) -> Unit = { _, _, _, _ -> },
+    private val confirmed: (Target, PostLink?, ForumPage.Reading?, Pair<Section, CommunityPage>?) -> Unit = { _, _, _, _ -> },
 ) {
     private val current = MutableStateFlow<Editing?>(null)
     val state = current.asStateFlow()
@@ -276,12 +276,13 @@ internal class Composer(
                 if (outcome == Receipt.Moderated) feedback.value = "已提交，等待版主审核"
                 if (target.operation == Operation.Mail) feedback.value = when {
                     outcome == Receipt.Confirmed -> "已发送，副本已保存到发件箱"
+                    form.verifiedMailbox?.first == Section.Tracking -> "已找到新增的发送记录，暂时无法确认送达"
                     active.draft.saveCopy -> "论坛已受理私信，尚未确认发件副本"
                     else -> "论坛已受理私信，暂时无法确认送达"
                 }
                 if (target.operation == Operation.Buy || target.operation.writing || form.verifiedPost != null) close()
                 form.partial?.let { feedback.value = it }
-                confirmed(target, form.verifiedPost, form.verifiedPage, form.verifiedOutbox)
+                confirmed(target, form.verifiedPost, form.verifiedPage, form.verifiedMailbox)
             }
         }
     }

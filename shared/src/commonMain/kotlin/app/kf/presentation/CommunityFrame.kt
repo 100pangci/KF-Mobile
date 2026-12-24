@@ -43,7 +43,7 @@ internal class CommunityFrame(
     }
 
     fun replaceMailbox(page: CommunityPage) {
-        check(route.section == Section.Outbox && route.page == 1)
+        check(route.section in setOf(Section.Outbox, Section.Tracking) && route.page == 1)
         cancel()
         needsRefresh = false
         current.value = CommunityState(page = page, version = current.value.version + 1)
