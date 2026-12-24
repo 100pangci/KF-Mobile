@@ -77,6 +77,8 @@ Android 可从全屏预览或文件链接确认保存无需登录的静态图片
 
 在 GitHub Actions 的 CI 运行页下载 `KF-Mobile-版本-提交-debug`，解压后在同一目录执行 `sha256sum -c SHA256SUMS.txt`。内含 APK 和对应源码。CI 每次使用临时调试签名，可能无法覆盖本机开发包或上一次 CI 的安装。卸载会删除本机数据，建议使用独立模拟器，日常升级请始终使用相同密钥。详见[持续集成说明](docs/PHASE_3A.md)。
 
+日常试用可从 **Signed Android APK** 工作流下载 `KF-Mobile-版本-提交-release`。其中的 APK 使用固定签名，附有公开证书、对应源码与 SHA-256 校验表。签名不同的 Debug 安装无法直接升级到此包。请保留原设备数据，先在独立设备上试用。构建保持源码中的版本号，生成签名包不会发布 GitHub Release。详见[签名与核对方法](docs/PHASE_3A.md#android-正式签名)。
+
 需要 JDK 21、Android SDK Platform 37.1、Build Tools 37.0.0 及 Platform Tools。将 `ANDROID_HOME` 指向 SDK 根目录。新版本 Android CLI 的安装命令为 `android sdk install platforms/android-37.1`。Windows 下使用 PowerShell 运行以下命令。
 
 ```powershell

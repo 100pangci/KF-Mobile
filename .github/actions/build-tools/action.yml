@@ -20,7 +20,7 @@ runs:
         test -x gradlew
         test -f gradle/wrapper/gradle-wrapper.jar
         grep -Eq '^distributionSha256Sum=[a-f0-9]{64}$' gradle/wrapper/gradle-wrapper.properties
-        test -z "$(git ls-files -- '.env*' '*.jks' '*.keystore' 'local.properties')"
+        test -z "$(git ls-files -- '.env*' '*.jks' '*.keystore' '*.p12' '*.pfx' 'local.properties')"
         version=$(sed -n 's/^ *versionName = "\([0-9A-Za-z.-]*\)"/\1/p' androidApp/build.gradle.kts)
         test -n "$version"
         echo "id=$version-$(git rev-parse --short=10 HEAD)" >> "$GITHUB_OUTPUT"

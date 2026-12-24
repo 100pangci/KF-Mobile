@@ -1,0 +1,142 @@
+name: Signed Android APK
+on:
+  workflow_dispatch:
+  # Until the workflow reaches main, the owner can request a build on the development branch.
+  push:
+    branches: [feature/native-community]
+
+permissions:
+  contents: read
+concurrency:
+  group: android-signing-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  assemble:
+    if: >-
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/native-community') &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[sign-apk] ')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      bundle: ${{ steps.stage.outputs.bundle }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-tools
+      - name: Build unsigned Release and matching source
+        id: stage
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon -Pkotlin.compiler.execution.strategy=in-process :androidApp:assembleRelease
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir staging
+          cp androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk staging/unsigned.apk
+          git archive --format=zip -o staging/source.zip HEAD
+          cd staging
+          sha256sum unsigned.apk source.zip > SHA256SUMS.txt
+          echo "bundle=unsigned-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.stage.outputs.bundle }}
+          path: staging/*
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign:
+    needs: assemble
+    if: github.triggering_actor == github.repository_owner
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: android-signing
+    # This fresh runner does not check out the repo, execute Gradle or restore caches.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.assemble.outputs.bundle }}
+          path: staging
+          digest-mismatch: error
+      - name: Validate the build before opening the keystore
+        id: check
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          if [[ ! -x "$tools/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;37.0.0'
+          fi
+          echo "TOOLS=$tools" >> "$GITHUB_ENV"
+          (cd staging && sha256sum --check --strict SHA256SUMS.txt)
+          python3 -I - <<'PY'
+          import os, zipfile
+          with zipfile.ZipFile('staging/source.zip') as source:
+              if source.comment.decode('ascii') != os.environ['GITHUB_SHA']:
+                  raise SystemExit('Source revision mismatch')
+          PY
+          "$tools/zipalign" -c -P 16 4 staging/unsigned.apk
+          "$tools/aapt2" dump badging staging/unsigned.apk > "$RUNNER_TEMP/apk.txt"
+          grep -Fq "package: name='app.kf.mobile' " "$RUNNER_TEMP/apk.txt"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/apk.txt"; then exit 1; fi
+          version=$(sed -n "s/^package: .* versionName='\([a-zA-Z0-9.-]*\)'.*/\1/p" "$RUNNER_TEMP/apk.txt")
+          [[ "$version" =~ ^[a-zA-Z0-9.-]+$ ]]
+          name="KF-Mobile-$version-${GITHUB_SHA:0:10}"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          mkdir dist
+          mv staging/source.zip "dist/$name-source.zip"
+      - name: Sign with the dedicated Actions copy
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          [[ -n "$KEYSTORE_BASE64" && -n "$KEYSTORE_PASSWORD" && "$EXPECTED_CERT" =~ ^[a-f0-9]{64}$ ]]
+          key=$(mktemp "$RUNNER_TEMP/kf-signing.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset KEYSTORE_BASE64
+          keytool -exportcert -storetype PKCS12 -keystore "$key" -alias kf-mobile \
+            -storepass:env KEYSTORE_PASSWORD -file dist/signer.cer
+          printf '%s  dist/signer.cer\n' "$EXPECTED_CERT" | sha256sum --check --strict
+          "$TOOLS/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias kf-mobile \
+            --ks-pass env:KEYSTORE_PASSWORD --v4-signing-enabled false \
+            --out "dist/$NAME-release.apk" --in staging/unsigned.apk
+          unset KEYSTORE_PASSWORD
+      - name: Verify the signer, signature schemes and alignment
+        env:
+          EXPECTED_CERT: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          cd dist
+          apk="$NAME-release.apk"
+          "$TOOLS/zipalign" -c -P 16 4 "$apk"
+          report="$RUNNER_TEMP/verification.txt"
+          "$TOOLS/apksigner" verify --verbose --print-certs "$apk" | tee "$report"
+          grep -Fxq 'Number of signers: 1' "$report"
+          grep -Eq '^Verified using v2 scheme .*: true$' "$report"
+          grep -Eq '^Verified using v3 scheme .*: true$' "$report"
+          grep -Eq "^(V3\.0 Signer:|Signer #1) certificate SHA-256 digest: $EXPECTED_CERT$" "$report"
+          sha256sum "$apk" "$NAME-source.zip" signer.cer > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          sed 's/^/    /' SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.check.outputs.name }}-release
+          path: |
+            dist/*-release.apk
+            dist/*-source.zip
+            dist/signer.cer
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
