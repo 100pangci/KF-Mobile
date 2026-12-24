@@ -62,9 +62,16 @@ class CommunityDeviceTest {
 
     @Test fun unopenedPrivateMessageRequiresConfirmationAndReturnsToSameMailbox() {
         val reader = open()
-        ui.onNodeWithText("我的").performClick()
-        ui.onNodeWithText("收件箱").performClick(); panel(reader, Section.Inbox)
+        ui.onNodeWithText("消息").performClick(); panel(reader, Section.Inbox)
+        ui.onNodeWithText("收件箱").assertIsSelected()
         val inbox = reader.navigation.value.panel
+        ui.onNodeWithText("发件箱").performClick(); panel(reader, Section.Outbox)
+        ui.onNodeWithText("发件箱里还没有副本").assertIsDisplayed()
+        ui.onNodeWithText("我的").performClick()
+        ui.onNodeWithText("消息").performClick(); panel(reader, Section.Outbox)
+        ui.onNodeWithText("收件箱").performClick(); panel(reader, Section.Inbox)
+        assertSame(inbox, reader.navigation.value.panel)
+        assertEquals(0, forum.detailReads.get())
         ui.onNodeWithText("周六观星的集合时间").performClick()
         ui.onNodeWithText("取消").performClick()
         assertEquals(0, forum.detailReads.get())
@@ -157,13 +164,34 @@ class CommunityDeviceTest {
     @Test fun smileySelectionInsertsTheServerKeyAndNeverSendsTheDraft() {
         val reader = open()
         ui.runOnIdle { reader.composer.open(Target(Operation.New, board = 1)) }; editor(reader)
-        ui.onNodeWithText("表情").performClick()
+        ui.onNodeWithContentDescription("表情").performClick()
         ui.waitUntil(12_000) { ui.onAllNodesWithContentDescription("插入表情 10").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("插入表情 10").performClick()
         ui.waitForIdle()
         assertEquals(" [s:10] ", reader.composer.state.value?.draft?.body)
         assertFalse(images.receivedCredentials)
         assertEquals(0, forum.submissions.get())
+    }
+
+    @Test fun switchingReplyModesKeepsTheSelectionAndNeverSubmits() {
+        val reader = open()
+        ui.runOnIdle { reader.composer.open(Target(Operation.Reply, 1, TopicRef(4, "media"))) }; editor(reader)
+        val body = ui.onNodeWithText("正文")
+        body.performTextInput("晚风和星星")
+        body.performTextInputSelection(androidx.compose.ui.text.TextRange(3, 5))
+        ui.onNodeWithContentDescription("完整编辑").performClick()
+        ui.onNodeWithText("预览").performClick()
+        ui.onNodeWithText("继续编辑").performClick()
+        ui.onNodeWithContentDescription("粗体").performClick()
+        assertEquals("晚风和[b]星星[/b]", reader.composer.state.value?.draft?.body)
+        ui.onNodeWithContentDescription("快捷回复模式").performClick()
+        ui.onNodeWithText("晚风和[b]星星[/b]").assertExists()
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, forum.submissions.get())
+        ui.runOnIdle { reader.composer.close() }
+        ui.waitUntil(8_000) { reader.composer.state.value == null }
+        assertEquals("晚风和[b]星星[/b]", reader.library.data.value.drafts.single().body)
     }
 
     @Test fun restoringTwoAttachmentsRequiresBothSelectionsOrExplicitRemoval() {

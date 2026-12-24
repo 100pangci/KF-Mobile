@@ -56,18 +56,23 @@ private val tools = listOf("粗体" to "b", "斜体" to "i", "下划线" to "u",
     "图片" to "img", "代码" to "code", "删除线" to "strike", "居中" to "align=center", "列表" to "list",
     "出售" to "sell", "等级限制" to "hide", "字号" to "size", "文字颜色" to "color", "背景色" to "backcolor", "水平线" to "hr")
 private val palette = listOf("000000", "555555", "FFFFFF", "FF0000", "FF6600", "FFCC00", "008000", "008080", "0000FF", "800080")
+private val marks = mapOf("b" to Symbol.Bold, "i" to Symbol.Italic, "u" to Symbol.Underline, "quote" to Symbol.Quote,
+    "url" to Symbol.Link, "img" to Symbol.Picture, "code" to Symbol.Code, "strike" to Symbol.Strike, "align=center" to Symbol.Center,
+    "list" to Symbol.List, "sell" to Symbol.Coin, "hide" to Symbol.Lock, "size" to Symbol.Size, "color" to Symbol.Color,
+    "backcolor" to Symbol.Paint, "hr" to Symbol.Minus)
 
 @Composable
-internal fun EditorTools(reader: Reader, enabled: Boolean, faces: Boolean, insert: (String) -> Unit) {
+internal fun EditorTools(reader: Reader, faces: Boolean, attach: (() -> Unit)?, insert: (String) -> Unit) {
     var group by remember { mutableStateOf<String?>(null) }
-    Row(Modifier.horizontalScroll(rememberScrollState())) {
-        if (faces) TextButton({ group = "faces" }, enabled = enabled) { Text("表情") }
-        for ((label, tag) in tools) TextButton({
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp, vertical = 3.dp)) {
+        if (faces) IconButton({ group = "faces" }) { Glyph(Symbol.Smile, "表情", 22, MaterialTheme.colorScheme.primary) }
+        if (attach != null) IconButton(attach) { Glyph(Symbol.Attach, "管理附件", 20) }
+        for ((label, tag) in tools) IconButton({
             if (tag in listOf("size", "color", "backcolor")) group = tag else insert(tag)
-        }, enabled = enabled) { Text(label) }
+        }) { Glyph(marks.getValue(tag), label, 20, if (tag == "sell" || tag == "hide") MaterialTheme.colorScheme.warning else MaterialTheme.colorScheme.onSurface) }
     }
     val tag = group ?: return
-    fun choose(value: String) { group = null; if (enabled) insert(value) }
+    fun choose(value: String) { group = null; insert(value) }
     AlertDialog({ group = null }, title = { Text(tools.firstOrNull { it.second == tag }?.first ?: "站内表情") }, text = {
         if (tag == "faces") FaceGrid(reader) { choose("s:$it") }
         else FlowRow(Modifier.verticalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
