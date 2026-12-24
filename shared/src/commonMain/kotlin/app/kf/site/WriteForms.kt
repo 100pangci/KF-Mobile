@@ -240,8 +240,9 @@ internal object WriteForms {
         }
     }
 
-    fun prepare(target: Target, html: String, uid: Long): Prepared {
-        val doc = verifiedDocument(html, uid)
+    fun prepare(target: Target, html: String, uid: Long): Prepared = prepare(target, verifiedDocument(html, uid), uid, html)
+
+    fun prepare(target: Target, doc: Document, uid: Long, html: String): Prepared {
         val source = source(target)
         val op = target.operation
         val blank = Draft(target)
@@ -350,8 +351,11 @@ internal object WriteForms {
         }
         if (op == Search) {
             val f = doc.form("search.php") { if (target.board == null) it.closest(".k_thhead_search") == null else it.closest(".k_thhead_search") != null }
+            checkForm(!f.invisible() && f.parents().none { it.invisible() } && f.closest("blockquote,.signature,.k_tt_box") == null)
             f.requireFreeSearch()
             f.closest(".k_thhead_search")?.requireFreeSearch()
+            doc.select(".k_msgbox_txt,.k_search_tip,.k_search_cost").filter { it.closest("blockquote,.k_flr,.rightboxa") == null }
+                .forEach { it.requireFreeSearch() }
             val fields = f.preserved(setOf("step", "method", "sch_area", "s_type", "f_fid", "orderway", "asc", "submit"))
             checkForm(fields["step"] == "2" && fields["f_fid"] == (target.board?.toString() ?: "all"))
             f.field("keyword"); f.field("pwuser")

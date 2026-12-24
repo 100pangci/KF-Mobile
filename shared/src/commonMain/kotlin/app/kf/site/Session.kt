@@ -1,6 +1,7 @@
 package app.kf.site
 
 import io.ktor.http.parseServerSetCookieHeader
+import app.kf.domain.Target
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -15,6 +16,17 @@ internal class Session(private val clock: Clock = Clock.System, private val paus
     private val entries = mutableMapOf<String, Value>()
     private val now get() = clock.now().toEpochMilliseconds()
     private var lastRequest: TimeSource.Monotonic.ValueTimeMark? = null
+    // The login client hands the session to the reader. Only a short-lived, single-use
+    // form crosses that boundary. It is never included in encode().
+    private var searchForm: Pair<Long, Prepared>? = null
+
+    fun rememberSearch(uid: Long, form: Prepared?) { searchForm = form?.let { uid to it } }
+
+    fun takeSearch(uid: Long, target: Target): Prepared? {
+        val (account, form) = searchForm ?: return null
+        searchForm = null
+        return form.takeIf { account == uid && !it.refreshNeeded() && it.defaults.draft.target == target }
+    }
 
     // Authentication, browsing and cache replacement may use different clients in one session.
     suspend fun awaitRequestSlot() {
@@ -41,6 +53,7 @@ internal class Session(private val clock: Clock = Clock.System, private val paus
         .encodeToByteArray()
 
     fun restore(bytes: ByteArray) {
+        searchForm = null
         entries.clear()
         entries.putAll(Json.decodeFromString<Map<String, Value>>(bytes.decodeToString()))
     }

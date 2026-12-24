@@ -85,7 +85,7 @@ internal class ForumClient(
                 if (query.member == null && query.keyword.isBlank() && query.author.isBlank() ||
                     query.keyword.length > 120 || query.author.length > 100) throw ForumFailure(Problem.SearchInvalid)
                 val target = query.member?.let { Target(Operation.ByMember, member = it) } ?: Target(Operation.Search, board = query.board)
-                val form = try { fetchForm(target, uid) } catch (e: ForumFailure) { throttled(e) }
+                val form = try { session.takeSearch(uid, target) ?: fetchForm(target, uid) } catch (e: ForumFailure) { throttled(e) }
                 source = form.source
                 form.consume(Draft(target, title = query.keyword, recipient = query.author), Extras())
             } else {
@@ -119,6 +119,7 @@ internal class ForumClient(
 
     fun bindOwner(uid: Long?) {
         if (owner != uid) {
+            owner?.let { session.rememberSearch(it, null) }
             searches.clear()
             bookmark = null
             icons = null
@@ -191,24 +192,32 @@ internal class ForumClient(
         access.withLock { authenticatedHome() }
     }
 
+    private fun controls(key: PageKey, html: String): (com.fleeksoft.ksoup.nodes.Document, Long) -> Unit = { doc, uid ->
+        if (owner == uid) {
+            fun form(target: Target) = try { WriteForms.prepare(target, doc, uid, html) } catch (_: ForumFailure) { null }
+            when (key) {
+                PageKey.Home, is PageKey.Listing -> {
+                    val target = Target(Operation.Search, board = (key as? PageKey.Listing)?.boardId)
+                    session.rememberSearch(uid, if (doc.selectFirst("form[action*=search.php]") == null) null else form(target))
+                }
+                is PageKey.Read -> if (doc.selectFirst(".k_head_acts") != null) {
+                    bookmark = form(Target(Operation.Favorite, topic = key.topic, page = key.page))?.bind(this@ForumClient)
+                }
+            }
+        }
+    }
+
     private suspend fun authenticatedHome(): Login = request(INDEX) { html ->
-        val page = ForumParser.parse(PageKey.Home, html) { owner = it }
+        val page = ForumParser.parse(PageKey.Home, html, controls(PageKey.Home, html)) { owner = it }
         Login(page as ForumPage.Home, owner)
     }
 
     suspend fun fetch(key: PageKey): ForumPage = withContext(Dispatchers.Default) {
         access.withLock {
             val page = request(key.address()) { html ->
-                ForumParser.parse(key, html) { observed ->
+                ForumParser.parse(key, html, controls(key, html)) { observed ->
                     if (owner != null && observed != null && observed != owner) throw ForumFailure(Problem.Expired)
                     if (owner != null && observed == null && key == PageKey.Home) throw ForumFailure(Problem.Changed)
-                }.also { page ->
-                    val uid = owner
-                    if (key is PageKey.Read && page is ForumPage.Reading && page.controls.favorite && uid != null) {
-                        val target = Target(Operation.Favorite, topic = key.topic, page = key.page)
-                        bookmark = try { WriteForms.prepare(target, html, uid).bind(this@ForumClient) }
-                        catch (_: ForumFailure) { null }
-                    }
                 }
             }
             persist(session.encode())

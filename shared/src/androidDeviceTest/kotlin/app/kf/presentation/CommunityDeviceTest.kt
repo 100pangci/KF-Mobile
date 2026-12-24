@@ -85,6 +85,7 @@ class CommunityDeviceTest {
         ui.onAllNodes(hasSetTextAction())[0].performImeAction()
         panel(reader, Section.Results)
         ui.onNode(isDialog()).assertDoesNotExist()
+        assertEquals(1, forum.homeRequests.get(), "use the search form from the authenticated homepage")
         assertEquals(1, forum.submissions.get())
         assertEquals(0, forum.resultPages.get())
         ui.onNodeWithText("加载第 2 页").performClick()

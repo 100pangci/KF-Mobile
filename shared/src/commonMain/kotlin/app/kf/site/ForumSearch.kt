@@ -11,7 +11,7 @@ private val retryDelay = Regex("([0-9]{1,5})\\s*秒")
 internal fun Element.requireFreeSearch() {
     val text = text() + " " + attr("title") + " " + attr("onsubmit") + " " + attr("onclick") +
         select("[title],[onclick],input[type=submit]").joinToString { it.attr("title") + it.attr("onclick") + it.attr("value") }
-    if (searchCharge.containsMatchIn(text.replace("不收费", "").replace("免费", "")) ||
+    if (hasAttr("data-cost") || hasAttr("data-price") || searchCharge.containsMatchIn(text.replace("不收费", "").replace("免费", "")) ||
         selectFirst("[data-price],[data-cost],input[name=price],input[name=cost],input[name=fee]") != null) throw ForumFailure(Problem.SearchFee)
 }
 
@@ -38,6 +38,7 @@ internal fun searchResults(doc: Document, page: Int, previous: String?, issue: (
     val notices = doc.select(".k_msgbox .k_msgbox_txt").filter { it.closest(".k_flr,.rightboxa,.k_msg_read_body") == null }
     // Fee warnings can also mention the keyword, a cooldown or an empty result.
     notices.forEach { it.requireFreeSearch() }
+    if (notices.size > 1) throw ForumFailure(Problem.Changed)
     val message = notices.singleOrNull()?.text()?.trim()?.trimEnd('。', '！', '!', '.')
     if (message != null) {
         when {
@@ -49,7 +50,9 @@ internal fun searchResults(doc: Document, page: Int, previous: String?, issue: (
             else -> ForumParser.fail(doc)
         }
     }
-    val tables = doc.select("table.thread1,.k_thlist").filter { it.closest(".k_flr,.rightboxa,.k_msg_read_body") == null }
+    fun visible(element: Element) = element.closest(".k_flr,.rightboxa,.k_msg_read_body,blockquote,.signature") == null &&
+        !element.invisible() && element.parents().none { it.invisible() }
+    val tables = doc.select("table.thread1,.k_thlist").filter(::visible)
     if (tables.isEmpty()) return null
     val rows = tables.flatMap { table ->
         if (table.hasClass("thread1")) table.select("tr").mapNotNull { row ->
@@ -57,6 +60,7 @@ internal fun searchResults(doc: Document, page: Int, previous: String?, issue: (
             row.selectFirst("td")?.select("a[href]")?.singleOrNull { it.attr("href").route("read.php") != null }
         } else table.select("a.k_tt[href]")
     }.mapNotNull { link ->
+        if (!visible(link)) return@mapNotNull null
         val url = link.attr("href").route("read.php") ?: return@mapNotNull null
         if (!url.only("tid", "sf", "fid", "spid", "keyword")) return@mapNotNull null
         val ref = url.topicRef() ?: return@mapNotNull null
@@ -72,9 +76,9 @@ internal fun searchResults(doc: Document, page: Int, previous: String?, issue: (
             reply = url.number("spid")?.let { PostId.Reply(it) })
     }.distinctBy { it.topic?.ref?.id to it.reply }
     if (rows.isEmpty() && tables.none { it.text().trim() in listOf("没有符合条件的主题", "未找到相关主题") }) return null
-    val bars = doc.select(".pages").filter { it.closest(".k_flr,.rightboxa,.k_msg_read_body,.k_tt_box") == null }
+    val bars = doc.select(".pages").filter { visible(it) && it.closest(".k_tt_box") == null }
     bars.forEach { it.requireFreeSearch() }
-    val next = bars.flatMap { it.select("a[href]") }
+    val next = bars.flatMap { it.select("a[href]") }.filter(::visible)
         .mapNotNull { it.attr("href").resultAddress(page + 1, previous) }.distinct().singleOrNull()
     return CommunityPage(rows = rows, searchNext = next?.let { issue(page + 1, it) })
 }

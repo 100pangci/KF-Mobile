@@ -44,7 +44,8 @@ internal object ForumParser {
             doc.select("a[href]").none { it.attr("href").route("index.php") != null }) fail(doc, Problem.Login)
     }
 
-    fun parse(key: PageKey, html: String, checkOwner: (Long?) -> Unit = {}): ForumPage {
+    fun parse(key: PageKey, html: String, onDocument: ((Document, Long) -> Unit)? = null,
+              checkOwner: (Long?) -> Unit = {}): ForumPage {
         val doc = Ksoup.parse(html)
         if (doc.select(loginForm).any { it.closest(".k_flr_body") == null }) fail(doc, Problem.Expired)
         val page = when (key) {
@@ -52,7 +53,9 @@ internal object ForumParser {
             is PageKey.Listing -> listing(doc, key)
             is PageKey.Read -> reading(doc, key)
         }
-        checkOwner(owner(doc))
+        val viewer = owner(doc)
+        checkOwner(viewer)
+        if (viewer != null) onDocument?.invoke(doc, viewer)
         return page
     }
 
