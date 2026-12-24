@@ -313,10 +313,50 @@ class ComposerTest {
             editor.open(target); editor.ready(); editor.edit(note); editor.send()
             editor.state.first { it == null }
             assertTrue(editor.message.value.orEmpty().contains("受理"))
+            assertTrue(editor.message.value.orEmpty().contains("本机操作记录未更新"))
             assertTrue(store.records.drafts.isEmpty())
             store.full = false
             editor.open(target); assertTrue(editor.ready().draft.pending); editor.send()
             assertEquals(1, sent)
+        }
+    }
+
+    @Test fun paidReceiptSurvivesFailedReadRestartAndDoubleTapWithoutRepaying() = runTest {
+        val target = Target(Operation.Buy, topic = TopicRef(2, "abc"), post = PostId.Original, floor = 0)
+        val store = Store()
+        var payments = 0
+        var available = false
+        val engine = MockEngine { req -> when (req.url.encodedPath) {
+            "/hack.php" -> respond(bankExample)
+            "/read.php" -> when {
+                payments == 0 -> respond(buyExample)
+                available -> respond(buyExample.substringBefore("<input type=button") + "</legend>路线已解锁</fieldset></div></div>")
+                else -> throw IOException("simulated interruption")
+            }
+            "/job.php" -> {
+                payments++
+                assertEquals(10, store.records.attempts.single().price)
+                respond(viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>购买成功！</div></div>")
+            }
+            else -> fail()
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val editor = backgroundScope.editor(store, api)
+            editor.open(target); editor.ready(); editor.send(true); editor.send(true)
+            assertEquals(Receipt.Paid, editor.ready().receipt)
+            assertTrue(store.records.attempts.single().paid)
+            assertTrue(store.records.drafts.isEmpty())
+            editor.close()
+            val next = backgroundScope.editor(store, api)
+            next.open(target); assertEquals(Receipt.Paid, next.ready().receipt)
+            next.send(true)
+            available = true
+            next.checkPurchase(); next.checkPurchase()
+            next.state.first { it == null }
+            assertEquals(1, payments)
+            assertTrue(store.records.attempts.isEmpty())
+            assertEquals(5, engine.requestHistory.count { it.url.encodedPath == "/read.php" })
         }
     }
 }

@@ -415,7 +415,7 @@ internal class ForumClient(
                 if (verified) {
                     try { persist(session.encode()) } catch (e: Exception) {
                         currentCoroutineContext().ensureActive()
-                        prepared.partial = "操作已完成，本机登录状态未能保存"
+                        prepared.partial = (prepared.partial ?: "操作已完成") + "。本机登录状态未能保存"
                     }
                     if (op == Operation.Mail && !draft.saveCopy) Receipt.Accepted else Receipt.Confirmed
                 } else result

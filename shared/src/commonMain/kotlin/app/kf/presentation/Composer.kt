@@ -198,8 +198,16 @@ internal class Composer(
                 if (token != generation) return@launch
                 if (unlocked == null) { current.value = active.copy(loading = false); return@launch }
                 current.value = active.copy(sending = true)
-                try { repository.invalidate(target, unlocked) } catch (e: Exception) { warn(e.problem()) }
-                try { library.finish(attempt) } catch (e: Exception) { warn(e.problem()) }
+                val failures = mutableListOf<String>()
+                try { repository.invalidate(target, unlocked) } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    failures += "正文未缓存"
+                }
+                try { library.finish(attempt) } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    failures += "付款记录未更新"
+                }
+                if (failures.isNotEmpty()) feedback.value = "本楼已解锁，本机${failures.joinToString("、")}。请勿重复购买。"
                 current.value = null
                 confirmed(target, null, unlocked, null)
             } catch (e: Exception) {
@@ -238,6 +246,7 @@ internal class Composer(
         scope.launch {
             val attempt = Attempt(Uuid.random().toString(), target, active.draft.takeIf { target.operation.writing },
                 price = form.defaults.price, packet = active.extras.packet.isNotBlank())
+            val localIssues = mutableListOf<String>()
             val outcome = try {
                 val extras = active.extras.copy(accepted = accepted)
                 api.submit(form, active.draft, extras) { library.begin(attempt, active.draft) }
@@ -252,8 +261,8 @@ internal class Composer(
             }
             if (outcome !is Receipt.Rejected && (target.operation.post || target.operation in setOf(Operation.Profile, Operation.Buy))) {
                 try { repository.invalidate(target, form.verifiedPage) } catch (e: Exception) {
-                    warn(e.problem())
-                    if (form.verifiedPage != null) feedback.value = "操作已完成，本机未能缓存最新内容"
+                    currentCoroutineContext().ensureActive()
+                    localIssues += "本机缓存未更新"
                 }
             }
             val complete = outcome == Receipt.Confirmed || outcome == Receipt.Accepted || outcome == Receipt.Moderated
@@ -266,10 +275,14 @@ internal class Composer(
                     if (!form.dispatched) library.saveDraft(active.draft)
                     saved = true
                 }
-            } catch (e: Exception) { warn(e.problem()) }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                localIssues += if (outcome is Receipt.Rejected && target.operation.writing) "本机草稿未恢复" else "本机操作记录未更新"
+            }
             current.value = active.copy(receipt = outcome,
                 extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,
-                draft = active.draft.copy(pending = pending), saved = pending || saved, saveIssue = false,
+                draft = active.draft.copy(pending = pending), saved = pending || saved,
+                saveIssue = outcome is Receipt.Rejected && target.operation.writing && !saved,
                 attempt = if (pending) attempt.copy(paid = outcome == Receipt.Paid) else null)
             if (complete) {
                 changed = false
@@ -281,9 +294,16 @@ internal class Composer(
                     else -> "论坛已受理私信，暂时无法确认送达"
                 }
                 if (target.operation == Operation.Buy || target.operation.writing || form.verifiedPost != null) close()
-                form.partial?.let { feedback.value = it }
+                val status = form.partial ?: when {
+                    target.operation == Operation.Mail || outcome == Receipt.Moderated -> feedback.value
+                    target.operation == Operation.Buy -> "本楼已解锁"
+                    target.operation.post -> "正文已发表"
+                    else -> "操作已完成"
+                }
+                if (localIssues.isNotEmpty()) feedback.value = "$status。${localIssues.joinToString("、")}，请勿重复提交。"
+                else if (form.partial != null) feedback.value = form.partial
                 confirmed(target, form.verifiedPost, form.verifiedPage, form.verifiedMailbox)
-            }
+            } else if (localIssues.isNotEmpty()) feedback.value = localIssues.joinToString("、")
         }
     }
 }
