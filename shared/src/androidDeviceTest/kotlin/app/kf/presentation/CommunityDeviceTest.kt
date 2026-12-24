@@ -215,6 +215,20 @@ class CommunityDeviceTest {
         assertEquals("晚风和[b]星星[/b]", reader.library.data.value.drafts.single().body)
     }
 
+    @Test fun restoredKeywordsAreVisibleEvenAfterFoldingAndBeforeConsent() {
+        val reader = open()
+        val target = Target(Operation.New, board = 1)
+        runBlocking { reader.library.saveDraft(Draft(target, "星空", "周末一起去拍流星雨", category = "2", keywords = "星空,远山")) }
+        ui.runOnIdle { reader.composer.open(target) }; editor(reader)
+        ui.onNodeWithText("星空,远山").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithContentDescription("收起高级选项").performScrollTo().performClick()
+        ui.onNodeWithText("可能通知用户 · 星空,远山").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("关键词可能通知用户 · 星空,远山").assertIsDisplayed()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, forum.submissions.get())
+    }
+
     @Test fun restoringTwoAttachmentsRequiresBothSelectionsOrExplicitRemoval() {
         val reader = open { avatar, receive ->
             assertFalse(avatar)

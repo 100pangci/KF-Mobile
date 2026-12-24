@@ -7,6 +7,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.edit
 import app.kf.presentation.ForumModel
 
@@ -50,7 +51,8 @@ fun AndroidKfApp(
             context.startActivity(Intent.createChooser(intent, "分享本楼文字"))
         }
     }
-    CompositionLocalProvider(LocalShare provides share) { WithAttachmentPicker {
+    val dialog = remember { DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false) }
+    CompositionLocalProvider(LocalShare provides share, LocalEditorDialog provides dialog) { WithAttachmentPicker {
         KfApp(model, palette, appearance, { appearance = it; store.write(it) }, Build.VERSION.SDK_INT >= 31, handleBack)
     } }
 }

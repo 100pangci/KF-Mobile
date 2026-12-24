@@ -36,6 +36,9 @@ import coil3.request.ImageRequest
 import androidx.compose.ui.graphics.RectangleShape
 
 internal val LocalPicker = staticCompositionLocalOf<((Boolean, (Upload?) -> Unit) -> Unit)?> { null }
+internal val LocalEditorDialog = staticCompositionLocalOf {
+    DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+}
 
 @Composable
 internal fun EditorScreen(reader: Reader, edit: Editing) {
@@ -53,9 +56,12 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
     val reply = op == Reply || op == Quote
     var full by rememberSaveable { mutableStateOf(!reply) }
     var advanced by rememberSaveable { mutableStateOf(false) }
+    val hasKeywords = draft.keywords.isNotBlank()
+    val hasPacket = extras.packetEnabled || extras.packet.isNotBlank() || extras.count.isNotBlank()
+    LaunchedEffect(hasKeywords, hasPacket) { if (hasKeywords || hasPacket) advanced = true }
     var attachments by rememberSaveable { mutableStateOf(false) }
-    val quickAllowed = reply && !draft.pending && edit.receipt == null && draft.files == 0 && !extras.packetEnabled &&
-        extras.packet.isBlank() && draft.resource == null && draft.keywords.isBlank() && form?.categories.isNullOrEmpty()
+    val quickAllowed = reply && !draft.pending && edit.receipt == null && draft.files == 0 && !hasPacket &&
+        draft.resource == null && !hasKeywords && draft.title.isBlank() && form?.categories.isNullOrEmpty()
     val compact = !full && !preview && quickAllowed
     LaunchedEffect(quickAllowed) { if (!quickAllowed) full = true }
     val focus = remember { FocusRequester() }
@@ -85,7 +91,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
         }
     }
     fun close() { if (preview) preview = false else composer.close() }
-    Dialog(::close, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false)) {
+    Dialog(::close, properties = LocalEditorDialog.current) {
         val colors = MaterialTheme.colorScheme
         Box(Modifier.fillMaxSize().background(if (compact) androidx.compose.ui.graphics.Color.Transparent else colors.surface)
             .safeDrawingPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
@@ -230,7 +236,13 @@ internal fun EditorScreen(reader: Reader, edit: Editing) {
                         val show = advanced
                         Row(Modifier.fillMaxWidth().clickable { advanced = !show }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                             Glyph(Symbol.Tags, size = 19, tint = colors.secondary)
-                            Text(if (form?.packet == true) "关键词、提醒与红包" else "关键词与提醒", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.titleSmall)
+                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                Text(if (form?.packet == true) "关键词、提醒与红包" else "关键词与提醒", style = MaterialTheme.typography.titleSmall)
+                                if (!show && hasKeywords) Text("可能通知用户 · ${draft.keywords}", style = MaterialTheme.typography.bodySmall,
+                                    color = colors.warning, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (!show && hasPacket) Text("红包 · ${extras.packet.ifBlank { "待填写" }} 贡献，${extras.count.ifBlank { "待填写" }} 个",
+                                    style = MaterialTheme.typography.bodySmall, color = colors.error)
+                            }
                             Glyph(if (show) Symbol.Up else Symbol.Down, if (show) "收起高级选项" else "展开高级选项", 18)
                         }
                     }
@@ -360,7 +372,8 @@ private fun Editing.validation(): String? {
         op == Allocate -> defaults.pointsError(extras.points)
         op == Mail && (draft.recipient.isBlank() || draft.recipient.length > 100) -> "请填写收件人，最多 100 个字符"
         op == Mail && draft.title.length > 75 -> "私信标题最多 75 个字符"
-        op in setOf(Mail, New, Folder) && draft.title.isBlank() -> "请填写标题或分类名"
+        op == Folder && draft.title.isBlank() -> "请填写分类名"
+        op in setOf(Mail, New) && draft.title.isBlank() -> "请填写标题"
         op.writing && draft.body.isBlank() -> "请填写内容"
         op.post && (draft.keywords.length > 75 || draft.keywords.split(',').filter(String::isNotBlank).let { words ->
             words.size > 5 || words.any { it.encodeToByteArray().size > 16 }
