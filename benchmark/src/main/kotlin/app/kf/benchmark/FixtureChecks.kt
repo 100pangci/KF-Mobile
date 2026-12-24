@@ -52,8 +52,10 @@ class FixtureChecks {
             device.library()
             device.requireNode(By.text("我的收藏"))
             device.requireNode(By.text(TITLE))
+            val sync = device.hasObject(By.desc("同步收藏"))
+            if (sync) device.requireNode(By.textContains("合并到论坛"))
             val (pages, calls, saved) = device.stats()
-            check(pages == 0 && saved == 1 && calls == 0)
+            check(pages == 0 && saved == 1 && calls == if (sync) 1 else 0)
         }
     }
 

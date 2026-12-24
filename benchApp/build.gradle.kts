@@ -119,6 +119,7 @@ dependencies {
     implementation(libs.ksoup)
     implementation(libs.sqlite)
     implementation(libs.coil.base)
+    if (!legacy && !pinnedReader) implementation(libs.coil.gif)
     implementation(libs.coil.compose)
     implementation(libs.coil.network)
 }

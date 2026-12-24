@@ -18,6 +18,11 @@ internal fun localClient() = HttpClient(MockEngine { request ->
         return@MockEngine respond("", HttpStatusCode.Unauthorized)
     }
     when (request.url.encodedPath) {
+        "/profile.php" -> {
+            check(request.method == HttpMethod.Get && request.url.parameters["action"] == "favor")
+            respond("""<div class=topmenuo><a href='profile.php?action=show&amp;uid=71'>我的资料</a></div>
+                <div class=k_fav><div class=k_fav_sub>收藏主题 0 篇</div><table class=k_fav_tbl></table></div>""")
+        }
         "/login.php" -> if (request.method == HttpMethod.Get) respond(
             "<form name=login method=post action='login.php?'><input name=pwuser><input name=pwpwd type=password></form>"
         ) else respond("<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>首页</a>",
