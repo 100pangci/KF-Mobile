@@ -47,7 +47,9 @@ internal val LocalShare = staticCompositionLocalOf<((String) -> Unit)?> { null }
 internal fun TopicScreen(reader: Reader, topic: Topic) {
     val load by reader.reading.state.collectAsStateWithLifecycle()
     val page = load.pages.firstOrNull()?.data
-    val rows = remember(load.pages) { load.pages.postRows() }
+    val parsed = remember(load.pages) { load.pages.postRows() }
+    // Retain the same blocks when revalidation only changes the cache timestamp.
+    val rows = remember(parsed) { parsed }
     val session = reader.journey.session ?: return
     val view = remember(session) { ReadingViewport(reader, session) }
     val original by session.original.collectAsStateWithLifecycle()

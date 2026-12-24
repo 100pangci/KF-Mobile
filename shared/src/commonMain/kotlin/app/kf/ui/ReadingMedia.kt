@@ -99,6 +99,7 @@ internal class ReadingMedia(val reader: Reader, client: Lazy<HttpClient>, val po
     }
 
     fun update(rows: List<PageRow<Post>>) {
+        if (posts === rows) return
         posts = rows
         if (changes.isEmpty() && preview == null) return
         val folds = mutableListOf<Block.Fold>()
@@ -127,7 +128,9 @@ internal fun rememberMedia(reader: Reader, rows: List<PageRow<Post>>): ReadingMe
     DisposableEffect(client) { onDispose { if (client.isInitialized()) client.value.close() } }
     val policy by reader.library.imagePolicy.collectAsStateWithLifecycle()
     val media = remember(reader, client, policy) { ReadingMedia(reader, client, policy) }
-    LaunchedEffect(media, rows) { media.update(rows) }
+    // Cache validation can deliver equal content in a new object graph. The gallery and
+    // fold state distinguish duplicate URLs by block identity, so commit the rendered rows.
+    SideEffect { media.update(rows) }
     return media
 }
 

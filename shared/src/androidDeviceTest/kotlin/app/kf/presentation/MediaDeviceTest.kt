@@ -66,6 +66,27 @@ class MediaDeviceTest {
 
     private fun external() = images.paths.filterNot { it.startsWith("/000/post/") }
 
+    @Test fun tappingAnInlinePhotoAfterResumeAndRevalidationOpensTheSelectedOccurrence() {
+        forum.customPage = { _, _ -> MEDIA_PAGE.replace("retry.png", "dusk.png") }
+        val reader = start()
+        ui.waitUntil(10_000) { reader.journey.session?.last != null }
+        ui.runOnIdle { reader.back() }
+        ui.waitUntil(10_000) { 2L in reader.library.data.value.positions }
+        val count = forum.readRequests.size
+        ui.runOnIdle { reader.resume(forum.topic) }
+        ui.waitUntil(10_000) { forum.readRequests.size > count && !reader.reading.state.value.busy }
+        ui.onAllNodesWithText("加载图片")[1].performScrollTo().performClick()
+        waitFor(hasContentDescription("预览图片"))
+        ui.onNodeWithContentDescription("预览图片").performScrollTo().performTouchInput { click() }
+        ui.onNodeWithText("2 / 3").assertIsDisplayed()
+        ui.onNodeWithContentDescription("上一张").performClick()
+        ui.onNodeWithText("1 / 3").assertIsDisplayed()
+        ui.onNode(hasAnyAncestor(isDialog()) and hasText("加载图片")).assertIsDisplayed()
+        ui.onNodeWithContentDescription("关闭预览").performClick()
+        assertEquals(listOf("/dusk.png"), external())
+        assertFalse(images.receivedCredentials)
+    }
+
     @Test fun draggingDownAtFitClosesOnlyTheGalleryAndKeepsTheAnchor() {
         val reader = start()
         ui.onAllNodesWithText("加载图片")[0].performClick()
