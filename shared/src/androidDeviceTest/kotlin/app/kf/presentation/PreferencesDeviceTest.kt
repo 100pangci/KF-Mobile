@@ -236,14 +236,19 @@ class PreferencesDeviceTest {
         ui.runOnIdle { reader.composer.open(Target(Operation.Reply, 1, TopicRef(4, "media"))) }
         ui.waitUntil(12_000) { reader.composer.state.value?.defaults != null }
         val body = text("正文")
-        fun top() = body.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
-        val before = top()
+        fun bodyOffset(): Float {
+            val title = text("回复").assertIsDisplayed().fetchSemanticsNode()
+            val input = body.assertIsDisplayed().fetchSemanticsNode()
+            // The IME can lift the entire sheet between samples. Compare both positions in
+            // the same frame so a new line above the field still fails this check.
+            return ui.runOnUiThread { input.positionInRoot.y - title.positionInRoot.y }
+        }
+        val before = bodyOffset()
         body.performTextInput("晚风")
         ui.waitUntil(10_000) { reader.composer.state.value?.saved == true }
-        text("回复").assertIsDisplayed()
         val status = ui.onNodeWithText("草稿已存", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
         assertEquals(status.size.height.toFloat(), status.boundsInRoot.height, 1f)
-        assertEquals(before, top(), 1f)
+        assertEquals(before, bodyOffset(), 1f)
         assertEquals("晚风", reader.library.data.value.drafts.single().body)
         assertEquals(0, forum.submissions.get())
     }
