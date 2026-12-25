@@ -462,12 +462,16 @@ internal class ForumClient(
         suspend fun communityPage(route: CommunityRoute) = request(route.address()) { CommunityPages.parse(route, it, uid) }
         return when (op) {
             Operation.New, Operation.Reply, Operation.Quote, Operation.Edit -> {
-                val start = returned?.page ?: before?.source ?: if (op == Operation.Edit && target.topic != null)
-                    PageKey.Read(target.topic, target.page) else return false
-                val pages = mutableListOf(readForWrite(start, uid))
                 val edge = before?.source
+                // A generic #a with no page does not instruct a multi-page reply to go to page one.
+                val destination = returned?.page?.takeUnless {
+                    edge != null && edge.page > 1 && it.page == 1 && !it.explicitFirst && returned.post == null
+                }
+                val start = destination ?: edge ?: if (op == Operation.Edit && target.topic != null)
+                    PageKey.Read(target.topic, target.page) else return false
+                if (edge != null && returned?.post == null && (before.next != null || start.page !in edge.page..edge.page + 1)) return false
+                val pages = mutableListOf(readForWrite(start, uid))
                 if (edge != null && returned?.post == null) {
-                    if (before.next != null || start.page !in edge.page..edge.page + 1) return false
                     if (start.page != edge.page) pages.add(0, readForWrite(edge, uid))
                     val next = pages.first().next
                     if (pages.size == 2 && next?.page != start.page) return false

@@ -23,6 +23,48 @@ class RichReplyTest {
             actual.replace("晚风", ""), "晚风" + actual.substringBefore("晚风"))) assertFalse(render(bad).matchesBody(draft, emptyMap()))
     }
 
+    @Test fun anUnpagedGenericAnchorChecksTheOriginalTailForTheNewImageReply() = runTest {
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val header = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>"
+        val first = header + "<div class=k_flr id=pidtpc><div class=k_flr_body>旅途</div></div>" +
+            "<div class=pages><a href='read.php?tid=2&sf=abc&page=3'>末页</a></div>"
+        val image = "https://example.org/demo/2026/landscapes/forest.png"
+        val old = header + "<div class=k_flr id=pid81><div class=k_flr_body>旧楼</div></div>"
+        val addition = """<div class=k_flr id=pid82><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>山路边的小树林。<br><img src='$image'></div></div>"""
+        val draft = Draft(target, body = "山路边的小树林。\n[img]$image[/img]", category = "2")
+        for (suffix in listOf("#a", "&amp;page=3#a", "&amp;page=1#a", "&amp;page=2#a", "&amp;page=e#a")) {
+            val reads = mutableListOf<Int>()
+            var sent = 0
+            val engine = MockEngine { request -> when {
+                request.method == HttpMethod.Post -> {
+                    sent++
+                    respond("<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;sf=abc$suffix'>")
+                }
+                request.url.encodedPath == "/post.php" -> respond(form)
+                else -> {
+                    val page = request.url.parameters["page"]?.toInt() ?: 1
+                    reads += page
+                    respond(if (page == 3) old + if (sent == 1) addition else "" else first)
+                }
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val ready = api.prepare(target)
+                val result = api.submit(ready, draft, Extras())
+                if (suffix == "#a" || suffix == "&amp;page=3#a") {
+                    assertEquals(Receipt.Confirmed, result, suffix)
+                    assertEquals(PostId.Reply(82), ready.verifiedPost?.post)
+                    assertEquals(listOf(1, 3, 3), reads)
+                } else {
+                    assertEquals(Receipt.Unknown, result)
+                    assertNull(ready.verifiedPost)
+                }
+                assertEquals(1, sent)
+            }
+        }
+    }
+
     @Test fun nestedQuoteCodeListLinkAndFoldKeepTheirStructure() {
         val body = "[quote]海[quote]山[/quote][/quote][list][li]云[/li][li]风[/li][/list][code]x  = 1[/code]" +
             "[fold=更多][url=https://example.org/path]照片[/url][/fold]"
