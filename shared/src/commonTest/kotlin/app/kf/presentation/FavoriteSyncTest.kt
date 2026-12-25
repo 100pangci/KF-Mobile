@@ -15,6 +15,29 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class FavoriteSyncTest {
+    @Test fun queuedRemovalStopsWhenTheInFlightInventoryIsRateLimited() = runTest {
+        val topic = Topic(TopicRef(1, "abc"), "夜景")
+        val store = Store().apply { data = data.syncBookmarks(listOf(topic), true) }
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val engine = MockEngine {
+            started.complete(Unit)
+            release.await()
+            respond("", HttpStatusCode.TooManyRequests)
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val sync = FavoriteSync(backgroundScope, Library(backgroundScope, store) { fail() }, api, { fail() }, {})
+            sync.refresh()
+            started.await()
+            sync.change(listOf(topic), false)
+            release.complete(Unit)
+            assertEquals(Problem.Busy, sync.state.first { !it.busy }.problem)
+            assertEquals(1, engine.requestHistory.size)
+            assertEquals(setOf(1L), store.data.confirmedBookmarks)
+        }
+    }
+
     @Test fun stoppingDuringRateWaitDoesNotDispatchAndA429RequiresManualReconciliation() = runTest {
         for (limit in listOf(false, true)) {
             val topics = (1L..3L).map { Topic(TopicRef(it, "abc"), "夜景") }

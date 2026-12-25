@@ -49,9 +49,10 @@ internal class FavoriteSync(private val scope: CoroutineScope, private val libra
         val distinct = topics.distinctBy { it.ref.id }
         run(distinct.mapTo(mutableSetOf()) { it.ref.id }) { api ->
             waiting?.join()
+            // A failed in-flight sync also stops changes that need their own removal forms.
+            if (waiting != null) current.value.problem?.let { throw ForumFailure(it) }
             library.awaitWrites()
             library.problem.value?.let { throw ForumFailure(it) }
-            if (reuse) current.value.problem?.let { throw ForumFailure(it) }
             val inventory = if (reuse) null else api.inventory(if (add) emptyList() else distinct.map { it.ref })
             inventory?.let { apply(it.page) }
             val unchecked = mutableSetOf<Long>()
