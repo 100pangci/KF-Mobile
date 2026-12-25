@@ -1,5 +1,7 @@
 # KF-Mobile 验证记录
 
+开发中的 Android v1.2.0 见[验证与升级](v1.2/VERIFICATION.md)、[逐项实站记录](v1.2/SITE.md)、[两组换序对照和模拟网络](v1.2/PERFORMANCE.md)及[新旧界面对照](v1.2/README.md)。临时测试签名不支持覆盖正式安装。
+
 Android [v1.1.0](https://github.com/100pangci/KF-Mobile/releases/tag/v1.1.0) 使用 PR #3 合入的应用代码。发布版本为 `1.1.0`（134），沿用 v1.0.0 的包名和正式签名。见[验证汇总](v1.1/VERIFICATION.md)、[实站记录](v1.1/SITE.md)、[构建与覆盖升级](v1.1/RELEASE.md)和[离线性能](v1.1/PERFORMANCE.md)。正式安装包的校验值和安装结果见发布页。
 
 Android [v1.0.0](https://github.com/100pangci/KF-Mobile/releases/tag/v1.0.0) 使用 PR #2 合入的应用代码。发布版本为 `1.0.0`（5），签名与升级限制见 [README](../README.md#安装与升级)。开发阶段的 [0.4.0-dev 验证](PHASE_4I.md)和[模拟器对照](PHASE_4H.md)保留当时的版本、测试环境和测量数据。站内操作的实测范围见 [0.3 记录](PHASE_3G.md)和[功能矩阵](FEATURE_MATRIX.md)。[持续集成](PHASE_3A.md)说明如何定位构建和设备报告。真机基准与七天连续试用仍待完成。
