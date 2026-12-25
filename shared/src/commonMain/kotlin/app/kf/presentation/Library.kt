@@ -9,6 +9,7 @@ import app.kf.domain.Board
 import app.kf.domain.Problem
 import app.kf.domain.Topic
 import app.kf.domain.Draft
+import app.kf.domain.ReplyCheck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -133,6 +134,16 @@ internal class Library(
             if (data.attempts.any { it.blocks(draft) }) throw app.kf.domain.ForumFailure(Problem.UserData)
             data.copy(attempts = data.attempts + attempt, drafts = data.drafts.filterNot { it.target.key == draft.target.key })
         }
+    }
+
+    /** Only add evidence to the original outstanding operation. Never recreate a resolved one. */
+    suspend fun rememberReply(attempt: Attempt, check: ReplyCheck) = lock.withLock {
+        val updated = attempt.copy(replyCheck = check)
+        profile.value = store.update { data ->
+            require(data.attempts.singleOrNull { it.id == attempt.id } == attempt)
+            data.copy(attempts = data.attempts.map { if (it.id == attempt.id) updated else it })
+        }
+        updated
     }
 
     suspend fun finish(attempt: Attempt, rejected: Draft? = null, paid: Boolean = false) = lock.withLock {

@@ -124,7 +124,34 @@ private class Semantics {
 
 internal data class BodyMatch(val attachments: Int)
 
-internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, uploads: List<Upload> = emptyList(),
+internal class MatchedPost(val page: ForumPage.Reading, val post: Post, val body: BodyMatch) {
+    val link get() = PostLink(page.source, post.id)
+
+    fun partial(files: Int, packet: Boolean = false): String? {
+        val notes = buildList {
+            if (body.attachments != files) add("仅找到 ${body.attachments} / $files 个附件")
+            if (packet) add("红包是否发放尚不确定")
+        }
+        return if (notes.isEmpty()) null else "正文已发表，" + notes.joinToString("，") + "。请勿重复发送"
+    }
+}
+
+/** A delayed read uses the same author, post identity and body rules as the first verification. */
+internal fun List<ForumPage.Reading>.uniquePost(
+    draft: Draft, uid: Long, expected: PostId?, after: Long?, faces: Map<Int, String> = emptyMap(),
+    extensions: List<String> = emptyList(), issued: List<Long> = emptyList(),
+): MatchedPost? = flatMap { page ->
+    page.posts.mapNotNull { candidate ->
+        val id = candidate.id ?: return@mapNotNull null
+        if (candidate.authorId != uid || expected != null && id != expected ||
+            draft.target.operation == Operation.Edit && id != draft.target.post ||
+            after != null && (id !is PostId.Reply || id.id <= after)) return@mapNotNull null
+        val match = candidate.matchBody(draft, faces, extensions, issued) ?: return@mapNotNull null
+        MatchedPost(page, candidate, match)
+    }
+}.singleOrNull()
+
+internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: List<String> = emptyList(),
                             issued: List<Long> = emptyList()): BodyMatch? {
     if (content.isEmpty() || issued.size > draft.files || issued.distinct().size != issued.size) return null
     var raw = draft.submittedBody()
@@ -170,7 +197,7 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, uploads: List
             "image" -> if ((next?.value as? Block.Picture)?.source != piece.value) return null
             "upload" -> {
                 val index = piece.value as Int
-                val extension = uploads.getOrNull(index - 1)?.extension?.lowercase() ?: return null
+                val extension = extensions.getOrNull(index - 1)?.lowercase() ?: return null
                 val (url, id) = when (val asset = next?.value) {
                     is Block.Picture -> (asset.source.imageSource() ?: return null) to (asset.attachmentId ?: return null)
                     is BodyLink.File -> (https(asset.address) ?: return null) to (asset.attachmentId ?: return null)

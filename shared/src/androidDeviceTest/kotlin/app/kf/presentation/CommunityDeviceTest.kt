@@ -229,6 +229,36 @@ class CommunityDeviceTest {
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 
+    @Test fun delayedExternalImageReplyCanBeCheckedFromThePendingEditorWithoutResending() {
+        val start = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+            <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>湖边</div></div>"""
+        val image = "https://example.org/pictures/trees.png"
+        val response = """<div class=k_flr id=pid44><div class=k_flr_no data-no=1></div>
+            <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
+            <div class=k_flr_body>傍晚的树林。<br><img src='$image'></div></div>"""
+        forum.customPage = { _, _ -> start }
+        val reader = open()
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
+        ui.onNodeWithText("正文").performTextInput("傍晚的树林。\n[img]$image[/img]")
+        ui.onNodeWithText("发送").performClick()
+        ui.waitUntil(20_000) { reader.composer.state.value?.draft?.pending == true }
+        assertEquals(3, forum.readRequests.size)
+        assertEquals(1, reader.library.data.value.attempts.size)
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+        ui.onNodeWithText("发送").assertDoesNotExist()
+        forum.customPage = { _, _ -> start + response }
+        ui.onNodeWithText("重新核对回复").performScrollTo().performClick()
+        ui.waitUntil(12_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(44) }
+        ui.onNodeWithText("傍晚的树林。").assertIsDisplayed()
+        assertEquals(4, forum.readRequests.size)
+        assertEquals(1, forum.submissions.get())
+        assertNull(reader.composer.state.value)
+        assertTrue(reader.library.data.value.attempts.isEmpty())
+    }
+
     @Test fun confirmedMailUpdatesTrackingAndRefreshesTheSameOutboxOnlyWhenVisible() {
         val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
         forum.mailboxFixture = { action ->

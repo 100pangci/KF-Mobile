@@ -25,6 +25,7 @@ internal class Prepared internal constructor(
     private var issuer: ForumClient? = null
     private var account: Long? = null
     var verifiedPost: PostLink? = null
+    var replyCheck: ReplyCheck? = null
     var verifiedPage: ForumPage.Reading? = null
     var partial: String? = null
     var attachmentIds: List<Long> = emptyList()

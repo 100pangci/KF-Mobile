@@ -249,7 +249,10 @@ class WritingTest {
                 val valid = addition == row && redirect == receiptTag
                 assertEquals(if (valid) Receipt.Confirmed else Receipt.Unknown, receipt)
                 assertEquals(if (valid) PostId.Reply(23) else null, prepared.verifiedPost?.post)
-                if (redirect != receiptTag) assertEquals(3, engine.requestHistory.size)
+                if (redirect != receiptTag) {
+                    assertEquals(3, engine.requestHistory.size)
+                    assertNull(prepared.replyCheck)
+                }
                 assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
             }
         }

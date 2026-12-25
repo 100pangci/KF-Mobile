@@ -12,6 +12,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.io.IOException
+import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
@@ -363,6 +364,64 @@ class ComposerTest {
             assertEquals(1, payments)
             assertTrue(store.records.attempts.isEmpty())
             assertEquals(5, reads)
+        }
+    }
+
+    @Test fun replyRecoverySurvivesRestartAndOnlyReadsOnAnExplicitCheck() = runTest {
+        val topic = TopicRef(2, "abc")
+        val target = Target(Operation.Reply, 1, topic)
+        val draft = Draft(target, body = "傍晚的树林。\n[img]https://example.org/tree.png[/img]", category = "2")
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val head = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>"
+        val old = head + "<div class=k_flr id=pid40><div class=k_flr_body>旧楼</div></div>"
+        val row = """<div class=k_flr id=pid41><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>傍晚的树林。<br><img src='https://example.org/tree.png'></div></div>"""
+        val store = Store()
+        var writes = 0
+        var reads = 0
+        var available = false
+        val engine = MockEngine { request -> when {
+            request.method == HttpMethod.Post -> {
+                assertEquals(draft, store.records.attempts.single().creation)
+                writes++
+                respond("<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;sf=abc#a'>")
+            }
+            request.url.encodedPath == "/post.php" -> respond(form)
+            request.url.encodedPath == "/read.php" -> {
+                reads++
+                if (writes > 0 && !available) throw IOException("offline")
+                respond(if (available) old + row else old)
+            }
+            else -> fail()
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { client ->
+            client.bindOwner(71)
+            val editor = backgroundScope.editor(store, client)
+            editor.open(target); editor.ready(); editor.edit(draft); editor.send()
+            assertEquals(Receipt.Unknown, editor.ready().receipt)
+            assertTrue(store.records.drafts.isEmpty())
+            val saved = store.records.attempts.single()
+            assertEquals(PostId.Reply(40), saved.replyCheck?.last)
+            editor.close()
+            store.records = Json.decodeFromString<AccountData>(Json.encodeToString(store.records))
+            val next = backgroundScope.editor(store, client)
+            next.open(target); assertEquals(saved, next.ready().attempt)
+            assertEquals(2, reads)
+            next.checkReply(); next.checkReply(); next.send()
+            assertEquals(Problem.Offline, next.ready().issue)
+            assertEquals(3, reads)
+            assertEquals(saved, store.records.attempts.single())
+            client.bindOwner(72)
+            next.checkReply(); assertEquals(Problem.UnknownOwner, next.ready().issue)
+            assertEquals(3, reads)
+            client.bindOwner(71)
+            available = true
+            next.checkReply(); next.checkReply(); next.send()
+            next.state.first { it == null }
+            assertEquals(4, reads)
+            assertEquals(1, writes)
+            assertTrue(store.records.attempts.isEmpty())
+            assertTrue(store.records.drafts.isEmpty())
         }
     }
 }

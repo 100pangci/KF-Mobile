@@ -59,9 +59,57 @@ class RichReplyTest {
                 } else {
                     assertEquals(Receipt.Unknown, result)
                     assertNull(ready.verifiedPost)
+                    assertNull(ready.replyCheck)
+                    assertEquals(listOf(1, 3), reads)
                 }
                 assertEquals(1, sent)
             }
+        }
+    }
+
+    @Test fun delayedCheckKeepsTheOriginalTopicAuthorBaselineAndReceiptConstraints() = runTest {
+        val draft = Draft(target, body = "海与山的照片", files = 1)
+        val header = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>"
+        val first = header + "<div class=k_flr id=pid81><div class=k_flr_body>旧楼</div></div>"
+        val new = """<div class=k_flr id=pid82><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>海与山的照片<img data-aid=7 src='attachment/a.png'></div></div>"""
+        val next = "<div class=pages><a href='read.php?tid=2&sf=abc&page=2'>下一页</a></div>"
+        val baseline = ReplyCheck(71, PageKey.Read(topic), PostId.Reply(81), extensions = listOf("png"), issued = listOf(7))
+        var page = first
+        var second = header + new
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("/read.php", request.url.encodedPath)
+            assertEquals("2", request.url.parameters["tid"])
+            respond(if (request.url.parameters["page"] == "2") second else page)
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            assertNull(api.checkReply(draft, baseline.copy(page = PageKey.Read(TopicRef(3, "abc")))))
+            assertNull(api.checkReply(draft, baseline.copy(expected = PostId.Reply(81))))
+            assertTrue(engine.requestHistory.isEmpty())
+            for (bad in listOf(first, first + new.replace("uid=71", "uid=72"), first + new.replace("aid=7", "aid=8"),
+                first + new.replace("pid82", "pid80"), first + new + new.replace("pid82", "pid83"),
+                first.replace("fid=1", "fid=2") + new, header + new, first + new + next)) {
+                page = bad
+                assertNull(api.checkReply(draft, baseline))
+            }
+            page = first + new
+            assertNull(api.checkReply(draft, baseline.copy(expected = PostId.Reply(83))))
+            assertNull(api.checkReply(draft, baseline.copy(requireNext = true)))
+            assertEquals(PostId.Reply(82), api.checkReply(draft, baseline.copy(expected = PostId.Reply(82)))?.post?.id)
+            page = first + new + next
+            second = header + new.replace("pid82", "pid83").replace("uid=71", "uid=72")
+            assertNull(api.checkReply(draft, baseline.copy(requireNext = true)))
+            page = first + next
+            second = header + new
+            val matched = assertNotNull(api.checkReply(draft, baseline.copy(requireNext = true)))
+            assertEquals(2, matched.link.page?.page)
+            assertNull(matched.partial(draft.files))
+            second = second.replace("<img data-aid=7 src='attachment/a.png'>", "")
+            assertContains(assertNotNull(api.checkReply(draft, baseline)?.partial(draft.files)), "0 / 1")
+            second += next.replace("page=2", "page=3")
+            assertNull(api.checkReply(draft, baseline))
         }
     }
 
@@ -122,7 +170,7 @@ class RichReplyTest {
     }
 
     @Test fun issuedAttachmentIdsAndPartialResultsAreSeparateFromBodyEvidence() {
-        val files = listOf(Upload("png", byteArrayOf(1)), Upload("gif", byteArrayOf(2)))
+        val files = listOf("png", "gif")
         val image = "<img data-aid=5 src='attachment/a.png'>"
         val draft = Draft(target, body = "海与山的照片", files = 2)
         val pair = image + "<img data-aid=6 src='attachment/b.gif'>"
@@ -137,7 +185,7 @@ class RichReplyTest {
 
     @Test fun aTorrentNeedsTheIssuedNumberAndAVisibleLocalStaticFile() {
         val draft = Draft(target, files = 1)
-        val files = listOf(Upload("torrent", byteArrayOf(1)))
+        val files = listOf("torrent")
         val link = "<a data-aid=12 href='attachment/example.torrent'>文件</a>"
         assertEquals(1, render(link).matchBody(draft, emptyMap(), files, listOf(12))?.attachments)
         assertNull(render(link).matchBody(draft, emptyMap(), files))

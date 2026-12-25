@@ -53,6 +53,15 @@ internal data class Draft(
 }
 
 @Serializable
+internal data class ReplyCheck(
+    val viewer: Long, val page: PageKey.Read, val last: PostId,
+    val expected: PostId.Reply? = null, val requireNext: Boolean = false,
+    val extensions: List<String> = emptyList(), val issued: List<Long> = emptyList(), val smileRoot: String? = null,
+) {
+    override fun toString() = "ReplyCheck"
+}
+
+@Serializable
 internal data class ResourceTitle(
     val service: String = "", val size: String = "", val duration: String = "", val format: String = "",
     val purchased: Boolean = false, val recent: Boolean = false,

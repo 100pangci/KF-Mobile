@@ -18,6 +18,7 @@ internal data class Editing(
     val restored: Boolean = false, val closing: Boolean = false, val saveIssue: Boolean = false,
     val checkCurrent: Boolean = false,
     val attempt: Attempt? = null,
+    val replyNotFound: Boolean = false,
 )
 
 /** One editor per account. No callback from network recovery enters this controller. */
@@ -181,40 +182,55 @@ internal class Composer(
         }
     }
 
-    fun checkPurchase() {
+    fun checkPurchase() = recheck(purchase = true)
+    fun checkReply() = recheck(purchase = false)
+
+    private fun recheck(purchase: Boolean) {
         val active = current.value ?: return
         val target = active.draft.target
         val attempt = active.attempt ?: return
-        if (target.operation != Operation.Buy || !active.draft.pending || active.sending || active.loading || client == null) return
-        if (target.topic == null || target.post == null || target.floor == null || target.page < 1) {
+        if (!active.draft.pending || active.sending || active.loading || client == null || attempt.target != target) return
+        if (purchase && target.operation != Operation.Buy) return
+        if (!purchase && (attempt.replyCheck == null || attempt.creation != active.draft.copy(pending = false) ||
+                target.operation != Operation.Reply && target.operation != Operation.Quote)) return
+        if (target.topic == null || purchase && (target.post == null || target.floor == null || target.page < 1)) {
             current.value = active.copy(issue = Problem.FormChanged)
             return
         }
-        current.value = active.copy(loading = true, issue = null)
+        val idle = active.copy(issue = null, replyNotFound = false)
+        current.value = idle.copy(loading = true)
         val token = ++generation
         loading = scope.launch {
             try {
-                val unlocked = client.checkPurchase(target, attempt.price)
+                val reply = if (purchase) null else client.checkReply(requireNotNull(attempt.creation), requireNotNull(attempt.replyCheck))
+                val page = if (purchase) client.checkPurchase(target, attempt.price) else reply?.page
                 if (token != generation) return@launch
-                if (unlocked == null) { current.value = active.copy(loading = false); return@launch }
-                current.value = active.copy(sending = true)
+                if (page == null) { current.value = idle.copy(replyNotFound = !purchase); return@launch }
+                current.value = idle.copy(sending = true)
                 val failures = mutableListOf<String>()
-                try { repository.invalidate(target, unlocked) } catch (e: Exception) {
+                try { repository.invalidate(target, page) } catch (e: Exception) {
                     currentCoroutineContext().ensureActive()
                     failures += "正文未缓存"
                 }
                 try { library.finish(attempt) } catch (e: Exception) {
                     currentCoroutineContext().ensureActive()
-                    failures += "付款记录未更新"
+                    failures += if (purchase) "付款记录未更新" else "操作记录未更新"
                 }
-                if (failures.isNotEmpty()) feedback.value = "本楼已解锁，本机${failures.joinToString("、")}。请勿重复购买。"
+                val partial = reply?.partial(active.draft.files)
+                val local = failures.joinToString("、")
+                feedback.value = when {
+                    failures.isEmpty() -> partial
+                    purchase -> "本楼已解锁，本机$local。请勿重复购买。"
+                    partial != null -> "$partial。本机$local。"
+                    else -> "已找到这条回复，本机$local。请勿重复发送。"
+                }
                 current.value = null
-                confirmed(target, null, unlocked, null)
+                confirmed(target, reply?.link, page, null)
             } catch (e: Exception) {
                 val issue = e.problem()
                 if (token != generation) return@launch
                 if (issue == Problem.Expired) expired()
-                current.value = active.copy(issue = issue)
+                current.value = idle.copy(issue = issue)
             }
         }
     }
@@ -267,8 +283,12 @@ internal class Composer(
             }
             val complete = outcome == Receipt.Confirmed || outcome == Receipt.Accepted || outcome == Receipt.Moderated
             val pending = outcome == Receipt.Unknown || outcome == Receipt.Paid
+            var outstanding = if (pending) attempt.copy(paid = outcome == Receipt.Paid) else null
             var saved = false
             try {
+                if (form.dispatched && outcome == Receipt.Unknown) form.replyCheck?.let {
+                    outstanding = library.rememberReply(attempt, it)
+                }
                 if (form.dispatched && outcome != Receipt.Unknown) library.finish(attempt,
                     active.draft.takeIf { outcome is Receipt.Rejected }, paid = outcome == Receipt.Paid)
                 if (outcome is Receipt.Rejected && target.operation.writing) {
@@ -283,7 +303,7 @@ internal class Composer(
                 extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,
                 draft = active.draft.copy(pending = pending), saved = pending || saved,
                 saveIssue = outcome is Receipt.Rejected && target.operation.writing && !saved,
-                attempt = if (pending) attempt.copy(paid = outcome == Receipt.Paid) else null)
+                attempt = outstanding)
             if (complete) {
                 changed = false
                 if (outcome == Receipt.Moderated) feedback.value = "已提交，等待版主审核"

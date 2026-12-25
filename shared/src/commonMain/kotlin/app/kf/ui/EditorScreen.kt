@@ -162,28 +162,37 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                 HorizontalDivider(thickness = .5.dp)
                 if (edit.loading || edit.sending || edit.closing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val failure = edit.issue
-                if (failure != null) Failure(failure, composer::prepare)
+                if (failure != null && !draft.pending) Failure(failure, composer::prepare)
                 if (edit.saveIssue) Text("草稿保存失败，内容仍在编辑器中。请检查本机空间后重试。", Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.error)
                 val scroll = rememberScrollState()
                 LaunchedEffect(edit.receipt, edit.checkCurrent, compact) { scroll.scrollTo(0) }
                 if (preview) EditorPreview(reader, previewTitle, edit, Modifier.weight(1f))
                 else Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = if (compact || inlineTools) 8.dp else 16.dp),
                     verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)) {
-                    if (edit.sending) Text(if (op.writing) "正在发送…" else "正在提交…")
+                    if (edit.sending && !draft.pending) Text(if (op.writing) "正在发送…" else "正在提交…")
                     val receipt = edit.receipt
                     when (receipt) {
                         Receipt.Unknown -> {
                             RiskLine(if (op == Mail) "暂时无法确认私信发送结果" else "暂时无法确认${op.label}结果")
                             Text(if (op == Mail && !draft.saveCopy) "未保存发件副本，暂时无法确认是否送达。请勿重复发送。" else
                                 "论坛可能已收到这次操作。请勿重复提交，稍后可在「我的」查看。")
-                            Button({ reader.review(draft) }) { Text(when {
+                            val canCheck = reply && edit.attempt?.replyCheck != null
+                            val idle = !edit.loading && !edit.sending
+                            if (canCheck) {
+                                if (failure != null) Text(failure.message, color = colors.error)
+                                if (edit.replyNotFound) Text("还没找到唯一匹配的新楼层，已保留待核对记录。")
+                                Button(composer::checkReply, enabled = idle) { Text(if (idle) "重新核对回复" else "正在核对回复…") }
+                            }
+                            val reviewLabel = when {
                                 op.post -> "查看帖子"
                                 op == Mail -> if (draft.saveCopy) "打开发件箱" else "查看消息跟踪"
                                 op.money -> "查看交易记录"
                                 else -> "查看相关页面"
-                            }) }
+                            }
+                            if (canCheck) OutlinedButton({ reader.review(draft) }, enabled = idle) { Text(reviewLabel) }
+                            else Button({ reader.review(draft) }, enabled = idle) { Text(reviewLabel) }
                             if (edit.attempt?.packet == false && op in setOf(New, Reply, Quote, Mail))
-                                TextButton(composer::newCreation) { Text("另写一篇") }
+                                TextButton(composer::newCreation, enabled = idle) { Text("另写一篇") }
                         }
                         Receipt.Accepted, Receipt.Moderated, Receipt.Paid -> Unit
                         Receipt.Confirmed -> Row(verticalAlignment = Alignment.CenterVertically) {

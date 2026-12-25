@@ -38,7 +38,8 @@ internal data class AccountPreferences(val recordHistory: Boolean = true, val im
 /** Lives only in the encrypted account file. Never store the request, session or uploaded bytes. */
 @Serializable
 internal data class Attempt(val id: String, val target: Target, val creation: Draft? = null,
-                            val price: Int? = null, val paid: Boolean = false, val packet: Boolean = false) {
+                            val price: Int? = null, val paid: Boolean = false, val packet: Boolean = false,
+                            val replyCheck: ReplyCheck? = null) {
     fun covers(other: Target): Boolean {
         if (target.key == other.key) return true
         if (target.operation != other.operation) return false

@@ -12,6 +12,7 @@ import app.kf.domain.Extras
 import app.kf.domain.Operation
 import app.kf.domain.Target
 import app.kf.domain.Receipt
+import app.kf.domain.ReplyCheck
 import app.kf.domain.TopicRef
 import app.kf.domain.PostId
 import app.kf.domain.PostLink
@@ -353,6 +354,60 @@ internal class ForumClient(
         return if (last != null && last.page > 1) readForWrite(last, uid) else first
     }
 
+    /** Only a validated receipt (or a lost response) can supply a read-only recovery target. */
+    private fun replyCheck(before: ForumPage.Reading, uid: Long, returned: PostLink?, extras: Extras,
+                           prepared: Prepared, smileRoot: String?): ReplyCheck? {
+        val edge = before.source ?: return null
+        val last = before.posts.mapNotNull { it.id as? PostId.Reply }.maxByOrNull { it.id }
+            ?: if (before.posts.any { it.id == PostId.Original }) PostId.Original else return null
+        val expected = returned?.post as? PostId.Reply
+        // A generic #a without a page refers to the previous tail, not necessarily page one.
+        val start = returned?.page?.takeUnless {
+            edge.page > 1 && it.page == 1 && !it.explicitFirst && expected == null
+        } ?: edge
+        val adjacent = expected == null && start.page != edge.page
+        if (expected == null && (before.links.any { it.page > edge.page } || adjacent && start.page != edge.page + 1)) return null
+        if (expected != null && last is PostId.Reply && expected.id <= last.id) return null
+        return ReplyCheck(uid, if (adjacent) edge else start, last, expected, adjacent,
+            extras.uploads.map { it.extension }, prepared.attachmentIds, smileRoot)
+    }
+
+    suspend fun checkReply(draft: Draft, check: ReplyCheck): MatchedPost? = withContext(Dispatchers.Default) {
+        access.withLock {
+            if (owner != check.viewer) throw ForumFailure(Problem.UnknownOwner)
+            findReply(draft, check)
+        }
+    }
+
+    private suspend fun findReply(draft: Draft, check: ReplyCheck): MatchedPost? {
+        val target = draft.target
+        val key = check.page
+        val uid = check.viewer
+        val high = (check.last as? PostId.Reply)?.id ?: 0L
+        if (target.operation != Operation.Reply && target.operation != Operation.Quote || target.board == null ||
+            key.topic.id != target.topic?.id || key.page < 1 || !key.topic.locator.matches(locatorPattern) ||
+            draft.files != check.extensions.size || check.expected != null && check.expected.id <= high) return null
+        val first = readForWrite(key, uid)
+        if (first.controls.replyBoard != target.board || owner != uid) return null
+        val pages = mutableListOf(first)
+        if (check.expected == null) {
+            if (first.posts.count { it.id == check.last } != 1) return null
+            val next = first.next
+            if (check.requireNext && next == null) return null
+            if (next != null) {
+                val other = readForWrite(next, uid)
+                if (other.controls.replyBoard != target.board || owner != uid) return null
+                pages.add(other)
+            }
+            val end = pages.last()
+            if (end.next != null || end.links.any { it.page > (end.source?.page ?: 0) }) return null
+        }
+        val faces = check.smileRoot?.let { faceTable(it) }.orEmpty()
+        if (owner != uid) throw ForumFailure(Problem.Expired)
+        val match = pages.uniquePost(draft, uid, check.expected, high, faces, check.extensions, check.issued) ?: return null
+        return match.takeUnless { check.requireNext && it.page === first }
+    }
+
     suspend fun submit(prepared: Prepared, draft: Draft, extras: Extras,
                        beforeSend: suspend () -> Unit = {}): Receipt = withContext(Dispatchers.Default) {
         access.withLock {
@@ -462,46 +517,28 @@ internal class ForumClient(
         suspend fun communityPage(route: CommunityRoute) = request(route.address()) { CommunityPages.parse(route, it, uid) }
         return when (op) {
             Operation.New, Operation.Reply, Operation.Quote, Operation.Edit -> {
-                val edge = before?.source
-                // A generic #a with no page does not instruct a multi-page reply to go to page one.
-                val destination = returned?.page?.takeUnless {
-                    edge != null && edge.page > 1 && it.page == 1 && !it.explicitFirst && returned.post == null
-                }
-                val start = destination ?: edge ?: if (op == Operation.Edit && target.topic != null)
-                    PageKey.Read(target.topic, target.page) else return false
-                if (edge != null && returned?.post == null && (before.next != null || start.page !in edge.page..edge.page + 1)) return false
-                val pages = mutableListOf(readForWrite(start, uid))
-                if (edge != null && returned?.post == null) {
-                    if (start.page != edge.page) pages.add(0, readForWrite(edge, uid))
-                    val next = pages.first().next
-                    if (pages.size == 2 && next?.page != start.page) return false
-                    if (pages.size == 1 && next != null) pages.add(readForWrite(next, uid))
-                    if (pages.last().next != null) return false
-                }
-                if (target.board == null || pages.any { it.controls.replyBoard != target.board }) return false
-                val high = before?.posts?.mapNotNull { (it.id as? PostId.Reply)?.id }?.maxOrNull() ?: 0L
-                if (before != null && high == 0L && before.posts.none { it.id == PostId.Original }) return false
-                val faces = prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", ignoreCase = true) }
-                    ?.let { faceTable(it) }.orEmpty()
-                val (page, post, match) = pages.flatMap { page -> page.posts.mapNotNull { candidate ->
-                    val id = candidate.id ?: return@mapNotNull null
-                    if (candidate.authorId != uid || returned?.post != null && returned.post != id ||
-                        op == Operation.Edit && id != target.post || before != null && (id !is PostId.Reply || id.id <= high)) return@mapNotNull null
-                    val match = candidate.matchBody(draft, faces, extras.uploads, prepared.attachmentIds) ?: return@mapNotNull null
-                    Triple(page, candidate, match)
-                } }.singleOrNull() ?: return false
-                if (op == Operation.New || op == Operation.Edit && post.id == PostId.Original) {
+                val smileRoot = prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", ignoreCase = true) }
+                val match = if (before != null) {
+                    val check = replyCheck(before, uid, returned, extras, prepared, smileRoot) ?: return false
+                    prepared.replyCheck = check
+                    findReply(draft, check)
+                } else {
+                    val key = returned?.page ?: if (op == Operation.Edit && target.topic != null)
+                        PageKey.Read(target.topic, target.page) else return false
+                    val page = readForWrite(key, uid)
+                    if (target.board == null || page.controls.replyBoard != target.board) return false
+                    val faces = smileRoot?.let { faceTable(it) }.orEmpty()
+                    listOf(page).uniquePost(draft, uid, returned?.post, null, faces, extras.uploads.map { it.extension }, prepared.attachmentIds)
+                } ?: return false
+                if (op == Operation.New || op == Operation.Edit && match.post.id == PostId.Original) {
+                    val page = match.page
                     val title = draft.resource?.let { it.title(prepared.defaults.resourceDate ?: return false, draft.title) }
                     if (page.title.isNullOrBlank() || page.title != (title ?: draft.title) &&
                         page.title != draft.resource?.title(prepared.defaults.resourceDate.orEmpty(), draft.title, true)) return false
                 }
-                val notes = buildList {
-                    if (match.attachments != draft.files) add("仅找到 ${match.attachments} / ${draft.files} 个附件")
-                    if (extras.packet.isNotBlank()) add("红包是否发放尚不确定")
-                }
-                if (notes.isNotEmpty()) prepared.partial = "正文已发表，" + notes.joinToString("，") + "。请勿重复发送"
-                prepared.verifiedPost = PostLink(page.source, post.id)
-                prepared.verifiedPage = page
+                prepared.partial = match.partial(draft.files, extras.packet.isNotBlank())
+                prepared.verifiedPost = match.link
+                prepared.verifiedPage = match.page
                 true
             }
             Operation.Buy -> {
