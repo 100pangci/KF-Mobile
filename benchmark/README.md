@@ -30,6 +30,16 @@ python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
 
 把示例序列号换成测试设备在 `adb devices` 中的标识。依赖齐全后可追加 `--offline`。模拟器只豁免 AndroidX 的 `EMULATOR` 检查，其读数单独记录。在实体设备上保留 AndroidX 的环境检查。脚本不读取 `.env`，不需要论坛账号。
 
+## 跨版本模拟请求
+
+[同样本对照](../docs/v1.2/PERFORMANCE.md#同一组虚构页面的新旧请求对照)只用 Android 主机测试和 Ktor MockEngine，无需设备或论坛账号。用 `git archive` 分别导出 `1b07d07`、`7b7698a` 到两个空目录，各自按 `git rev-list --count` 的结果写入根目录 `version-code.txt`。将同一份 [PairedLatencyTest.kt](fixtures/PairedLatencyTest.kt) 复制到两个副本的 `shared/src/androidHostTest/kotlin/app/kf/site/`，其余文件保持原样。依次在两个副本内执行以下命令。
+
+```powershell
+.\gradlew.bat --offline --no-daemon --max-workers=2 '-Pkotlin.compiler.execution.strategy=in-process' :shared:testAndroidHostTest --tests '*PairedLatencyTest'
+```
+
+从 `shared/build/test-results/testAndroidHostTest/TEST-app.kf.site.PairedLatencyTest.xml` 取 120 行 `KFPair,` 开头的输出。去除前缀后各列与 [134 原始读数](../docs/measurements/v12/paired/134.csv) 相同。`networkNs` 是模拟响应等待时间之和，`totalNs` 是动作总时长。按延迟和动作分组，先换算毫秒，再用 [percentile](summarize.py) 计算各组 P50、P95。回复须同时核对 `result`，结果未知的耗时不能视为已定位的耗时。
+
 ## 执行顺序
 
 1. [run.py](run.py) 根据选项构建 `:benchApp:assembleBenchmark` 两次，并构建 `:benchmark:assembleBenchmark`。`--release-upgrade` 依次使用 `-PkfBenchmark=baseline4` 和 `-PkfBenchmark=v5`。两次构建共享输出路径，脚本先保存独立副本，再安装。构建后检查包名、版本、非调试标志、可分析标志、联网权限与签名一致性。不要同时运行两个版本的 Gradle 打包任务。
