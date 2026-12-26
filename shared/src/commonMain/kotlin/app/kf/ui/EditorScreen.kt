@@ -1,6 +1,7 @@
 package app.kf.ui
 
 import app.kf.data.riskFor
+import app.kf.data.ResultState
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
@@ -185,26 +186,14 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                     val receipt = edit.receipt
                     when (receipt) {
                         Receipt.Unknown -> {
-                            RiskLine(if (op == Mail) "暂时无法确认私信发送结果" else "暂时无法确认${op.label}结果")
-                            Text(if (op == Mail && !draft.saveCopy) "未保存发件副本，暂时无法确认是否送达。请勿重复发送。" else
-                                "论坛可能已收到这次操作。请勿重复提交，稍后可在「我的」查看。")
-                            val canCheck = reply && edit.attempt?.replyCheck != null
-                            val idle = !edit.loading && !edit.sending
-                            if (canCheck) {
-                                if (failure != null) Text(failure.message, color = colors.error)
-                                if (edit.replyNotFound) Text("还没找到唯一匹配的新楼层，已保留待核对记录。")
-                                Button(composer::checkReply, enabled = idle) { Text(if (idle) "重新核对回复" else "正在核对回复…") }
+                            if (edit.attempt?.state == ResultState.Checking) {
+                                Text("结果会自动更新，可以离开此页。")
+                            } else {
+                                RiskLine(if (op == Mail) "暂时无法确认私信发送结果" else "暂时无法确认${op.label}结果")
+                                Text("论坛可能已收到这次操作，请勿重复提交。")
                             }
-                            val reviewLabel = when {
-                                op.post -> "查看帖子"
-                                op == Mail -> if (draft.saveCopy) "打开发件箱" else "查看消息跟踪"
-                                op.money -> "查看交易记录"
-                                else -> "查看相关页面"
-                            }
-                            if (canCheck) OutlinedButton({ reader.review(draft) }, enabled = idle) { Text(reviewLabel) }
-                            else Button({ reader.review(draft) }, enabled = idle) { Text(reviewLabel) }
                             if (edit.attempt != null && op in setOf(New, Reply, Quote, Edit, Mail))
-                                TextButton(composer::newCreation, enabled = idle) { Text("另写一篇") }
+                                TextButton(composer::newCreation, enabled = !edit.loading && !edit.sending) { Text("另写一篇") }
                         }
                         Receipt.Accepted, Receipt.Moderated, Receipt.Paid -> Unit
                         Receipt.Confirmed -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -417,10 +406,10 @@ private fun PurchaseSheet(reader: Reader, edit: Editing, title: String?, floor: 
                 edit.draft.pending -> {
                     Text(when {
                         edit.issue == Problem.FormChanged -> "旧记录缺少主题或楼层信息，暂时无法确认付款。请勿重复购买。"
-                        edit.receipt == Receipt.Paid -> "已付款，正文暂时无法显示。重新加载不会再次扣款。"
-                        else -> "还不能确认付款结果。可以继续阅读，稍后再加载本楼。"
+                        edit.receipt == Receipt.Paid -> "已付款，正文暂时无法显示。不会再次扣款。"
+                        edit.attempt?.state == ResultState.Checking -> "付款结果会自动更新，可以继续阅读。请勿重复购买。"
+                        else -> "未收到明确的付款结果，请勿重复购买。"
                     })
-                    if (edit.issue != Problem.FormChanged) Button(composer::checkPurchase, Modifier.fillMaxWidth(), enabled = !busy) { Text("重新加载本楼") }
                 }
                 edit.receipt is Receipt.Rejected || edit.issue != null -> {
                     val rejected = edit.receipt as? Receipt.Rejected

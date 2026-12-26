@@ -272,7 +272,7 @@ class CommunityDeviceTest {
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 
-    @Test fun delayedExternalImageReplyCanBeCheckedFromThePendingEditorWithoutResending() {
+    @Test fun delayedExternalImageReplyIsLocatedWithoutAnotherGestureOrResending() {
         val start = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
             <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>湖边</div></div>"""
@@ -293,13 +293,37 @@ class CommunityDeviceTest {
         assertTrue(reader.library.data.value.drafts.isEmpty())
         ui.onNodeWithText("发送").assertDoesNotExist()
         forum.customPage = { _, _ -> start + response }
-        ui.onNodeWithText("重新核对回复").performScrollTo().performClick()
-        ui.waitUntil(12_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(44) }
+        ui.onNodeWithText("重新核对回复").assertDoesNotExist()
+        ui.onNodeWithText("待核对", substring = true).assertDoesNotExist()
+        ui.waitUntil(25_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(44) }
         ui.onNodeWithText("傍晚的树林。").assertIsDisplayed()
         assertEquals(4, forum.readRequests.size)
         assertEquals(1, forum.submissions.get())
         assertNull(reader.composer.state.value)
         assertTrue(reader.library.data.value.attempts.isEmpty())
+        assertEquals(1, reader.library.data.value.historyOfActions.single().checks)
+    }
+
+    @Test fun delayedUnlockNeedsNoFurtherGestureAndNeverRepeatsPayment() {
+        val locked = app.kf.site.buyExample
+        val unlocked = locked.substringBefore("<input type=button") + "</legend>山路已开放</fieldset></div></div>"
+        forum.customPage = { _, _ -> locked }
+        val reader = open()
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        val session = reader.journey.session
+        ui.onNodeWithText("购买前核对 · 10 KFB").performClick(); editor(reader)
+        ui.onNodeWithText("支付 10 KFB").performClick()
+        ui.waitUntil(15_000) { reader.composer.state.value?.draft?.pending == true }
+        assertEquals(3, forum.readRequests.size)
+        ui.onNodeWithText("重新加载本楼").assertDoesNotExist()
+        forum.customPage = { _, _ -> unlocked }
+        ui.waitUntil(25_000) { reader.composer.state.value == null && reader.reading.state.value.value?.posts?.singleOrNull()?.controls?.price == null }
+        ui.onNodeWithText("山路已开放", substring = true).assertIsDisplayed()
+        assertSame(session, reader.journey.session)
+        assertEquals(ResultState.Satisfied, reader.library.data.value.operations.single().state)
+        assertEquals(4, forum.readRequests.size)
+        assertEquals(1, forum.purchases.get())
     }
 
     @Test fun confirmedMailUpdatesTrackingAndRefreshesTheSameOutboxOnlyWhenVisible() {
@@ -635,6 +659,8 @@ class CommunityDeviceTest {
         val reader = open()
         ui.onNodeWithText("我的").performClick()
         ui.onNodeWithText("最近未完成的操作").assertDoesNotExist()
+        ui.onNodeWithText("待核对", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("需要决定", substring = true).assertDoesNotExist()
         ui.onNodeWithText("操作记录").performClick()
         ui.onNodeWithText("操作记录 · 3").assertIsDisplayed()
         ui.onNodeWithText("领取神秘奖励 · 历史结果无法核实").performClick()

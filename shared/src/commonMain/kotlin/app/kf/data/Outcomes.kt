@@ -76,6 +76,8 @@ internal fun Attempt.canRead() = !missingFaces() && when (target.operation) {
         target.page > 0 && creation?.target == target && creation.files == 0 && creation.originals.isEmpty()
     Operation.Buy -> target.topic != null && target.post != null && target.floor != null && target.page > 0
     Operation.Favorite, Operation.Unfavorite -> target.topic != null
+    Operation.Folder, Operation.Move -> origin == "1.2.1" && digest?.matches(Regex("[0-9a-f]{64}")) == true &&
+        (target.operation == Operation.Folder || target.topic != null)
     Operation.Allocate -> target == Target(Operation.Allocate) && allocationOwner != null && allocationOwner > 0 &&
         digest?.matches(Regex("points-v1:[a-f0-9]{64}")) == true
     else -> false

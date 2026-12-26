@@ -17,6 +17,56 @@ import kotlin.test.*
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
+    @Test fun automaticCategoryReadsRejectOtherSelectorsAndExpiredLimits() = runTest {
+        val engine = MockEngine { fail("no automatic dispatch") }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val category = CommunityRoute(Section.Favorites, id = 5)
+            for (invalid in listOf(category.copy(selector = "clear"), category.copy(page = 2), category.copy(id = -1),
+                CommunityRoute(Section.Message, selector = "read", id = 3), CommunityRoute(Section.Inbox))) {
+                assertEquals(Problem.Busy, assertFailsWith<ForumFailure> { api.community(invalid, automatic = true) }.problem)
+            }
+            api.limits.value = ReadLimits(challenge = true)
+            assertFailsWith<ForumFailure> { api.community(category, automatic = true) }
+            assertFailsWith<ForumFailure> { api.checkReply(reply, requireNotNull(old.replyCheck)) }
+            assertFailsWith<ForumFailure> { api.checkPurchase(Target(Operation.Buy, topic = topic, post = PostId.Original, floor = 0)) }
+            assertTrue(engine.requestHistory.isEmpty())
+        }
+    }
+
+    @Test fun folderAndMoveRecoverFromTheRightListOnlyWithNoUserAction() = runTest {
+        val table = """<table class=k_fav_tbl><tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=2&sf=abc'>星空</a></td>
+            <td><input type=checkbox name='delid[]' value=2></td></tr></table>"""
+        val tab = """<a href='profile.php?action=favor&type=5'>摄影</a>"""
+        val html = viewerMenu + "<div class=k_fav><div class=k_fav_sub>收藏主题 1 篇</div><div class=k_fav_cate>$tab</div>$table</div>"
+        val folder = Draft(Target(Operation.Folder), title = "摄影")
+        val move = Draft(Target(Operation.Move, topic = topic), category = "5")
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals("/profile.php", req.url.encodedPath)
+            assertEquals("favor", req.url.parameters["action"])
+            val category = req.url.parameters["type"]
+            if (category != null) assertEquals("5", category)
+            respond(if (category == null) html else html.replace("<a href='profile", "<a aria-current=page href='profile"))
+        }
+        val store = Store(AccountData(1))
+        val library = Library(backgroundScope, store) { fail() }
+        for (draft in listOf(folder, move)) {
+            val id = draft.target.operation.name
+            val row = Attempt(id, draft.target, origin = "1.2.1", digest = draft.intentDigest(Extras(), id))
+            library.begin(row, draft)
+            assertEquals(ResultState.Checking, library.finish(row, Receipt.Unknown).state)
+        }
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(nowMillis() + 20_000 + testScheduler.currentTime) }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            val done = library.data.first { it.historyOfActions.size == 2 }
+            assertTrue(done.operations.all { it.state == ResultState.Satisfied && it.checks == 1 })
+            assertEquals(2, engine.requestHistory.size)
+        }
+    }
+
     @Test fun retryAfterOnAValidFirstPageStopsTheNextAutomaticRead() = runTest {
         var sent = 0
         var reads = 0

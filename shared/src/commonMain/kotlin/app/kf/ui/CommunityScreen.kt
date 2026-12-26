@@ -74,8 +74,7 @@ internal fun AccountScreen(reader: Reader, settings: () -> Unit) {
             }
         }
         item {
-            val decisions = data.attempts.count { it.state == ResultState.Unknown && !it.archived && it.reason.isNotEmpty() }
-            MenuRow("操作记录", if (decisions > 0) "有 $decisions 项需要决定" else "查看结果与历史归档", icon = Symbol.History) { records = true }
+            MenuRow("操作记录", "查看结果与历史归档", icon = Symbol.History) { records = true }
         }
         val groups = listOf("论坛" to listOf(Section.Shared to Symbol.Share,
             Section.Rank to Symbol.Trophy, Section.Help to Symbol.Help),
@@ -130,17 +129,9 @@ private fun OperationHistory(reader: Reader, rows: List<Attempt>, dismiss: () ->
             Text(selected.resultLabel, style = MaterialTheme.typography.titleMedium)
             if (selected.reason.isNotEmpty()) Text(selected.reason)
             if (selected.state == ResultState.Unverifiable) Text("无法确认当时是否执行。归档不会解除重复操作保护。")
-            if (selected.state == ResultState.Refresh) Text("下次打开原帖也会检查正文。")
-            if (selected.checks > 0) Text("自动核验 ${selected.checks} / 3 次")
+            if (selected.state == ResultState.Refresh) Text("已保留付款记录，不会再次付款。")
             val draft = selected.creation
             if (draft != null) SelectionContainer { Text(listOf(draft.title, draft.body).filter { it.isNotBlank() }.joinToString("\n")) }
-            if (selected.state in setOf(ResultState.Refresh, ResultState.Checking, ResultState.Unverifiable)) {
-                if (selected.target.operation == Operation.Buy && selected.target.post != null || selected.replyCheck != null) {
-                    OutlinedButton({ dismiss(); reader.composer.recover(selected) }) { Text(if (selected.paid) "加载原楼" else "查看核验依据") }
-                } else if (selected.target.operation != Operation.DeleteMail) {
-                    OutlinedButton({ dismiss(); reader.review(draft ?: Draft(selected.target)) }) { Text("查看相关页面") }
-                }
-            }
         } }, confirmButton = { TextButton({ detail = null }) { Text("关闭") } },
         dismissButton = { if (!selected.archived) TextButton({ reader.library.archive(listOf(selected)); detail = null }) { Text("归档") } })
 }

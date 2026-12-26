@@ -3,6 +3,7 @@ package app.kf.presentation
 import app.kf.data.*
 import app.kf.domain.*
 import app.kf.site.ForumClient
+import app.kf.site.MatchedPost
 import app.kf.site.readKey
 import app.kf.site.matchTracking
 import app.kf.site.matchReply
@@ -16,7 +17,8 @@ import kotlinx.coroutines.flow.map
 internal class OperationRecovery(
     private val scope: CoroutineScope, private val library: Library, private val api: ForumClient,
     private val repository: ForumRepository, private val busy: () -> Boolean,
-    private val expired: () -> Unit, private val refresh: (ForumPage.Reading) -> Unit,
+    private val expired: () -> Unit, private val onReply: (Attempt, MatchedPost) -> Unit = { _, _ -> },
+    private val refresh: (ForumPage.Reading) -> Unit,
 ) {
     private val uid = api.viewer
     private var task: Job? = null
@@ -25,16 +27,55 @@ internal class OperationRecovery(
     private var remaining = 4
     private var refillAt = 0L
 
+    // Match salted intent against the authenticated full list. Only a category from that list can be read.
+    private suspend fun resolveCategories(rows: List<Attempt>, all: CommunityPage, reserve: suspend () -> Unit) {
+        if (!all.complete) return
+        val folders = rows.filter { it.target.operation == Operation.Folder }.mapNotNull { row ->
+            all.tabs.singleOrNull { (name, route) -> (route.id ?: 0) > 0 &&
+                Draft(row.target, title = name).intentDigest(Extras(), row.id) == row.digest } ?: return@mapNotNull null
+            Resolution(row, ResultState.Satisfied, "完整收藏清单中已有唯一匹配的分类")
+        }
+        if (folders.isNotEmpty()) library.resolve(folders)
+        val moves = rows.filter { it.target.operation == Operation.Move }.mapNotNull { row ->
+            if (all.rows.none { it.topic?.ref?.id == row.target.topic?.id }) return@mapNotNull null
+            val category = all.tabs.singleOrNull { (_, route) -> route.id != null &&
+                Draft(row.target, category = route.id.toString()).intentDigest(Extras(), row.id) == row.digest }?.second?.id
+            category?.let { it to row }
+        }
+        for ((category, batch) in moves.groupBy({ it.first }, { it.second })) {
+            if (uid != api.viewer || busy() || remaining == 0 || api.automaticPaused) return
+            val page = api.community(CommunityRoute(Section.Favorites, id = category), automatic = true, reserve = reserve)
+            if (uid != api.viewer || page.activeCategory != category) continue
+            val matching = batch.filter { row -> page.rows.count { it.topic?.ref?.id == row.target.topic?.id } == 1 }
+            if (matching.isNotEmpty()) library.resolve(matching.map { Resolution(it, ResultState.Satisfied, "目标分类中已有该主题") })
+        }
+    }
+
     init {
         api.recoveryRows = { library.data.value.operations.filter { it.state in setOf(ResultState.Checking,
             ResultState.Refresh, ResultState.Unverifiable) } }
         api.observedReading = { results ->
-            if (scope.isActive && uid == api.viewer) library.resolve(results)
+            if (scope.isActive && uid == api.viewer) resolveReading(results)
         }
         scope.launch {
             library.data.map { it.operations.filter { row -> row.eligible() } }.distinctUntilChanged().collect { wake() }
         }
         scope.launch { api.limits.collect { if (!it.challenge) wake() } }
+    }
+
+    private suspend fun resolveReading(results: List<Resolution>) {
+        library.resolve(results)
+        for (result in results) {
+            val match = result.reply ?: continue
+            val proof = result.proof ?: continue
+            scope.launch {
+                if (uid != api.viewer) return@launch
+                val saved = library.data.value.historyOfActions.singleOrNull {
+                    it.id == result.row.id && it.target == result.row.target && it.state == result.state && it.evidenceId == proof
+                } ?: return@launch
+                onReply(saved, match)
+            }
+        }
     }
 
     private fun Attempt.eligible() = !checksStopped && checks < 3 && (state == ResultState.Checking || state == ResultState.Refresh && canRead())
@@ -88,11 +129,11 @@ internal class OperationRecovery(
                 // One page per turn. Re-evaluate after yielding to foreground work.
                 val first = pending.first()
                 val key = first.readKey()
-                val favorite = first.target.operation in setOf(Operation.Favorite, Operation.Unfavorite)
+                val favorite = first.target.operation.evidence == Evidence.Membership
                 val tracking = first.target.operation == Operation.Mail
                 val allocation = first.target.operation == Operation.Allocate
                 val batch = pending.filter { row -> row.nextAt <= api.now && when {
-                    favorite -> row.target.operation in setOf(Operation.Favorite, Operation.Unfavorite)
+                    favorite -> row.target.operation.evidence == Evidence.Membership
                     tracking -> row.target.operation == Operation.Mail
                     allocation -> row.target.operation == Operation.Allocate
                     else -> key != null && row.readKey()?.cacheKey == key.cacheKey &&
@@ -119,9 +160,11 @@ internal class OperationRecovery(
                         val page = api.community(CommunityRoute(Section.Tracking), automatic = true, reserve = ::reserve)
                         if (uid == api.viewer) library.resolve(matchTracking(api.recoveryRows(), page, uid))
                     } else if (favorite) {
+                        if (remaining < 2 && batch.any { it.target.operation == Operation.Move }) { remaining = 0; refillAt = api.now + 300_000; continue }
                         val page = api.community(CommunityRoute(Section.Favorites), automatic = true, reserve = ::reserve)
                         if (uid != api.viewer) return@launch
                         library.syncBookmarks(page.rows.mapNotNull { it.topic }, page.complete)
+                        resolveCategories(reserved, page, ::reserve)
                     } else if (key != null) {
                         val root = batch.firstNotNullOfOrNull { row ->
                             row.replyCheck?.smileRoot?.takeIf { row.faces == null && row.creation?.faceIds()?.isNotEmpty() == true }
@@ -145,7 +188,7 @@ internal class OperationRecovery(
                             if (uid != api.viewer) return@launch
                             val matches = api.recoveryRows().mapNotNull { matchReply(it, listOf(page, last), uid, table) }
                             if (matches.isNotEmpty()) {
-                                library.resolve(matches)
+                                resolveReading(matches)
                                 if (matches.any { result -> library.data.value.historyOfActions.any { it.id == result.row.id } }) {
                                     repository.store(key, page)
                                     repository.store(next, last)

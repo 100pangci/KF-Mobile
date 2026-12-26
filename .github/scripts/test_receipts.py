@@ -9,6 +9,14 @@ SOURCE = ROOT / 'shared/src/commonMain/kotlin/app/kf'
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_result_checks_are_not_user_tasks(self):
+        for source in (SOURCE / 'ui').glob('*.kt'):
+            text = source.read_text(encoding='utf-8')
+            for prompt in ('待核对', '项需要决定', '重新核对回复', '查看核验依据', '重新加载本楼',
+                           'composer::checkReply', 'composer::checkPurchase', '请刷新背包'):
+                with self.subTest(file=source.name, prompt=prompt):
+                    self.assertFalse(prompt in text)
+
     def test_evidence_matrix(self):
         enum = (SOURCE / 'domain/Composition.kt').read_text(encoding='utf-8')
         entries = enum.split('enum class Operation', 1)[1].split(';', 1)[0]

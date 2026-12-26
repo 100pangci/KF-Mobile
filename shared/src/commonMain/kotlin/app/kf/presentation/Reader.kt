@@ -137,7 +137,7 @@ internal class Reader(
             home.state.value.busy || reading.state.value.busy || listing.state.value.busy ||
                 favoriteSync.state.value.busy || composer.state.value?.let { it.sending || it.loading } == true ||
                 route.value.panel?.state?.value?.loading == true
-        }, expired) { page ->
+        }, expired, composer::replyResolved) { page ->
             if (reading.state.value.pages.any { it.key.cacheKey == page.source?.cacheKey } && !reading.state.value.busy) reading.accept(page)
         }
     }

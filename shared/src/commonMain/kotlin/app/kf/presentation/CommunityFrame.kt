@@ -61,7 +61,7 @@ internal class CommunityFrame(
             if (target !in row.actions) row
             else if (target.operation == Operation.Claim) Entry("奖励已领取，明天再来")
             // This row's smelt control is stale too. Never submit it from the pre-equip snapshot.
-            else Entry(row.title, "装备完毕，请刷新背包查看当前属性")
+            else Entry(row.title, "装备完毕")
         }
         current.value = state.copy(page = CommunityPage(page.title, page.detail, rows, page.tabs, page.next, page.previous),
             loading = false, version = state.version + 1)

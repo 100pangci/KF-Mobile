@@ -18,7 +18,9 @@ internal fun Attempt.readKey(): PageKey.Read? {
     return PageKey.Read(topic, number.takeIf { it > 0 } ?: return null)
 }
 
-internal data class Resolution(val row: Attempt, val state: ResultState, val reason: String, val proof: String? = null)
+// The verified page is transient. Only the proof identifier goes in the account file.
+internal data class Resolution(val row: Attempt, val state: ResultState, val reason: String, val proof: String? = null,
+                              val reply: MatchedPost? = null)
 
 internal fun MailCheck.newTrackingId(draft: Draft, after: CommunityPage): Long? {
     if (draft.saveCopy || draft.target.operation != Operation.Mail || draft.recipient.isBlank() || draft.body.isBlank() ||
@@ -93,5 +95,5 @@ internal fun matchReply(row: Attempt, pages: List<ForumPage.Reading>, uid: Long,
     if (check.requireNext && match.page === first) return null
     val partial = match.partial(draft.files, row.packet)
     return Resolution(row, if (partial == null) ResultState.Completed else ResultState.Partial,
-        partial ?: "原楼边界之后找到唯一匹配的本人回复", match.link.evidenceId())
+        partial ?: "原楼边界之后找到唯一匹配的本人回复", match.link.evidenceId(), match)
 }

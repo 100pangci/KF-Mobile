@@ -224,8 +224,11 @@ internal class ForumClient(
     suspend fun community(route: CommunityRoute, automatic: Boolean = false,
                           reserve: (suspend () -> Unit)? = null): CommunityPage = withContext(Dispatchers.Default) {
         access.withLock {
-            if (automatic && (automaticPaused || route !in setOf(CommunityRoute(Section.Tracking), CommunityRoute(Section.Favorites),
-                    CommunityRoute(Section.Game)))) throw ForumFailure(Problem.Busy)
+            if (automatic) {
+                val favorites = route == CommunityRoute(Section.Favorites, id = route.id) && (route.id ?: 0) >= 0
+                if (automaticPaused || !favorites && route != CommunityRoute(Section.Tracking) && route != CommunityRoute(Section.Game))
+                    throw ForumFailure(Problem.Busy)
+            }
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             val address = if (route.section == Section.GameHelp) {
                 request(CommunityRoute(Section.Game).address()) { gameHelpLink(verifiedDocument(it, uid)) }
@@ -401,7 +404,7 @@ internal class ForumClient(
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             if (target.operation != Operation.Buy) throw ForumFailure(Problem.FormChanged)
-            request(WriteForms.source(target)) { purchasedPage(it, uid, target, price) }
+            request(WriteForms.source(target), automatic = true) { purchasedPage(it, uid, target, price) }
         }
     }
 
@@ -452,7 +455,7 @@ internal class ForumClient(
         if (target.operation != Operation.Reply && target.operation != Operation.Quote || target.board == null ||
             key.topic.id != target.topic?.id || key.page < 1 || !key.topic.locator.matches(locatorPattern) ||
             draft.files != check.extensions.size || check.expected != null && check.expected.id <= high) return null
-        val first = readForWrite(key, uid)
+        val first = readForWrite(key, uid, automatic = true)
         if (first.controls.replyBoard != target.board || owner != uid) return null
         val pages = mutableListOf(first)
         if (check.expected == null) {
@@ -598,9 +601,9 @@ internal class ForumClient(
         }
     }
 
-    private suspend fun outgoing(uid: Long, saved: Boolean): CommunityPage {
+    private suspend fun outgoing(uid: Long, saved: Boolean, automatic: Boolean = false): CommunityPage {
         val route = CommunityRoute(if (saved) Section.Outbox else Section.Tracking)
-        return request(route.address()) { CommunityPages.parse(route, it, uid) }
+        return request(route.address(), automatic = automatic) { CommunityPages.parse(route, it, uid) }
     }
 
     private suspend fun confirmState(draft: Draft, extras: Extras, uid: Long, returned: PostLink?, sentBefore: CommunityPage?,
@@ -617,7 +620,7 @@ internal class ForumClient(
                 } else {
                     val key = returned?.page ?: if (op == Operation.Edit && target.topic != null)
                         PageKey.Read(target.topic, target.page) else return false
-                    val page = readForWrite(key, uid)
+                    val page = readForWrite(key, uid, automatic = true)
                     if (target.board == null || page.controls.replyBoard != target.board) return false
                     val faces = prepared.faces?.validated(smileRoot).orEmpty()
                     listOf(page).uniquePost(draft, uid, returned?.post, null, faces, extras.uploads.map { it.extension }, prepared.attachmentIds)
@@ -634,7 +637,7 @@ internal class ForumClient(
                 true
             }
             Operation.Buy -> {
-                prepared.verifiedPage = request(WriteForms.source(target)) { purchasedPage(it, uid, target, prepared.defaults.price) }
+                prepared.verifiedPage = request(WriteForms.source(target), automatic = true) { purchasedPage(it, uid, target, prepared.defaults.price) }
                 prepared.verifiedPage != null
             }
             Operation.Folder, Operation.Move, Operation.Favorite, Operation.Unfavorite -> {
@@ -645,13 +648,13 @@ internal class ForumClient(
                 when (op) {
                     Operation.Favorite -> present
                     Operation.Move -> present && favorites.activeCategory == category
-                    Operation.Folder -> favorites.tabs.any { it.first == draft.title.trim() && (it.second.id ?: 0) > 0 }
+                    Operation.Folder -> favorites.tabs.singleOrNull { it.first == draft.title.trim() && (it.second.id ?: 0) > 0 } != null
                     else -> favorites.complete && !present
                 }
             }
             Operation.Mail -> {
                 if (sentBefore == null || draft.recipient.isBlank() || draft.body.isBlank()) return false
-                val after = outgoing(uid, draft.saveCopy)
+                val after = outgoing(uid, draft.saveCopy, automatic = true)
                 if (!draft.saveCopy) {
                     val mid = prepared.mailCheck?.newTrackingId(draft, after) ?: return false
                     prepared.trackingProof = "tracking/$mid"
@@ -676,7 +679,7 @@ internal class ForumClient(
             }
             Operation.Block, Operation.Profile -> {
                 if (extras.uploads.isNotEmpty() || extras.newPassword.isNotEmpty()) return false
-                val after = request(WriteForms.source(target)) { WriteForms.prepare(target, it, uid).defaults }
+                val after = request(WriteForms.source(target), automatic = true) { WriteForms.prepare(target, it, uid).defaults }
                 after.draft.body == draft.body && (op == Operation.Block || after.extras.let {
                     it.email == extras.email && it.topics == extras.topics && it.posts == extras.posts &&
                         it.width == extras.width && it.height == extras.height

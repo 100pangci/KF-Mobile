@@ -5,6 +5,7 @@ import kotlin.uuid.Uuid
 import app.kf.domain.*
 import app.kf.domain.Target
 import app.kf.site.ForumClient
+import app.kf.site.MatchedPost
 import app.kf.site.Prepared
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,7 +21,7 @@ internal data class Editing(
     val replyNotFound: Boolean = false,
 )
 
-/** One editor per account. No callback from network recovery enters this controller. */
+/** One editor per account. Recovery can finish only the still-visible, matching attempt. */
 internal class Composer(
     private val scope: CoroutineScope, private val library: Library, private val repository: ForumRepository,
     private val client: ForumClient?, private val expired: () -> Unit, private val warn: (Problem) -> Unit,
@@ -44,7 +45,12 @@ internal class Composer(
                 val active = current.value ?: return@collect
                 val pending = active.attempt ?: return@collect
                 if (!active.draft.pending || active.loading || active.sending) return@collect
-                val row = data.historyOfActions.singleOrNull { it.id == pending.id && it.target == pending.target } ?: return@collect
+                val row = data.operations.singleOrNull { it.id == pending.id && it.target == pending.target } ?: return@collect
+                if (row.state == ResultState.Unverifiable && pending.state != row.state) {
+                    current.value = active.copy(attempt = row)
+                }
+                // The verified reply callback brings the already loaded page, including across a page boundary.
+                if (pending.replyCheck != null && row.evidenceId != null) return@collect
                 if (row.state in setOf(ResultState.Completed, ResultState.Satisfied, ResultState.Accepted, ResultState.Partial)) {
                     feedback.value = row.reason
                     changed = false
@@ -52,6 +58,18 @@ internal class Composer(
                 }
             }
         }
+    }
+
+    fun replyResolved(saved: Attempt, match: MatchedPost) {
+        val active = current.value ?: return
+        val pending = active.attempt ?: return
+        if (!active.draft.pending || active.loading || active.sending || pending.id != saved.id || pending.target != saved.target ||
+            pending.replyCheck == null || pending.replyCheck.viewer != client?.viewer ||
+            saved.evidenceId == null || match.link.evidenceId() != saved.evidenceId) return
+        changed = false
+        close()
+        if (saved.state == ResultState.Partial) feedback.value = saved.reason
+        confirmed(saved.target, match.link, match.page, null)
     }
 
     suspend fun emoticons(): Map<Int, String> {
@@ -362,7 +380,7 @@ internal class Composer(
                     else -> "论坛已受理私信，暂时无法确认送达"
                 }
                 if (target.operation == Operation.Claim) feedback.value = "领取成功，明天再来"
-                if (target.operation == Operation.Equip) feedback.value = "装备完毕，请刷新背包查看当前属性"
+                if (target.operation == Operation.Equip) feedback.value = "装备完毕"
                 if (target.operation in setOf(Operation.Buy, Operation.Claim, Operation.Equip) || target.operation.writing || form.verifiedPost != null) close()
                 val status = form.partial ?: when {
                     target.operation == Operation.Mail || outcome == Receipt.Moderated -> feedback.value
