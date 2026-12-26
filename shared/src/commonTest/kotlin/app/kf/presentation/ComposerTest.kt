@@ -41,6 +41,27 @@ class ComposerTest {
     }
     private suspend fun Composer.ready() = state.first { it != null && !it.loading && !it.sending && it.restored }!!
 
+    @Test fun legacyRoundTripDoesNotLockAnEntireBusiness() = runTest {
+        val topic = TopicRef(2, "abc")
+        val transfer = Target(Operation.Transfer)
+        val buy = Target(Operation.Buy, topic = topic)
+        val claim = Target(Operation.Claim)
+        val illustrated = Draft(Target(Operation.Reply, 1, topic), body = "山景[img]https://example.org/p.jpg[/img]")
+        val old = AccountData(1, drafts = listOf(Draft(transfer), note, Draft(buy), illustrated, Draft(claim)).map { it.copy(pending = true) })
+        val store = Store().apply { records = Json.decodeFromString<AccountData>(Json.encodeToString(old)).migrateDrafts() }
+        val engine = MockEngine { fail("no action links") }
+        api(engine).use { client ->
+            val first = backgroundScope.editor(store, client)
+            store.records.attempts.forEach { first.recover(it); first.close() }
+            store.records = Json.decodeFromString(Json.encodeToString(store.records))
+            val restarted = backgroundScope.editor(store, client)
+            restarted.open(transfer)
+            val locked = listOf(Draft(transfer, recipient = "另一个人"), Draft(buy.copy(post = PostId.Reply(23), floor = 2)), Draft(claim))
+                .filter { draft -> store.records.attempts.any { it.blocks(draft) } }
+            assertEquals(emptyList(), locked)
+        }
+    }
+
     @Test fun restoringAnUncertainPurchaseOnlyReadsTheOriginalFloorAndCannotReplayPayment() = runTest {
         val buy = Target(Operation.Buy, topic = TopicRef(2, "abc"), post = PostId.Original, floor = 0)
         val marker = Draft(buy, pending = true)
