@@ -42,6 +42,11 @@ class ComposerTest {
                 assertEquals(1, engine.requestHistory.size)
                 assertEquals(HttpMethod.Get, engine.requestHistory.single().method)
                 assertEquals(listOf(old), store.records.operations)
+                assertNull(store.records.duplicate(move.copy(category = "0"), Extras(), "默认分类"))
+                assertNull(store.records.duplicate(move.copy(target = target.copy(topic = TopicRef(3, "abc"))), Extras(), "摄影"))
+                val library = Library(backgroundScope, store) { fail() }
+                assertFailsWith<ForumFailure> { library.begin(Attempt("new", target), move, moveLabel = "摄影") }
+                assertEquals(listOf(old), store.records.operations)
             }
         }
     }

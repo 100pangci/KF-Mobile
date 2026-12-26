@@ -170,9 +170,16 @@ internal fun AccountData.pendingBookmark(topic: Long, add: Boolean): Attempt? {
     return attempts.firstOrNull { it.target.operation == operation && it.target.topic?.id == topic }
 }
 
-internal fun AccountData.duplicate(draft: Draft, extras: Extras) = when (draft.target.operation) {
+internal fun AccountData.duplicate(draft: Draft, extras: Extras, moveLabel: String? = null) = when (draft.target.operation) {
     Operation.Buy -> purchaseFor(draft.target)
     Operation.Favorite, Operation.Unfavorite -> draft.target.topic?.let { pendingBookmark(it.id, draft.target.operation == Operation.Favorite) }
+    // Moves have no saved creation. Recompute both the legacy ID-only and the named digest
+    // with the pending record's own salt, including when that record has been archived.
+    Operation.Move -> draft.category.toLongOrNull()?.let { category ->
+        attempts.firstOrNull { row -> row.covers(draft.target) && !row.superseded &&
+            (row.digest == draft.intentDigest(extras, row.id) ||
+                moveLabel != null && row.digest == moveDigest(row.id, category, moveLabel)) }
+    }
     else -> attempts.firstOrNull { it.blocks(draft, extras) }
         ?: historyOfActions.firstOrNull { (it.state == ResultState.Partial && it.target.operation.post || it.awaitingFloor) && it.blocks(draft, extras) }
 }

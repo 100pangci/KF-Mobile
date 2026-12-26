@@ -251,9 +251,14 @@ internal class Composer(
             announce("存在可能重复的操作，请确认这是另一笔新操作")
             return
         }
-        val previous = library.data.value.duplicate(active.draft, active.extras)
+        val moveLabel = form.defaults.categories[active.draft.category].takeIf { target.operation == Operation.Move }
+        val previous = library.data.value.duplicate(active.draft, active.extras, moveLabel)
         if (previous != null) {
-            announce(if (previous.awaitingFloor) "相同内容已发表" else "相同内容已保留，已阻止重复发送")
+            announce(when {
+                target.operation == Operation.Move -> "同一分类的移动结果尚未核实，已阻止重复提交"
+                previous.awaitingFloor -> "相同内容已发表"
+                else -> "相同内容已保留，已阻止重复发送"
+            })
             return
         }
         prepared = null
@@ -286,11 +291,11 @@ internal class Composer(
                     }
                     if (target.operation == Operation.Move) {
                         val category = active.draft.category
-                        val label = form.defaults.categories[category] ?: throw ForumFailure(Problem.FormChanged)
+                        val label = moveLabel ?: throw ForumFailure(Problem.FormChanged)
                         attempt = attempt.copy(digest = moveDigest(id, category.toLong(), label), moveBefore = form.moveBefore,
                             moveInventory = form.moveBinding)
                     }
-                    library.begin(attempt, active.draft, extras, newIntent)
+                    library.begin(attempt, active.draft, extras, newIntent, moveLabel)
                 }
             } catch (e: Exception) {
                 val issue = e.problem()

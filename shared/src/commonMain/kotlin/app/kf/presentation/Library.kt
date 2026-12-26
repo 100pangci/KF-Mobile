@@ -144,11 +144,12 @@ internal class Library(
         profile.value = updated
     }
 
-    suspend fun begin(attempt: Attempt, draft: Draft, extras: Extras = Extras(), acknowledged: Boolean = false) = lock.withLock {
+    suspend fun begin(attempt: Attempt, draft: Draft, extras: Extras = Extras(), acknowledged: Boolean = false,
+                      moveLabel: String? = null) = lock.withLock {
         val prepared = attempt.copy(state = ResultState.Prepared, submittedAt = null)
         profile.value = store.update { original ->
             val data = original.migrateDrafts()
-            if (data.claimBlocked(draft.target) || data.duplicate(draft, extras) != null ||
+            if (data.claimBlocked(draft.target) || data.duplicate(draft, extras, moveLabel) != null ||
                 !acknowledged && data.riskFor(draft, extras)) throw app.kf.domain.ForumFailure(Problem.UserData)
             val drafts = if (draft.target.operation.writing) listOf(draft) + data.drafts.filterNot { it.target.key == draft.target.key } else data.drafts
             data.copy(attempts = data.attempts + prepared, drafts = drafts)

@@ -104,13 +104,14 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     }
     val locked = edit.sending || edit.closing || !edit.restored || draft.pending || edit.receipt == Receipt.Confirmed ||
         (edit.loading && (op == Edit || op == Block || op == Profile || op == Quote))
-    val duplicate = remember(records.attempts, records.historyOfActions, draft, extras.uploads) {
-        if (!op.post || draft.pending || draft.files != extras.uploads.size) null
-        else records.duplicate(draft, extras)
+    val duplicate = remember(records.attempts, records.historyOfActions, draft, extras.uploads, form) {
+        if (draft.pending || draft.files != extras.uploads.size || !op.post && op != Move && op != Mail) null
+        else records.duplicate(draft, extras, form?.categories?.get(draft.category))
     }
     val issue = edit.validation() ?: when {
         records.claimBlocked(draft.target) -> "已有领取记录，尚未确认新周期。"
         duplicate == null -> null
+        op == Move -> "同一分类的移动结果尚未核实，已阻止重复提交。"
         draft.files > 0 && duplicate.digest == null -> "旧记录没有附件摘要，无法区分同文同数量附件。请补充正文说明或调整附件数量。"
         duplicate.awaitingFloor -> "相同内容已发表。"
         else -> "相同内容已保留，已阻止重复发送。"
