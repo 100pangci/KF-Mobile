@@ -252,6 +252,7 @@ class WritingTest {
                 if (redirect != receiptTag) {
                     assertEquals(3, engine.requestHistory.size)
                     assertNull(prepared.replyCheck)
+                    if (redirect == other + receiptTag) assertNull(prepared.independentCheck)
                 }
                 assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
             }

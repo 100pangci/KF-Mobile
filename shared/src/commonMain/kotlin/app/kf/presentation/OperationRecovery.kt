@@ -106,8 +106,14 @@ internal class OperationRecovery(
     }
 
     init {
-        api.recoveryRows = { library.data.value.operations.filter { it.state in setOf(ResultState.Checking,
-            ResultState.Refresh, ResultState.Unverifiable) || it.state == ResultState.Partial && it.replyCheck != null } }
+        api.recoveryRows = { library.data.value.operations.filter { row ->
+            when (row.state) {
+                ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable -> true
+                ResultState.Partial -> row.replyCheck != null
+                ResultState.Completed -> row.awaitingFloor
+                else -> false
+            }
+        } }
         api.publicationRows = { library.data.value.operations }
         api.observedReading = { results ->
             if (scope.isActive && uid == api.viewer) resolveReading(results)
@@ -133,7 +139,8 @@ internal class OperationRecovery(
         }
     }
 
-    private fun Attempt.eligible() = !checkingNow && !checksStopped && checks < 3 && (state == ResultState.Checking || state == ResultState.Refresh && canRead())
+    private fun Attempt.eligible() = !checkingNow && !checksStopped && checks < 3 &&
+        (state == ResultState.Checking || state == ResultState.Refresh && canRead() || awaitingFloor && valid())
 
     private fun Attempt.valid() = canRead() && (replyCheck == null || replyCheck.viewer == uid) &&
         (target.operation != Operation.Allocate || allocationOwner == uid) &&
@@ -230,7 +237,12 @@ internal class OperationRecovery(
                         val page = api.recoverReading(key, permit)
                         currentCoroutineContext().ensureActive()
                         if (uid != api.viewer) return@launch
-                        if (reserved.any { row -> library.data.value.attempts.none { it.id == row.id } }) {
+                        val resolved = library.data.value.historyOfActions.any { saved ->
+                            saved.state != ResultState.Refresh && reserved.any { row ->
+                                row.id == saved.id && (!row.awaitingFloor || saved.evidenceId != null)
+                            }
+                        }
+                        if (resolved) {
                             repository.store(key, page)
                             refresh(page)
                         }

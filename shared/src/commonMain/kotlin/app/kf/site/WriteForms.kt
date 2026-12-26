@@ -28,6 +28,7 @@ internal class Prepared internal constructor(
     var attemptId: String? = null
     var currentOnly = false
     var replyCheck: ReplyCheck? = null
+    var independentCheck: ReplyCheck? = null
     var faces: FaceProof? = null
     var mailCheck: MailCheck? = null
     var trackingProof: String? = null
@@ -450,7 +451,7 @@ internal object WriteForms {
         if (op == Claim && direct?.matches(op, uid) == true && direct.claim(doc, html)) return Receipt.Confirmed
         if (op == Equip && direct?.matches(op, uid) == true && direct.equip(html)) return Receipt.Confirmed
         if (op.post) {
-            // Present but malformed or contradictory destinations must not fall back to the thread tail.
+            // A malformed destination cannot authenticate a receipt or trigger an immediate read.
             for (refresh in doc.select("meta[http-equiv]").filter { it.attr("http-equiv").equals("refresh", true) }) {
                 destination(refreshUrl.matchEntire(refresh.attr("content").trim())?.groupValues?.get(1).orEmpty())
             }

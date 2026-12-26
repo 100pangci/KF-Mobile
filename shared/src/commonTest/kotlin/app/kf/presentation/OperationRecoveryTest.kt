@@ -473,6 +473,30 @@ class OperationRecoveryTest {
         checkDelayedPublication(direct = true)
     }
 
+    @Test fun ambiguousFloorsCannotDowngradeAReceiptOrExceedItsRemainingBudget() = runTest {
+        val accepted = old.copy(origin = "1.2.1", state = ResultState.Completed, checks = 2)
+        val store = Store(Json.decodeFromString<AccountData>(Json.encodeToString(AccountData(1, historyOfActions = listOf(accepted)))))
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals("/read.php", req.url.encodedPath)
+            respond(text + "<div class=k_flr id=pid42>" + text.substringAfter("<div class=k_flr id=pid41>"))
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            val worker = OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }),
+                { false }, { fail() }, { _, _ -> fail("ambiguous floor") }) { fail("unverified refresh") }
+            val settled = library.data.first { it.operations.any { row -> row.checks == 3 && !row.checkingNow } }
+            val row = settled.historyOfActions.single()
+            assertEquals(ResultState.Completed, row.state)
+            assertNull(row.evidenceId)
+            assertEquals(reply, row.creation)
+            assertEquals(row, settled.duplicate(reply, Extras()))
+            worker.connected(); advanceTimeBy(600_000); runCurrent()
+            assertEquals(1, engine.requestHistory.size)
+        }
+    }
+
     private suspend fun kotlinx.coroutines.test.TestScope.checkDelayedPublication(direct: Boolean) {
         val draft = reply.copy(category = "2")
         val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")

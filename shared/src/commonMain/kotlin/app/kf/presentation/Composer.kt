@@ -303,7 +303,7 @@ internal class Composer(
         }
         val previous = library.data.value.duplicate(active.draft, active.extras)
         if (previous != null) {
-            feedback.value = "上次发送的结果还不确定，请勿重复发送相同内容"
+            feedback.value = if (previous.awaitingFloor) "相同内容已发表" else "相同内容已保留，已阻止重复发送"
             return
         }
         prepared = null
@@ -318,7 +318,7 @@ internal class Composer(
             val localIssues = mutableListOf<String>()
             var durable: Receipt? = null
             suspend fun record(result: Receipt): Attempt {
-                val value = library.finish(attempt.copy(replyCheck = form.replyCheck), result,
+                val value = library.finish(attempt.copy(replyCheck = form.replyCheck ?: form.independentCheck), result,
                     active.draft.takeIf { result is Receipt.Rejected }, form.partial,
                     form.verifiedPost?.takeUnless { target.operation == Operation.Edit }?.evidenceId() ?: form.trackingProof, form.currentOnly)
                 durable = result
@@ -379,14 +379,16 @@ internal class Composer(
                     localIssues += "本机缓存未更新"
                 }
             }
+            val publication = if (outcome == Receipt.Confirmed && form.verifiedPost == null && form.replyCheck != null)
+                library.data.value.historyOfActions.singleOrNull { it.id == id && it.awaitingFloor } else null
+            val session = readingSession()
+            if ((publication != null || outstanding?.state == ResultState.Checking && outstanding.replyCheck != null) &&
+                session != null && session.destination.topic.ref.id == target.topic?.id) {
+                follow = Follow(id, session, session.movement)
+            }
             // begin() has already persisted the intent and removed the editable draft. Never
             // publish a locked editor for an uncertain result, even for a single UI frame.
             if (pending && form.dispatched) {
-                val session = readingSession()
-                if (outstanding?.state == ResultState.Checking && outstanding.replyCheck != null &&
-                    session != null && session.destination.topic.ref.id == target.topic?.id) {
-                    follow = Follow(id, session, session.movement)
-                }
                 changed = false
                 current.value = null
                 feedback.value = when {
@@ -429,7 +431,7 @@ internal class Composer(
                 }
                 if (localIssues.isNotEmpty()) feedback.value = "$status。${localIssues.joinToString("、")}，请勿重复提交。"
                 else if (form.partial != null) feedback.value = form.partial
-                confirmed(target, form.verifiedPost, form.verifiedPage, form.verifiedMailbox)
+                if (publication == null) confirmed(target, form.verifiedPost, form.verifiedPage, form.verifiedMailbox)
             } else if (localIssues.isNotEmpty()) feedback.value = localIssues.joinToString("、")
         }
     }

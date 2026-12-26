@@ -581,8 +581,10 @@ internal class ForumClient(
             prepared.dispatched = true
             var returned: PostLink? = null
             var invalidDestination = false
+            var destinations = 0
             fun destination(location: String) {
                 if (!op.post) return
+                destinations++
                 val next = location.writeDestination(draft)
                 if (next == null || returned != null && returned != next) invalidDestination = true
                 returned = next
@@ -603,6 +605,11 @@ internal class ForumClient(
                 }
             }
             if (invalidDestination || returned != null && result is Receipt.Rejected) {
+                // An unusable redirect supplies no evidence. Keep only the independently verified
+                // pre-send boundary for a later read. Never relax a specific or conflicting claim.
+                if (destinations == 1 && returned == null && result == Receipt.Unknown) {
+                    prepared.independentCheck = prepared.replyCheck
+                }
                 prepared.replyCheck = null
                 return@withLock Receipt.Unknown
             }

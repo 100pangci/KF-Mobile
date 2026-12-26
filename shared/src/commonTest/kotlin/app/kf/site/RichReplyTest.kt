@@ -93,6 +93,7 @@ class RichReplyTest {
                     assertEquals(Receipt.Unknown, result)
                     assertNull(ready.verifiedPost)
                     assertNull(ready.replyCheck)
+                    if (suffix != "&amp;page=e#a") assertNull(ready.independentCheck)
                     assertEquals(listOf(1, 3), reads)
                 }
                 assertEquals(1, sent)

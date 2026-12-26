@@ -170,7 +170,7 @@ internal class Library(
     suspend fun reserveChecks(rows: List<Attempt>, now: Long = nowMillis()): List<Attempt> = lock.withLock {
         val current = profile.value.operations.associateBy { it.id }
         rows.filter { row -> current[row.id] == row && !row.checkingNow && !row.checksStopped && row.checks < 3 &&
-            row.nextAt <= now && row.state in setOf(ResultState.Checking, ResultState.Refresh) && held.add(row.id) }
+            row.nextAt <= now && (row.state in setOf(ResultState.Checking, ResultState.Refresh) || row.awaitingFloor) && held.add(row.id) }
     }
 
     suspend fun startChecks(rows: List<Attempt>, now: Long): List<Attempt> = lock.withLock {
@@ -210,11 +210,12 @@ internal class Library(
     suspend fun resolve(results: List<app.kf.site.Resolution>) = lock.withLock {
         profile.value = store.update { original ->
             var data = original.migrateDrafts()
-            for ((row, state, reason, proof) in results) {
+            for ((row, state, reason, proof, reply) in results) {
                 if (proof != null && (results.count { it.proof == proof } != 1 || data.historyOfActions.any { it.id != row.id && it.ownsProof(proof) })) continue
                 val current = data.operations.singleOrNull { it.id == row.id } ?: continue
                 if (current.superseded) continue
-                val supplement = current.state == ResultState.Partial && proof != null && (current.evidenceId == null || current.evidenceId == proof)
+                val supplement = proof != null && (current.state == ResultState.Partial && (current.evidenceId == null || current.evidenceId == proof) ||
+                    current.awaitingFloor && state == ResultState.Completed && proof == reply?.link?.evidenceId())
                 if (current.copy(archived = row.archived) != row || !supplement && current.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable)) continue
                 val stopped = state == ResultState.Unverifiable || state == ResultState.Refresh
                 data = data.replaceRecord(current, current.copy(state = state, reason = reason, checkedAt = nowMillis(), evidenceId = proof,

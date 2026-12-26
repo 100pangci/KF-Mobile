@@ -19,9 +19,10 @@ import kotlin.test.*
 
 class CommunityDeviceTest {
     @Test fun conflictingReceiptReturnsToTheTopicWithoutASecondGesture() {
-        forum.customPage = { _, _ -> app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+        val start = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
-            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山间小路</div></div>""" }
+            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山间小路</div></div>"""
+        forum.customPage = { _, _ -> start }
         forum.postReceipt = "<meta http-equiv=refresh content='0;url=read.php?tid=9&amp;sf=abc#a'>"
         val reader = open()
         ui.runOnIdle { reader.open(forum.topic) }
@@ -37,11 +38,19 @@ class CommunityDeviceTest {
         ui.onNodeWithText("另写一篇").assertDoesNotExist()
         assertSame(session, reader.journey.session)
         val row = reader.library.data.value.attempts.single()
-        assertEquals(ResultState.Unverifiable, row.state)
+        assertEquals(ResultState.Checking, row.state)
         assertEquals("山间的雾散了", row.creation?.body)
         assertTrue(row.blocks(requireNotNull(row.creation)))
         assertEquals(1, forum.submissions.get())
         assertEquals(2, forum.readRequests.size)
+        forum.customPage = { _, _ -> start + """<div class=k_flr id=pid44><div class=k_flr_no data-no=1></div>
+            <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
+            <div class=k_flr_body>山间的雾散了</div></div>""" }
+        ui.waitUntil(25_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(44) }
+        ui.onNodeWithText("山间的雾散了").assertIsDisplayed()
+        assertEquals(3, forum.readRequests.size)
+        assertEquals(1, forum.submissions.get())
+        assertEquals("2/44", reader.library.data.value.historyOfActions.single().evidenceId)
     }
 
     @Test fun twoLostUploadsCannotBothClaimTheOnlyVisibleImage() {
@@ -788,11 +797,10 @@ class CommunityDeviceTest {
             resumed.composer.state.first { it == null }
             val restarted = assertIs<AppState.Active>(forum.recreate()).reader
             withContext(Dispatchers.Main) { restarted.composer.open(target) }
-            val restored = restarted.composer.state.first { it?.receipt == Receipt.Unknown || it?.defaults != null }!!
-            if (!restored.draft.pending) {
-                assertTrue(restored.draft.body.isEmpty())
-                withContext(Dispatchers.Main) { restarted.composer.edit(note) }
-            }
+            val restored = restarted.composer.state.first { it?.defaults != null }!!
+            assertFalse(restored.draft.pending)
+            assertTrue(restored.draft.body.isEmpty())
+            withContext(Dispatchers.Main) { restarted.composer.edit(note) }
             assertTrue(restarted.library.data.value.attempts.single().blocks(note))
             withContext(Dispatchers.Main) { restarted.composer.send(); forum.model.onConnected() }
             restarted.library.awaitWrites()

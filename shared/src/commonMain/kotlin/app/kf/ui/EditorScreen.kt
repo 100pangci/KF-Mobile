@@ -1,6 +1,7 @@
 package app.kf.ui
 
 import app.kf.data.riskFor
+import app.kf.data.awaitingFloor
 import app.kf.data.claimBlocked
 import app.kf.data.duplicate
 import app.kf.data.ResultState
@@ -112,7 +113,8 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         records.claimBlocked(draft.target) -> "这个周期已有领取记录，请勿重复领取。"
         duplicate == null -> null
         draft.files > 0 && duplicate.digest == null -> "旧记录没有附件摘要，无法区分同文同数量附件。请补充正文说明或调整附件数量。"
-        else -> "相同内容仍未核实，请勿重复发送。"
+        duplicate.awaitingFloor -> "相同内容已发表。"
+        else -> "相同内容已保留，已阻止重复发送。"
     }
     val action = when {
         op == Transfer -> "转出 ${extras.amount} 贡献"
