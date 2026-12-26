@@ -465,6 +465,70 @@ class OperationRecoveryTest {
         }
     }
 
+    @Test fun invalidRedirectCannotEraseTheIndependentPreSendBoundary() = runTest {
+        checkDelayedPublication(direct = false)
+    }
+
+    @Test fun positiveReceiptStillLocatesTheDelayedFloorWithoutAnotherGesture() = runTest {
+        checkDelayedPublication(direct = true)
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.checkDelayedPublication(direct: Boolean) {
+        val draft = reply.copy(category = "2")
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val before = text.substringBefore("<div class=k_flr id=pid41>")
+        val store = Store(AccountData(1))
+        var posts = 0
+        var reads = 0
+        var visible = false
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> {
+                posts++
+                respond(if (direct) viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>回复成功</div></div>"
+                    else "<meta http-equiv=refresh content='0;url=read.php?tid=9&amp;sf=xyz#a'>")
+            }
+            req.url.encodedPath == "/post.php" -> respond(form)
+            else -> {
+                assertEquals(HttpMethod.Get, req.method)
+                assertEquals("/read.php", req.url.encodedPath)
+                assertEquals("2", req.url.parameters["tid"])
+                assertEquals("abc", req.url.parameters["sf"])
+                reads++
+                respond(if (visible) text else before)
+            }
+        } }
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(nowMillis() + 20_000 + testScheduler.currentTime) }
+        ForumClient(Session(clock, pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            val repo = ForumRepository(backgroundScope, store, { fail() })
+            val session = ReadingSession(Destination(Topic(topic, "山景"), PageKey.Read(topic)), Recording.Normal)
+            val jump = CompletableDeferred<PostId?>()
+            val composer = Composer(backgroundScope, library, repo, api, { fail() }, { fail() }, readingSession = { session }) { _, link, _, _ ->
+                assertTrue(jump.complete(link?.post))
+            }
+            composer.open(draft.target)
+            composer.state.first { it?.defaults != null }
+            composer.edit(draft); composer.send(); composer.send()
+            assertNull(composer.state.first { it == null || !it.sending })
+            assertFalse(jump.isCompleted)
+            val pending = store.records.operations.single()
+            assertEquals(if (direct) ResultState.Completed else ResultState.Checking, pending.state)
+            assertEquals(PostId.Reply(40), pending.replyCheck?.last)
+            assertNull(pending.evidenceId)
+            assertNotNull(store.records.duplicate(draft, Extras()))
+            assertEquals(if (direct) 2 else 1, reads)
+            visible = true
+            OperationRecovery(backgroundScope, library, api, repo, { false }, { fail() }, composer::replyResolved) {}
+            assertEquals(PostId.Reply(41), jump.await())
+            val resolved = store.records.historyOfActions.single()
+            assertEquals("2/41", resolved.evidenceId)
+            assertEquals(1, resolved.checks)
+            assertEquals(if (direct) 3 else 2, reads)
+            assertEquals(1, posts)
+        }
+    }
+
     @Test fun lostFaceReplySurvivesRestartAndCrossesTheTailOnlyOnce() = runTest {
         val root = "0000000000"
         val script = "face[10]=['em/em01.gif',''];\nface[11]=['em/em02.gif',''];\nface[12]=['em/em03.gif',''];"
