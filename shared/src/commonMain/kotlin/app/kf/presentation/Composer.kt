@@ -336,7 +336,7 @@ internal class Composer(
                     if (target.operation == Operation.Move) {
                         val category = active.draft.category
                         val label = form.defaults.categories[category] ?: throw ForumFailure(Problem.FormChanged)
-                        attempt = attempt.copy(digest = moveDigest(id, category.toLong(), label))
+                        attempt = attempt.copy(digest = moveDigest(id, category.toLong(), label), moveBefore = form.moveBefore)
                     }
                     library.begin(attempt, active.draft, extras, newIntent)
                 }

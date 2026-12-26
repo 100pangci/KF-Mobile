@@ -198,18 +198,24 @@ class OperationRecoveryTest {
     }
 
     @Test fun roundThreeUnmarkedFavoriteCategoriesNeedDisjointCompleteMembership() = runTest {
-        for (destination in listOf(5L, 0L)) for (renamed in listOf(false, true)) {
+        for (destination in listOf(5L, 0L)) for (case in listOf("partition", "renamed", "single", "wrongOwner", "noPrior")) {
+            val renamed = case == "renamed"
+            val single = case !in listOf("partition", "renamed")
             val draft = Draft(Target(Operation.Move, topic = topic), category = destination.toString())
             val label = if (renamed) "旧分类" else if (destination == 0L) "默认" else "摄影"
-            val row = Attempt("move", draft.target, origin = "1.2.1", digest = moveDigest("move", destination, label), state = ResultState.Checking)
-            val store = Store(AccountData(1, attempts = listOf(row)))
+            val owner = if (case == "wrongOwner") 72 else 71
+            val source = if (destination == 0L) "摄影" else "默认"
+            val binding = moveDigest(moveDigest("move/$owner/2", 5L - destination, source), destination, label)
+            val row = Attempt("move", draft.target, origin = "1.2.1", digest = moveDigest("move", destination, label), state = ResultState.Checking,
+                moveBefore = binding.takeIf { single && case != "noPrior" })
+            val store = Store(Json.decodeFromString<AccountData>(Json.encodeToString(AccountData(1, attempts = listOf(row)))))
             val library = Library(backgroundScope, store) { fail() }
             val engine = MockEngine { req ->
                 assertEquals(HttpMethod.Get, req.method)
                 assertEquals("/profile.php", req.url.encodedPath)
                 assertEquals("favor", req.url.parameters["action"])
                 val category = req.url.parameters["type"]?.toLong()
-                val ids = listOf(2,3).filter { category == null || (it == 2) == (category == destination) }
+                val ids = (if (single) listOf(2) else listOf(2,3)).filter { category == null || (it == 2) == (category == destination) }
                 val rows = ids.joinToString("") { """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$it&sf=abc'>星空</a></td>
                     <td><input type=checkbox name='delid[]' value=$it></td></tr>""" }
                 respond(viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${ids.size} 篇</div><div class=k_fav_cate>
@@ -221,9 +227,10 @@ class OperationRecoveryTest {
                 api.bindOwner(71)
                 OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
                 val result = library.data.first { it.operations.singleOrNull()?.let { r -> !r.checkingNow && r.checks > 0 } == true }
-                assertEquals(if (renamed) ResultState.Unverifiable else ResultState.Satisfied, result.operations.single().state)
-                assertEquals(setOf(2L, 3L), result.confirmedBookmarks)
-                val expected = if (renamed) listOf(null) else listOf(null, destination, 5L - destination)
+                val missing = case in listOf("noPrior", "wrongOwner")
+                assertEquals(when { renamed -> ResultState.Unverifiable; missing -> ResultState.Checking; else -> ResultState.Satisfied }, result.operations.single().state)
+                assertEquals(if (single) setOf(2L) else setOf(2L, 3L), result.confirmedBookmarks)
+                val expected = when { renamed -> listOf(null); missing -> listOf(null, destination); else -> listOf(null, destination, 5L - destination) }
                 assertEquals(expected, engine.requestHistory.map { it.url.parameters["type"]?.toLong() })
             }
         }

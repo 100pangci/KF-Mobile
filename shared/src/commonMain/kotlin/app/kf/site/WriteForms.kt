@@ -36,6 +36,8 @@ internal class Prepared internal constructor(
     var attachmentIds: List<Long> = emptyList()
     var dispatched = false
     var verifiedFavorites: CommunityPage? = null
+    var moveInventory: CommunityPage? = null
+    var moveBefore: String? = null
     var verifiedMailbox: Pair<Section, CommunityPage>? = null
     fun points(editable: Map<String, String> = defaults.extras.points): Map<String, String> {
         checkForm(defaults.draft.target.operation == Allocate && editable.keys == defaults.pointLabels.keys)
@@ -357,7 +359,9 @@ internal object WriteForms {
             checkForm(tid != null && row.field("delid[]").attr("value") == tid.toString() && f.selectFirst("input[name=job][value=$job]") != null)
             return Prepared(EditorDefaults(blank, if (op == Move) f.choices("type") else emptyMap(),
                 notice = row.selectFirst(".k_fav_title a")?.text() ?: changed()), source, source,
-                mapOf("job" to job, "delid[]" to tid.toString()))
+                mapOf("job" to job, "delid[]" to tid.toString())).also {
+                if (op == Move) it.moveInventory = CommunityPages.parse(CommunityRoute(Section.Favorites), html, uid)
+            }
         }
         if (op == DeleteMail) {
             val f = doc.form("message.php") { it.selectFirst("input[name=action][value=del]") != null }

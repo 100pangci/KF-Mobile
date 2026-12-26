@@ -11,6 +11,7 @@ import app.kf.site.Resolution
 import app.kf.site.ReadPermit
 import app.kf.site.verifyCategory
 import app.kf.site.topicIds
+import app.kf.site.singleMoveBinding
 import app.kf.site.faceIds
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -92,7 +93,10 @@ internal class OperationRecovery(
         }
         for ((category, batch) in groups) {
             val page = read(category) ?: return
-            if (!all.verifyCategory(category, page, ::read) || uid != api.viewer) continue
+            val prior = batch.singleOrNull()?.moveBefore
+            if (prior != null && prior != all.singleMoveBinding(uid ?: return, batch.single().id,
+                    batch.single().target.topic?.id ?: continue, category)) continue
+            if (!all.verifyCategory(category, page, prior != null, ::read) || uid != api.viewer) continue
             val matching = round.started.filter { row -> batch.any { it.id == row.id } && row.target.topic?.id in page.topicIds }
             if (matching.isNotEmpty()) {
                 library.resolve(matching.map { Resolution(it, ResultState.Satisfied, "目标分类中已有该主题") })

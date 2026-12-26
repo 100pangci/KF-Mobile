@@ -48,10 +48,14 @@ class CommunityDeviceTest {
         assertEquals(5, forum.readRequests.size)
     }
 
-    @Test fun movingFromDefaultUpdatesOnlyTheVisibleFilterAndKeepsBothBookmarks() {
+    @Test fun movingFromDefaultUpdatesOnlyTheVisibleFilterAndKeepsBothBookmarks() = moveFromDefault(listOf(2, 3))
+
+    @Test fun movingTheOnlyBookmarkNeedsBothCategoriesBeforeAndAfterTheWrite() = moveFromDefault(listOf(2))
+
+    private fun moveFromDefault(bookmarks: List<Int>) {
         forum.favoriteFixture = { category ->
             val moved = forum.submissions.get() == 1
-            val ids = listOf(2, 3).filter { category == null || (category == "5") == (it == 2 && moved) }
+            val ids = bookmarks.filter { category == null || (category == "5") == (it == 2 && moved) }
             val rows = ids.joinToString("") { """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$it&sf=abc'>山峰$it</a></td>
                 <td><input type=checkbox name='delid[]' value=$it></td></tr>""" }
             app.kf.site.viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${ids.size} 篇</div><div class=k_fav_cate>
@@ -70,12 +74,13 @@ class CommunityDeviceTest {
         ui.onNodeWithText("提交").performClick()
         ui.waitUntil(20_000) { reader.composer.state.value == null }
         assertEquals(0L, reader.favoriteSync.state.value.category)
-        assertEquals(setOf(3L), reader.favoriteSync.state.value.subset)
-        assertEquals(setOf(2L,3L), reader.library.data.value.confirmedBookmarks)
+        val expected = bookmarks.map(Int::toLong).toSet()
+        assertEquals(expected - 2L, reader.favoriteSync.state.value.subset)
+        assertEquals(expected, reader.library.data.value.confirmedBookmarks)
         ui.onNodeWithText("山峰2").assertDoesNotExist()
-        ui.onNodeWithText("山峰3").assertIsDisplayed()
+        if (3 in bookmarks) ui.onNodeWithText("山峰3").assertIsDisplayed()
         assertEquals(ResultState.Satisfied, reader.library.data.value.operations.single().state)
-        assertEquals(7, forum.inventoryReads.get())
+        assertEquals(if (bookmarks.size == 1) 9 else 7, forum.inventoryReads.get())
         assertEquals(1, forum.submissions.get())
     }
 

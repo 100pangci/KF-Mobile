@@ -355,6 +355,23 @@ internal class ForumClient(
         return request(url) { WriteForms.prepare(target, it, uid) }
     }
 
+    private suspend fun beforeMove(fresh: Prepared, draft: Draft, uid: Long, salt: String): String? {
+        val all = fresh.moveInventory ?: throw ForumFailure(Problem.FormChanged)
+        val topic = draft.target.topic?.id ?: throw ForumFailure(Problem.FormChanged)
+        val to = draft.category.toLongOrNull() ?: throw ForumFailure(Problem.FormChanged)
+        if (!all.complete || topic !in all.topicIds) throw ForumFailure(Problem.FormChanged)
+        val binding = all.singleMoveBinding(uid, salt, topic, to) ?: return null
+        suspend fun category(id: Long): CommunityPage {
+            val route = CommunityRoute(Section.Favorites, id = id)
+            val page = request(route.address(), automatic = true) { CommunityPages.parse(route, it, uid) }
+            if (page.categoryPage != id || page.categoryChoices != all.categoryChoices) throw ForumFailure(Problem.FormChanged)
+            return page
+        }
+        val from = all.categoryChoices.keys.single { it != to }
+        if (category(to).rows.isNotEmpty() || category(from).topicIds != setOf(topic)) throw ForumFailure(Problem.FormChanged)
+        return binding
+    }
+
     internal class Inventory(val page: CommunityPage, val removals: Map<Long, Prepared>)
 
     /** A complete inventory already contains the removal controls. Do not retain the HTML. */
@@ -513,7 +530,9 @@ internal class ForumClient(
                         if (amount == null || !amountAtMost(cost, amount)) return@withLock Receipt.Rejected(Problem.Denied, "可用余额不足，未提交。")
                     }
                     val fresh = fetchForm(draft.target, uid)
-                    prepared.replaceWith(fresh)
+                    prepared.replaceWith(fresh).also {
+                        if (op == Operation.Move) prepared.moveBefore = beforeMove(fresh, draft, uid, prepared.attemptId.orEmpty())
+                    }
                 } catch (e: ForumFailure) {
                     if (e.problem == Problem.Expired) throw e
                     return@withLock Receipt.Rejected(e.problem, if (op == Operation.Buy) "价格或购买条件已变化，未付款。" else "条件已变化，操作未发出。")
@@ -668,7 +687,9 @@ internal class ForumClient(
                         if (!present || category == null || favorites.categoryPage != category) return false
                         val all = communityPage(CommunityRoute(Section.Favorites))
                         if (all.tabs.singleOrNull { it.second.id == category }?.first != prepared.defaults.categories[draft.category]) return false
-                        if (!all.verifyCategory(category, favorites) { id -> communityPage(CommunityRoute(Section.Favorites, id = id)) }) return false
+                        val prior = prepared.moveBefore
+                        if (prior != null && prior != all.singleMoveBinding(uid, prepared.attemptId.orEmpty(), target.topic?.id ?: return false, category)) return false
+                        if (!all.verifyCategory(category, favorites, prior != null) { id -> communityPage(CommunityRoute(Section.Favorites, id = id)) }) return false
                         prepared.verifiedFavorites = all
                         true
                     }

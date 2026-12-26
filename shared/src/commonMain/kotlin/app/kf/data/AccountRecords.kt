@@ -46,7 +46,8 @@ internal data class Attempt(val id: String, val target: Target, val creation: Dr
                             val archived: Boolean = false, val digest: String? = null, val evidenceId: String? = null,
                             val mailCheck: MailCheck? = null, val checksStopped: Boolean = false,
                             val faces: FaceProof? = null, val allocationOwner: Long? = null,
-                            val checkingNow: Boolean = false, val superseded: Boolean = false) {
+                            val checkingNow: Boolean = false, val superseded: Boolean = false,
+                            val moveBefore: String? = null) {
     fun covers(other: Target): Boolean {
         if (target.operation != other.operation) return false
         if (target.operation == Operation.Buy) return target.topic != null && target.topic.id == other.topic?.id &&
