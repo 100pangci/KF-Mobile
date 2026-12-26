@@ -139,6 +139,22 @@ class OperationRecoveryTest {
         }
     }
 
+    @Test fun roundFourOldPartialNeedsANewerConfirmedEditOfTheSameFloor() {
+        val edit = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(41))
+        val a = reply.copy(target = edit, files = 2, originals = listOf(7, 8), removed = setOf(8))
+        val partial = Attempt("a", edit, a, origin = "1.2.1", state = ResultState.Partial, submittedAt = 10, checkedAt = 20)
+        val later = Attempt("b", edit, origin = "1.2.1", state = ResultState.Satisfied, submittedAt = 21, checkedAt = 30)
+        val extras = Extras(uploads = listOf(Upload("png", byteArrayOf(1)), Upload("png", byteArrayOf(2))))
+        for (other in listOf(later, later.copy(submittedAt = null), later.copy(submittedAt = 20),
+            later.copy(state = ResultState.Rejected), later.copy(state = ResultState.Partial),
+            later.copy(target = edit.copy(member = MemberRef(72))), later.copy(target = edit.copy(post = PostId.Reply(42))))) {
+            val saved = AccountData(1, historyOfActions = listOf(other, partial)).migrateDrafts()
+            assertEquals(other != later, saved.duplicate(a, extras) != null)
+            assertEquals(saved, saved.migrateDrafts())
+            assertEquals(a, saved.historyOfActions.last().creation)
+        }
+    }
+
     @Test fun roundFourStaleRewardPageDoesNotAuthorizeAnEarlierCycle() {
         fun claim(day: String) = Target(Operation.Claim, rewardPeriod = RewardPeriod(71, day))
         val done = Attempt("r", claim("2026-12-26"), origin = "1.2.1", state = ResultState.Completed)
@@ -373,8 +389,9 @@ class OperationRecoveryTest {
         val later = earlier.copy(id = "new", creation = draft.copy(body = "新版正文"), state = ResultState.Unknown)
         library.begin(later, later.creation!!)
         library.resolve(listOf(Resolution(earlier, ResultState.Satisfied, "旧回读")))
-        assertEquals(ResultState.Unverifiable, store.records.attempts.single { it.id == earlier.id }.state)
+        assertEquals(earlier, store.records.attempts.single { it.id == earlier.id })
         library.finish(later)
+        assertTrue(store.records.attempts.single { it.id == earlier.id }.superseded)
         val publication = old.copy(origin = "1.2.1")
         library.begin(publication, reply)
         library.finish(publication, evidence = "2/41")

@@ -47,7 +47,7 @@ internal data class Attempt(val id: String, val target: Target, val creation: Dr
                             val mailCheck: MailCheck? = null, val checksStopped: Boolean = false,
                             val faces: FaceProof? = null, val allocationOwner: Long? = null,
                             val checkingNow: Boolean = false, val superseded: Boolean = false,
-                            val moveBefore: String? = null) {
+                            val moveBefore: String? = null, val editOrder: Long = 0) {
     fun covers(other: Target): Boolean {
         if (target.operation != other.operation) return false
         if (target.operation == Operation.Buy) return target.topic != null && target.topic.id == other.topic?.id &&
@@ -97,7 +97,7 @@ internal data class AccountData(
     val readLimits: app.kf.site.ReadLimits = app.kf.site.ReadLimits(),
 ) {
     fun migrateDrafts(): AccountData {
-        if (drafts.none { it.pending || !it.target.operation.writing } && attempts.none { it.origin.isEmpty() }) return this
+        if (drafts.none { it.pending || !it.target.operation.writing } && attempts.none { it.origin.isEmpty() }) return reconcileLegacyEdits()
         val rows = attempts + drafts.mapIndexedNotNull { index, draft ->
             val op = draft.target.operation
             if (!draft.pending) null else Attempt("v11-$index-${draft.target.key}", draft.target,
@@ -122,7 +122,7 @@ internal data class AccountData(
                 else -> active += row.copy(origin = source, state = ResultState.Unverifiable, reason = row.missingReason(), archived = true)
             }
         }
-        return copy(drafts = drafts.filter { it.target.operation.writing && !it.pending }, attempts = active, historyOfActions = history)
+        return copy(drafts = drafts.filter { it.target.operation.writing && !it.pending }, attempts = active, historyOfActions = history).reconcileLegacyEdits()
     }
 
     fun recoverInterrupted(): AccountData {

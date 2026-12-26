@@ -124,6 +124,26 @@ internal fun AccountData.claimBlocked(target: Target) = target.operation == Oper
 
 internal val AccountData.operations get() = attempts + historyOfActions
 
+private fun Attempt.confirmsLaterEdit(old: Attempt): Boolean {
+    if (target.operation != Operation.Edit || state !in setOf(ResultState.Completed, ResultState.Satisfied) ||
+        id == old.id || target.post == null || target.topic == null || target.member == null ||
+        target.member.uid != old.target.member?.uid || !covers(old.target)) return false
+    if (editOrder > 0) return editOrder > old.editOrder
+    // Pre-224 partial records have no sequence number. Only strictly disjoint intervals qualify.
+    return old.editOrder == 0L && old.submittedAt != null && old.checkedAt != null && old.submittedAt <= old.checkedAt &&
+        submittedAt != null && checkedAt != null && old.checkedAt < submittedAt && submittedAt <= checkedAt
+}
+
+internal fun AccountData.reconcileLegacyEdits(): AccountData {
+    if (historyOfActions.none { it.target.operation == Operation.Edit && it.state == ResultState.Partial && it.editOrder == 0L && !it.superseded }) return this
+    val revised = historyOfActions.mapIndexed { index, old ->
+        if (old.target.operation == Operation.Edit && old.state == ResultState.Partial && !old.superseded && old.editOrder == 0L &&
+            (0 until index).any { historyOfActions[it].confirmsLaterEdit(old) })
+            old.copy(superseded = true, checksStopped = true) else old
+    }
+    return if (revised == historyOfActions) this else copy(historyOfActions = revised)
+}
+
 // A stale cached price cannot authorize another charge for the same post. A legacy
 // purchase without a post id remains a separate risk, never proof of a particular floor.
 internal fun AccountData.purchaseFor(target: Target): Attempt? {
@@ -165,6 +185,14 @@ internal fun AccountData.replaceRecord(before: Attempt, after: Attempt): Account
     require(before.id == after.id && before.target == after.target)
     if (operations.singleOrNull { it.id == before.id } != before) return this
     val guarded = after.state in setOf(ResultState.Prepared, ResultState.Checking, ResultState.Unknown, ResultState.Unverifiable)
-    return copy(attempts = attempts.filterNot { it.id == before.id } + listOfNotNull(after.takeIf { guarded }),
+    val updated = copy(attempts = attempts.filterNot { it.id == before.id } + listOfNotNull(after.takeIf { guarded }),
         historyOfActions = listOfNotNull(after.takeUnless { guarded }) + historyOfActions.filterNot { it.id == before.id })
+    if (after.target.operation != Operation.Edit || after.state !in setOf(ResultState.Completed, ResultState.Satisfied)) return updated
+    fun retire(old: Attempt) = if (!old.superseded && old.state in setOf(ResultState.Checking, ResultState.Unknown,
+        ResultState.Unverifiable, ResultState.Partial) && after.confirmsLaterEdit(old)) {
+        if (old.state == ResultState.Partial) old.copy(superseded = true, checksStopped = true)
+        else old.copy(archived = true, checksStopped = true, superseded = true, checkingNow = false,
+            state = ResultState.Unverifiable, reason = "已确认后续编辑，无法用当前正文核实旧版本")
+    } else old
+    return updated.copy(attempts = updated.attempts.map(::retire), historyOfActions = updated.historyOfActions.map(::retire))
 }

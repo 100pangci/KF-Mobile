@@ -156,13 +156,11 @@ internal class Library(
         try {
             profile.value = store.update { data ->
                 check(data.attempts.single { it.id == attempt.id } == prepared)
-                val next = data.replaceRecord(prepared, attempt)
-                // A later edit supersedes earlier snapshots. Keep their uncertainty and original content.
-                next.copy(drafts = data.drafts.filterNot { it == draft }, attempts = next.attempts.map { row ->
-                    if (attempt.target.operation == Operation.Edit && row.id != attempt.id && row.covers(attempt.target))
-                        row.copy(archived = true, checksStopped = true, superseded = true, checkingNow = false, state = ResultState.Unverifiable,
-                            reason = "已有后续编辑，无法用当前正文核实旧版本") else row
-                })
+                val sending = if (attempt.target.operation == Operation.Edit) {
+                    val last = data.operations.filter { it.covers(attempt.target) }.maxOf { it.editOrder }
+                    attempt.copy(editOrder = last + 1)
+                } else attempt
+                data.replaceRecord(prepared, sending).copy(drafts = data.drafts.filterNot { it == draft })
             }
         } catch (e: Exception) {
             // The caller cannot dispatch until begin returns. Only retire the exact preparation,
@@ -244,6 +242,10 @@ internal class Library(
                 if (current.target.operation == Operation.Mail && state == ResultState.Accepted &&
                     (proof == null || !current.canOwnTracking(proof, data.operations))) continue
                 if (current.superseded) continue
+                // A read started before a subsequent edit cannot establish the current version.
+                if (current.target.operation == Operation.Edit && data.attempts.any {
+                    it.covers(current.target) && it.editOrder > current.editOrder && it.state != ResultState.Prepared
+                }) continue
                 val supplement = proof != null && (current.state == ResultState.Partial && (current.evidenceId == null || current.evidenceId == proof) ||
                     current.awaitingFloor && state == ResultState.Completed && proof == reply?.link?.evidenceId())
                 if (current.copy(archived = row.archived) != row || !supplement && current.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable)) continue
@@ -325,7 +327,7 @@ internal class Library(
                 throw app.kf.domain.ForumFailure(Problem.Changed)
             val paid = current.paid || resolved.paid
             val updated = data.replaceRecord(current, resolved.copy(archived = resolved.archived || current.archived, paid = paid,
-                checks = current.checks, state = if (paid && outcome == Receipt.Confirmed) ResultState.Completed else state,
+                checks = current.checks, editOrder = current.editOrder, state = if (paid && outcome == Receipt.Confirmed) ResultState.Completed else state,
                 reason = if (paid && outcome == Receipt.Confirmed) "已付款，正文已恢复" else resolved.reason))
             if (rejected == null || !rejected.target.operation.writing) updated
             else updated.copy(drafts = listOf(rejected) + updated.drafts.filterNot { it == rejected })
