@@ -183,6 +183,43 @@ class AccountActionsTest {
         }
     }
 
+    @Test fun aSingleBookmarkNeedsTheOppositeMembershipBeforeAndAfterTheMove() = runTest {
+        for (destination in listOf("0", "5")) for (case in listOf("moved", "unchanged", "fallback", "renamed", "lost")) {
+            val target = Target(Operation.Move, topic = TopicRef(2, "abc"))
+            val calls = mutableListOf<String>()
+            var sent = false
+            val engine = MockEngine { request ->
+                val type = request.url.parameters["type"]
+                if (request.method == HttpMethod.Post) {
+                    assertFalse(sent); sent = true; calls += "write"
+                    return@MockEngine respond("操作完成")
+                }
+                calls += type ?: "all"
+                val moved = sent && case != "unchanged"
+                val present = type == null || (type == destination) == moved || case == "fallback"
+                val row = if (present) """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=2&sf=abc'>星空</a></td>
+                    <td><input type=checkbox name='delid[]' value=2></td></tr>""" else ""
+                val name = if (sent && case == "renamed") "改名" else "摄影"
+                val html = viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${if (present) 1 else 0} 篇</div><div class=k_fav_cate>
+                    <a class=k_fav_catea href='profile.php?action=favor&type=0'>默认</a><a class=k_fav_catea href='profile.php?action=favor&type=5'>$name</a></div>
+                    <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>$row</table>
+                    <input type=radio name=job value=change><select name=type><option value=0>默认</option><option value=5>$name</option></select></form></div>"""
+                respond(if (sent && case == "lost" && type != null && type != destination) "" else html)
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { client ->
+                client.bindOwner(71)
+                val form = client.prepare(target)
+                val result = client.submit(form, Draft(target, category = destination), Extras())
+                if (case == "moved") {
+                    assertEquals(Receipt.Confirmed, result)
+                    assertTrue(form.currentOnly)
+                    val source = if (destination == "0") "5" else "0"
+                    assertEquals(listOf("all", "all", destination, source, "write", destination, "all", source), calls)
+                } else assertNotEquals(Receipt.Confirmed, result, case)
+            }
+        }
+    }
+
     @Test fun unmarkedCategoriesRejectIgnoredSelectorsMissingAndConflictingMembership() = runTest {
         fun page(type: Long?, vararg ids: Int, invalid: String = ""): CommunityPage {
             val rows = ids.joinToString("") { """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$it&sf=abc'>星空</a></td>
