@@ -22,6 +22,120 @@ import kotlin.time.Duration.Companion.seconds
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
+    @Test fun roundFourSameWifiResetRecoversWithoutAConnectivityEvent() = runTest(timeout = 12.seconds) {
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val row = old.copy(origin = "1.2.1", state = ResultState.Checking)
+        val store = Store(AccountData(1, attempts = listOf(row)))
+        val library = Library(backgroundScope, store) { fail() }
+        val calls = mutableListOf<String>()
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            calls += req.url.encodedPath
+            if (calls.size == 1) throw kotlinx.io.IOException("reset")
+            respond(text)
+        }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            library.data.first { it.attempts.singleOrNull()?.let { a -> a.checks == 1 && !a.checkingNow } == true }
+            val edit = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(41))
+            val later = Attempt("later", edit, reply.copy(target = edit), origin = "1.2.1")
+            library.begin(later, later.creation!!)
+            library.finish(later, Receipt.Unknown)
+            val done = library.data.first { it.historyOfActions.size == 2 }
+            assertEquals("2/41", done.historyOfActions.single { it.id == row.id }.evidenceId)
+            assertEquals(ResultState.Satisfied, done.historyOfActions.single { it.id == later.id }.state)
+            assertEquals(List(2) { "/read.php" }, calls)
+        }
+    }
+
+    @Test fun roundFourPartialEditOnlyYieldsAfterAConfirmedReplacement() = runTest {
+        val edit = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(41))
+        val a = reply.copy(target = edit, originals = listOf(7L, 8L), removed = setOf(8L))
+        val b = a.copy(body = "确认的新正文")
+        fun row(id: String, draft: Draft) = Attempt(id, edit, draft, origin = "1.2.1", digest = draft.intentDigest(Extras(), id))
+        val store = Store(AccountData(1))
+        val library = Library(backgroundScope, store) { fail() }
+        val first = row("first", a)
+        library.begin(first, a)
+        library.finish(first, partial = "正文已确认，原附件未核实")
+        val next = row("next", b)
+        library.begin(next, b)
+        assertNotNull(store.records.duplicate(a, Extras()))
+        library.finish(next)
+        store.records = Json.decodeFromString(Json.encodeToString(store.records))
+        assertNull(store.records.duplicate(a, Extras()))
+        val again = Library(backgroundScope, store) { fail() }
+        val last = row("last", a)
+        again.begin(last, a)
+        assertFailsWith<ForumFailure> { again.begin(row("duplicate", a), a) }
+        again.finish(first)
+        again.finish(last, currentOnly = true)
+        assertEquals(3, store.records.historyOfActions.size)
+        assertEquals(a, store.records.historyOfActions.single { it.state == ResultState.Partial }.creation)
+    }
+
+    @Test fun roundFourUnconfirmedEditCannotReleaseAnOldGuard() = runTest {
+        val edit = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(41))
+        val a = reply.copy(target = edit)
+        val b = a.copy(body = "另一版")
+        for (result in listOf(Receipt.Unknown, Receipt.Rejected(Problem.Denied))) {
+            val previous = Attempt("old", edit, a, origin = "1.2.1", state = ResultState.Checking)
+            val store = Store(AccountData(1, attempts = listOf(previous)))
+            val library = Library(backgroundScope, store) { fail() }
+            val next = Attempt("new", edit, b, origin = "1.2.1")
+            library.begin(next, b)
+            library.finish(next, result)
+            assertNotNull(store.records.duplicate(a, Extras()))
+        }
+    }
+
+    @Test fun roundFourStaleRewardPageDoesNotAuthorizeAnEarlierCycle() {
+        fun claim(day: String) = Target(Operation.Claim, rewardPeriod = RewardPeriod(71, day))
+        val done = Attempt("r", claim("2026-12-26"), origin = "1.2.1", state = ResultState.Completed)
+        val data = AccountData(1, historyOfActions = listOf(done))
+        assertTrue(data.claimBlocked(claim("2026-12-25")))
+        assertTrue(data.claimBlocked(claim("2026-12-26")))
+        assertFalse(data.claimBlocked(claim("2026-12-27")))
+    }
+
+    private fun favoritePage(count: Int, type: Long?, members: List<Int> = listOf(2, 3), label: String = "类"): String {
+        val ids = members.filter { type == null || type == (it - 1).toLong() }
+        val tabs = (0 until count).joinToString("") { "<a class=k_fav_catea href='profile.php?action=favor&type=$it'>$label$it</a>" }
+        val options = (0 until count).joinToString("") { "<option value=$it>$label$it</option>" }
+        val rows = ids.joinToString("") { """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$it&sf=abc'>星空</a></td>
+            <td><input type=checkbox name='delid[]' value=$it></td></tr>""" }
+        return viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${ids.size} 篇</div><div class=k_fav_cate>$tabs</div>
+            <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>$rows</table>
+            <input type=radio name=job value=change><select name=type>$options</select></form></div>"""
+    }
+
+    @Test fun roundFourCompletePartitionSurvivesMoreThanThreeCategories() = runTest(timeout = 20.seconds) {
+        for (count in listOf(4, 6)) {
+            val row = Attempt("move", Target(Operation.Move, topic = topic), origin = "1.2.1",
+                digest = moveDigest("move", 1, "类1"), state = ResultState.Checking)
+            val store = Store(AccountData(1, attempts = listOf(row)))
+            val library = Library(backgroundScope, store) { fail() }
+            val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+            val engine = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                assertEquals("favor", req.url.parameters["action"])
+                respond(favoritePage(count, req.url.parameters["type"]?.toLong()))
+            }
+            ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val worker = CoroutineScope(backgroundScope.coroutineContext + Job())
+                try {
+                    OperationRecovery(worker, library, api, ForumRepository(worker, store, { fail() }), { false }, { fail() }) {}
+                    val done = library.data.first { it.operations.singleOrNull()?.state in setOf(ResultState.Unverifiable, ResultState.Satisfied) }
+                    assertEquals(ResultState.Satisfied, done.operations.single().state)
+                    assertTrue(engine.requestHistory.size <= 12)
+                    assertEquals((0 until count).toSet(), engine.requestHistory.mapNotNull { it.url.parameters["type"]?.toInt() }.toSet())
+                } finally { worker.cancel() }
+            }
+        }
+    }
+
     @Test fun maskedAndUnboundRoundTwoFragmentsRemainUnknown() {
         val fragments = mapOf(
             Operation.Claim to "领取成功，请明天??",

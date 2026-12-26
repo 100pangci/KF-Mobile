@@ -16,6 +16,56 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
+    @Test fun roundFourImmediateTrackingCannotAssignAsRecordToB() = runTest {
+        var writes = 0
+        val store = Store()
+        val engine = MockEngine { req -> when (req.url.parameters["action"]) {
+            "write" -> respond(mailExample)
+            "scout" -> respond(if (writes < 2) emptyTracking else trackingRow)
+            null -> { assertEquals(HttpMethod.Post, req.method); writes++; throw IOException("lost") }
+            else -> fail("不得打开来信或详情")
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val editor = backgroundScope.editor(store, api)
+            val drafts = listOf("第一封", "第二封").map { note.copy(title = "星空", body = it) }
+            for (draft in drafts) {
+                editor.open(target); editor.ready(); editor.edit(draft); editor.send(); editor.send()
+                editor.awaitBackgroundResult()
+            }
+            assertEquals(2, writes)
+            assertEquals(4, engine.requestHistory.count { it.url.parameters["action"] == "scout" })
+            assertEquals(drafts, store.records.attempts.map { it.creation })
+            assertTrue(drafts.all { store.records.duplicate(it, Extras()) != null })
+            assertTrue(store.records.historyOfActions.isEmpty())
+            assertFalse(editor.message.value.orEmpty().contains("已受理"))
+        }
+    }
+
+    @Test fun roundFourMissingMailBaselineClosesAndReportsRetainedContentOnce() = runTest {
+        var writes = 0
+        val store = Store()
+        val engine = MockEngine { req ->
+            if (req.method == HttpMethod.Post) { writes++; throw IOException("lost") }
+            respond(mailExample)
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val editor = backgroundScope.editor(store, api)
+            editor.open(target); editor.ready(); editor.edit(note); editor.send(); editor.send()
+            editor.awaitBackgroundResult()
+            assertEquals(1, writes)
+            assertEquals(note, store.records.attempts.single().creation)
+            assertEquals(ResultState.Unverifiable, store.records.attempts.single().state)
+            assertContains(editor.message.value.orEmpty(), "无法确认")
+            assertContains(editor.message.value.orEmpty(), "已保留")
+            editor.dismissMessage()
+            val fresh = backgroundScope.editor(store, api)
+            fresh.open(target); assertTrue(fresh.ready().draft.body.isBlank())
+            assertNull(fresh.message.value)
+        }
+    }
+
     @Test fun onlyTheDispatchedGearAcceptsTheCompleteRefreshFragment() = runTest {
         val equip = Target(Operation.Equip, item = 105)
         val notice = "装备完毕<br>请刷新"
