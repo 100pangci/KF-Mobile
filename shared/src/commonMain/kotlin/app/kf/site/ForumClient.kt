@@ -257,7 +257,9 @@ internal class ForumClient(
     suspend fun login(user: String, password: String): Login = withContext(Dispatchers.Default) {
         access.withLock {
             val form = request(LOGIN) { ForumParser.form(it, user, password) }
+            if (cooldown > 0) throw ForumFailure(Problem.Busy)
             request(LOGIN, FormDataContent(form), LOGIN, parse = ForumParser::requireLoginResult)
+            if (cooldown > 0) throw ForumFailure(Problem.Busy)
             val current = owner
             val login = authenticatedHome()
             if (login.uid != null && (current == null || login.uid == current)) {
@@ -494,6 +496,7 @@ internal class ForumClient(
             val op = draft.target.operation
             if ((op.needsConsent || extras.packet.isNotBlank()) && !extras.accepted) throw ForumFailure(Problem.FormChanged)
             if (op.evidence == Evidence.Query) throw ForumFailure(Problem.FormChanged)
+            if (automaticPaused) throw ForumFailure(if (limits.value.challenge) Problem.Verification else Problem.Busy)
             if (op == Operation.Buy || op.post) prices.keys.removeAll { it.topic?.id == draft.target.topic?.id }
             val form = if (prepared.refreshNeeded() || op.needsConsent || op in setOf(Operation.Profile, Operation.Edit,
                     Operation.DeleteMail, Operation.Folder, Operation.Move, Operation.Unfavorite, Operation.Block) ||
@@ -550,6 +553,7 @@ internal class ForumClient(
             measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
             currentCoroutineContext().ensureActive()
             if (owner != uid) throw ForumFailure(Problem.Expired)
+            checkAutomatic(uid)
             if (before != null) prepared.replyCheck = replyCheck(before, uid, null, extras, prepared,
                 prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) })
             measure(RequestPhase.Persist) { beforeSend() }
