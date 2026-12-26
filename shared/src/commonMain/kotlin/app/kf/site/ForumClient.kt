@@ -84,8 +84,17 @@ internal class ForumClient(
     private var blockedUntil = TimeSource.Monotonic.markNow()
     internal var recoveryRows: () -> List<app.kf.data.Attempt> = { emptyList() }
     internal var observedReading: suspend (List<Resolution>) -> Unit = {}
-    internal var automaticPaused = false
-        private set
+    internal val limits get() = session.limits
+    internal val now get() = session.now
+    internal val cooldown get() = limits.value.delayAt(now)
+    internal val automaticPaused get() = limits.value.challenge || cooldown > 0
+
+    private suspend fun restrict(next: ReadLimits) {
+        if (next == limits.value) return
+        limits.value = next
+        // A storage failure must not replace the result of a mutation already dispatched.
+        if (owner != null) try { saveSession() } catch (_: Exception) { currentCoroutineContext().ensureActive() }
+    }
 
     /** Issue at most one query. A continuation is a capability for one result set, never a new POST. */
     suspend fun search(query: ForumQuery, cursor: SearchCursor? = null): CommunityPage = withContext(Dispatchers.Default) {
@@ -148,6 +157,7 @@ internal class ForumClient(
 
     fun bindOwner(uid: Long?) {
         if (owner != uid) {
+            if (owner != null) limits.value = ReadLimits()
             owner?.let { session.rememberSearch(it, null) }
             searches.clear()
             bookmark = null
@@ -190,7 +200,8 @@ internal class ForumClient(
         }
     }
 
-    suspend fun community(route: CommunityRoute, automatic: Boolean = false): CommunityPage = withContext(Dispatchers.Default) {
+    suspend fun community(route: CommunityRoute, automatic: Boolean = false,
+                          reserve: (suspend () -> Unit)? = null): CommunityPage = withContext(Dispatchers.Default) {
         access.withLock {
             if (automatic && (automaticPaused || route.section !in setOf(Section.Tracking, Section.Favorites))) throw ForumFailure(Problem.Busy)
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
@@ -205,7 +216,7 @@ internal class ForumClient(
                         ?.toString() ?: ForumParser.fail(doc)
                 }
             } else route.address()
-            val result = request(address) { CommunityPages.parse(route, it, uid) }
+            val result = request(address, reserve = reserve) { CommunityPages.parse(route, it, uid) }
             saveSession()
             result
         }
@@ -215,7 +226,10 @@ internal class ForumClient(
         access.withLock {
             val form = request(LOGIN) { ForumParser.form(it, user, password) }
             request(LOGIN, FormDataContent(form), LOGIN, parse = ForumParser::requireLoginResult)
-            authenticatedHome()
+            val current = owner
+            val login = authenticatedHome()
+            if (login.uid != null && (current == null || login.uid == current)) restrict(limits.value.copy(challenge = false))
+            login
         }
     }
 
@@ -239,15 +253,18 @@ internal class ForumClient(
     }
 
     private suspend fun authenticatedHome(): Login = request(INDEX) { html ->
-        val page = ForumParser.parse(PageKey.Home, html, controls(PageKey.Home, html)) { owner = it }
+        val page = ForumParser.parse(PageKey.Home, html, controls(PageKey.Home, html)) {
+            if (owner != null && owner != it) throw ForumFailure(Problem.Expired)
+            bindOwner(it)
+        }
         Login(page as ForumPage.Home, owner)
     }
 
     suspend fun fetch(key: PageKey): ForumPage = fetchPage(key, false)
 
-    suspend fun recoverReading(key: PageKey.Read) = fetchPage(key, true) as ForumPage.Reading
+    suspend fun recoverReading(key: PageKey.Read, reserve: suspend () -> Unit = {}) = fetchPage(key, true, reserve) as ForumPage.Reading
 
-    private suspend fun fetchPage(key: PageKey, automatic: Boolean): ForumPage = withContext(Dispatchers.Default) {
+    private suspend fun fetchPage(key: PageKey, automatic: Boolean, reserve: (suspend () -> Unit)? = null): ForumPage = withContext(Dispatchers.Default) {
         var matches = emptyList<Resolution>()
         access.withLock {
             if (automatic && automaticPaused) throw ForumFailure(Problem.Busy)
@@ -256,7 +273,7 @@ internal class ForumClient(
                 if (bookmark?.defaults?.draft?.target?.topic?.id == key.topic.id) bookmark = null
             }
             var verifiedOwner: Long? = null
-            val page = request(key.address()) { html ->
+            val page = request(key.address(), reserve = reserve) { html ->
                 val result = ForumParser.parse(key, html, controls(key, html)) { observed ->
                     if (owner != null && observed != null && observed != owner) throw ForumFailure(Problem.Expired)
                     if (owner != null && observed == null && key == PageKey.Home) throw ForumFailure(Problem.Changed)
@@ -516,7 +533,8 @@ internal class ForumClient(
                 prepared.replyCheck = null
                 return@withLock Receipt.Unknown
             }
-            if (automaticPaused || op.evidence == Evidence.DirectOnly) return@withLock result
+            if (before != null) prepared.replyCheck = replyCheck(before, uid, returned, extras, prepared,
+                prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) })
             if (result == Receipt.Confirmed && op.post) {
                 if (draft.files > 0 || extras.packet.isNotBlank()) prepared.partial = "正文已发表，" + listOfNotNull(
                     "附件仍未核实".takeIf { draft.files > 0 }, "红包是否发放尚不确定".takeIf { extras.packet.isNotBlank() }
@@ -525,6 +543,7 @@ internal class ForumClient(
                 if (returned == null && draft.files == 0) return@withLock result
             } else if (result == Receipt.Paid || result == Receipt.Accepted && draft.saveCopy) received(result)
             else if (result != Receipt.Unknown) return@withLock result
+            if (automaticPaused || op.evidence == Evidence.DirectOnly) return@withLock result
             // After crossing the network boundary even a malformed verification page means unknown.
             try {
                 val verified = confirmState(draft, extras, uid, returned, sentBefore, before, prepared)
@@ -556,7 +575,6 @@ internal class ForumClient(
             Operation.New, Operation.Reply, Operation.Quote, Operation.Edit -> {
                 val smileRoot = prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", ignoreCase = true) }
                 val match = if (before != null) {
-                    prepared.replyCheck = replyCheck(before, uid, returned, extras, prepared, smileRoot)
                     val check = prepared.replyCheck ?: return false
                     findReply(draft, check)
                 } else {
@@ -635,9 +653,15 @@ internal class ForumClient(
     }
 
     private suspend fun <T> request(address: String, body: OutgoingContent? = null, referer: String = ROOT,
-                                    mutation: Boolean = false, reserved: Boolean = false, redirect: ((String) -> T?)? = null, parse: (String) -> T): T {
+                                    mutation: Boolean = false, reserved: Boolean = false, redirect: ((String) -> T?)? = null,
+                                    reserve: (suspend () -> Unit)? = null, parse: (String) -> T): T {
         if (!reserved) measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
         else session.markDispatch()
+        if (reserve != null) {
+            currentCoroutineContext().ensureActive()
+            if (automaticPaused) throw ForumFailure(Problem.Busy)
+            reserve()
+        }
         val response = try {
             measure(RequestPhase.Network) {
                 http.request(address) {
@@ -657,12 +681,15 @@ internal class ForumClient(
             currentCoroutineContext().ensureActive()
             throw ForumFailure(Problem.Offline)
         }
-        if (response.status.value == 429 || response.status.value >= 500 || response.headers[HttpHeaders.RetryAfter] != null) automaticPaused = true
+        val retry = response.headers[HttpHeaders.RetryAfter]
+        val status = response.status.value
+        val restricted = status == 429 || status in 500..599 || retry != null
+        if (restricted) restrict(limits.value.backOff(now, status == 429, retry, response.headers[HttpHeaders.Date]))
         when (response.status.value) {
             200 -> Unit
             401 -> throw ForumFailure(Problem.Expired)
             403 -> throw ForumFailure(Problem.Denied)
-            429 -> throw ForumFailure(Problem.Busy, response.headers[HttpHeaders.RetryAfter]?.toIntOrNull()?.takeIf { it in 1..86400 })
+            429 -> throw ForumFailure(Problem.Busy, (cooldown.coerceAtMost(2_147_483_647_000L) + 999).div(1000).toInt())
             in 500..599 -> throw ForumFailure(if (mutation) Problem.Unexpected else Problem.Busy)
             in 300..399 -> {
                 val location = response.headers.getAll(HttpHeaders.Location)?.singleOrNull()
@@ -680,10 +707,15 @@ internal class ForumClient(
             throw ForumFailure(Problem.Offline)
         }
         val result = try { measure(RequestPhase.Parse) { parse(html) } } catch (e: ForumFailure) {
-            if (e.problem == Problem.Verification || e.problem == Problem.Busy) automaticPaused = true
+            if (e.problem == Problem.Verification) restrict(limits.value.copy(challenge = true))
+            if (e.problem == Problem.Busy && !restricted) restrict(limits.value.backOff(now, true, e.waitSeconds?.toString()))
             throw e
         }
-        if (result is Receipt.Rejected && result.problem in setOf(Problem.Busy, Problem.Verification)) automaticPaused = true
+        when ((result as? Receipt.Rejected)?.problem) {
+            Problem.Verification -> restrict(limits.value.copy(challenge = true))
+            Problem.Busy -> if (!restricted) restrict(limits.value.backOff(now, true, null))
+            else -> if (!restricted && !automaticPaused && !mutation && limits.value.failures > 0) restrict(ReadLimits())
+        }
         currentCoroutineContext().ensureActive()
         if (!mutation || result == Receipt.Confirmed) {
             session.receive(response.headers.getAll(HttpHeaders.SetCookie).orEmpty())

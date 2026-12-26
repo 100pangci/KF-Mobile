@@ -349,7 +349,13 @@ internal class Reader(
     fun dismiss() { warning.value = null }
     fun warn(problem: Problem) { warning.value = problem }
     fun toggle(topic: Topic) = favoriteSync.change(listOf(topic), topic.ref.id !in library.data.value.confirmedBookmarks)
-    fun retryBookmarks() = library.reload()
+    fun retryBookmarks() {
+        library.reload()
+        scope.launch {
+            library.awaitWrites()
+            if (library.problem.value == null) recovery?.storageRestored()
+        }
+    }
     fun imageKey(address: String) = "$imageNamespace:$address"
 
     fun refreshEntry(topic: Topic) {

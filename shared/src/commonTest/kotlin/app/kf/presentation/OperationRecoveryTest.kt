@@ -7,13 +7,107 @@ import app.kf.site.*
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
-import io.ktor.http.HttpMethod
+import io.ktor.http.*
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlin.test.*
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
+    @Test fun retryDeadlinesRespectHttpDatesBadHeadersAndLocalBackoff() {
+        val initial = ReadLimits()
+        assertEquals(30_000L, initial.backOff(0, true, "bad").until)
+        assertEquals(5_000L, initial.backOff(0, false, null).until)
+        assertEquals(5_000L, initial.backOff(0, false, "0").until)
+        assertEquals(605_000L, initial.backOff(5000, true, "600").until)
+        assertEquals(65_000L, initial.backOff(5000, true, "Sun, 06 Nov 1994 08:50:37 GMT", "Sun, 06 Nov 1994 08:49:37 GMT").until)
+        assertEquals(300_000L, ReadLimits(failures = 6).backOff(0, false, null).until)
+    }
+
+    @Test fun throttledPaidReadKeepsItsBudgetAcrossReconnectAndRestart() = runTest {
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val buy = Target(Operation.Buy, topic = topic, post = PostId.Original, floor = 0)
+        val row = Attempt("paid", buy, price = 10, paid = true, origin = "1.2.1", state = ResultState.Refresh)
+        val store = Store(AccountData(1, historyOfActions = listOf(row)))
+        val library = Library(backgroundScope, store) { fail() }
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            when (req.url.encodedPath) {
+                "/index.php" -> respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "12"))
+                "/read.php" -> respond(buyExample.substringBefore("<input type=button") + "</legend>示例正文</fieldset></div></div>")
+                else -> fail("payment replay")
+            }
+        }
+        var saved = byteArrayOf()
+        ForumClient(Session(clock) {}, { saved = it }, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            assertFailsWith<ForumFailure> { api.fetch(PageKey.Home) }
+            val restored = Session(clock).apply { restore(saved) }
+            assertEquals(12_000L, restored.limits.value.until)
+            val worker = OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }),
+                { false }, { fail() }) {}
+            repeat(10) { worker.connected() }
+            advanceTimeBy(11999); runCurrent()
+            assertEquals(1, engine.requestHistory.size)
+            assertEquals(0, store.records.operations.single().checks)
+            repeat(5) { worker.connected() }
+            advanceTimeBy(1); runCurrent()
+            val done = library.data.first { it.operations.single().state == ResultState.Completed }.operations.single()
+            assertEquals(1, done.checks)
+            assertTrue(done.paid)
+            assertEquals(2, engine.requestHistory.size)
+            assertEquals(done, store.records.historyOfActions.single())
+        }
+    }
+
+    @Test fun challengeNeedsANewVerifiedLoginEvenAfterAnOrdinaryHomePage() = runTest {
+        var first = true
+        val engine = MockEngine { req -> when {
+            first -> { first = false; respond("<p>安全验证</p>") }
+            req.url.encodedPath == "/index.php" -> respond(viewerMenu + Samples.Home)
+            req.method == HttpMethod.Post -> respond("<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>跳转</a>")
+            else -> respond(Samples.Login)
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            assertEquals(Problem.Verification, assertFailsWith<ForumFailure> { api.fetch(PageKey.Home) }.problem)
+            api.fetch(PageKey.Home)
+            assertTrue(api.automaticPaused)
+            assertFailsWith<ForumFailure> { api.recoverReading(PageKey.Read(topic)) }
+            assertEquals(2, engine.requestHistory.size)
+            api.login("synthetic", "example")
+            assertFalse(api.automaticPaused)
+            assertEquals(5, engine.requestHistory.size)
+        }
+    }
+
+    @Test fun laterRedirectOnlyReplyOnSameClientConfirmsAfter503() = runTest {
+        var now = 0L
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(now) }
+        var sent = 0
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val engine = MockEngine { req -> when {
+            req.url.encodedPath == "/index.php" -> respond("", HttpStatusCode.ServiceUnavailable)
+            req.method == HttpMethod.Post -> { sent++; respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "read.php?tid=2&sf=abc#pid41")) }
+            req.url.encodedPath == "/post.php" -> respond(form)
+            else -> respond(if (sent > 0) text else text.substringBefore("<div class=k_flr id=pid41>"))
+        } }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine) { followRedirects = false }).use { api ->
+            api.bindOwner(71)
+            assertFailsWith<ForumFailure> { api.fetch(PageKey.Home) }
+            now = 4999
+            assertTrue(api.automaticPaused)
+            now++
+            val prepared = api.prepare(reply.target)
+            assertEquals(Receipt.Confirmed, api.submit(prepared, reply.copy(category = "2"), Extras()))
+            assertEquals("2/41", prepared.verifiedPost?.evidenceId())
+            assertEquals(1, sent)
+            assertEquals(2, engine.requestHistory.count { it.url.encodedPath == "/read.php" })
+        }
+    }
     @Test fun freshDirectResultsNeverClaimToBeHistorical() = runTest {
         val store = Store(AccountData(1))
         val library = Library(backgroundScope, store) { fail() }

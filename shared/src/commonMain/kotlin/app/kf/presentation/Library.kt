@@ -155,13 +155,12 @@ internal class Library(
         }
     }
 
-    suspend fun reserveChecks(rows: List<Attempt>): List<Attempt> = lock.withLock {
-        val now = nowMillis()
+    suspend fun reserveChecks(rows: List<Attempt>, now: Long = nowMillis()): List<Attempt> = lock.withLock {
         val changes = rows.associateBy { it.id }
         val reserved = mutableListOf<Attempt>()
         profile.value = store.update { data ->
             fun reserve(row: Attempt): Attempt {
-                if (changes[row.id] != row || row.checks >= 3 || row.nextAt > now ||
+                if (changes[row.id] != row || row.checksStopped || row.checks >= 3 || row.nextAt > now ||
                     row.state !in setOf(ResultState.Checking, ResultState.Refresh)) return row
                 val exhausted = row.checks == 2 && !row.paid
                 return row.copy(checks = row.checks + 1, checkedAt = now, nextAt = now + if (row.checks == 0) 30_000 else 300_000,
