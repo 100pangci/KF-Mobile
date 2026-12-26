@@ -28,6 +28,13 @@ internal class FavoriteSync(private val scope: CoroutineScope, private val libra
     private var sync: Job? = null
     private var fullSync = false
 
+    fun moved(topic: Long, destination: Long, all: CommunityPage) {
+        val state = current.value
+        val selected = state.category?.takeIf { id -> all.tabs.any { it.second.id == id } }
+        val subset = state.subset?.takeIf { selected != null }?.let { if (selected == destination) it + topic else it - topic }
+        current.value = state.copy(tabs = all.tabs, category = selected, subset = subset, refreshed = true)
+    }
+
     fun refresh(category: Long? = null) {
         if (current.value.busy || client?.viewer == null) return
         fullSync = category == null

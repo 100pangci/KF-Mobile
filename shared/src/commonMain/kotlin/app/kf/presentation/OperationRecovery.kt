@@ -9,6 +9,8 @@ import app.kf.site.matchTracking
 import app.kf.site.matchReply
 import app.kf.site.Resolution
 import app.kf.site.ReadPermit
+import app.kf.site.verifyCategory
+import app.kf.site.topicIds
 import app.kf.site.faceIds
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -19,6 +21,7 @@ internal class OperationRecovery(
     private val scope: CoroutineScope, private val library: Library, private val api: ForumClient,
     private val repository: ForumRepository, private val busy: () -> Boolean,
     private val expired: () -> Unit, private val onReply: (Attempt, MatchedPost) -> Unit = { _, _ -> },
+    private val onMove: (Long, Long, CommunityPage) -> Unit = { _, _, _ -> },
     private val refresh: (ForumPage.Reading) -> Unit,
 ) {
     private val uid = api.viewer
@@ -56,25 +59,44 @@ internal class OperationRecovery(
 
     // Match salted intent against the authenticated full list. Only a category from that list can be read.
     private suspend fun resolveCategories(rows: List<Attempt>, all: CommunityPage, round: Round) {
-        if (!all.complete) return
+        val moving = rows.filter { it.target.operation == Operation.Move }
+        if (!all.complete) {
+            if (moving.isNotEmpty()) library.resolve(moving.map { Resolution(it, ResultState.Unverifiable, "收藏总清单不完整，无法确认目标分类") })
+            return
+        }
         val folders = rows.filter { it.target.operation == Operation.Folder }.mapNotNull { row ->
             all.tabs.singleOrNull { (name, route) -> (route.id ?: 0) > 0 &&
                 Draft(row.target, title = name).intentDigest(Extras(), row.id) == row.digest } ?: return@mapNotNull null
             Resolution(row, ResultState.Satisfied, "完整收藏清单中已有唯一匹配的分类")
         }
         if (folders.isNotEmpty()) library.resolve(folders)
-        val moves = rows.filter { it.target.operation == Operation.Move }.mapNotNull { row ->
+        val moves = moving.mapNotNull { row ->
             if (all.rows.none { it.topic?.ref?.id == row.target.topic?.id }) return@mapNotNull null
             val category = all.tabs.singleOrNull { (_, route) -> route.id != null &&
                 Draft(row.target, category = route.id.toString()).intentDigest(Extras(), row.id) == row.digest }?.second?.id
             category?.let { it to row }
         }
-        for ((category, batch) in moves.groupBy({ it.first }, { it.second })) {
-            if (uid != api.viewer || busy() || remaining == 0 || api.automaticPaused) return
-            val page = api.community(CommunityRoute(Section.Favorites, id = category), automatic = true, reserve = round.permit(batch))
-            if (uid != api.viewer || page.activeCategory != category) continue
-            val matching = round.started.filter { row -> batch.any { it.id == row.id } && page.rows.count { it.topic?.ref?.id == row.target.topic?.id } == 1 }
-            if (matching.isNotEmpty()) library.resolve(matching.map { Resolution(it, ResultState.Satisfied, "目标分类中已有该主题") })
+        val unavailable = moving.filterNot { row -> moves.any { it.second == row } }
+        if (unavailable.isNotEmpty()) library.resolve(unavailable.map { Resolution(it, ResultState.Unverifiable, "完整清单中缺少原主题或目标分类") })
+        val groups = moves.groupBy({ it.first }, { it.second })
+        val pages = mutableMapOf<Long, CommunityPage>()
+        suspend fun read(category: Long): CommunityPage? {
+            pages[category]?.let { return it }
+            if (uid != api.viewer || busy() || remaining == 0 || api.automaticPaused) return null
+            val page = api.community(CommunityRoute(Section.Favorites, id = category), automatic = true,
+                reserve = round.permit(groups[category].orEmpty()))
+            if (uid != api.viewer) return null
+            pages[category] = page
+            return page
+        }
+        for ((category, batch) in groups) {
+            val page = read(category) ?: return
+            if (!all.verifyCategory(category, page, ::read) || uid != api.viewer) continue
+            val matching = round.started.filter { row -> batch.any { it.id == row.id } && row.target.topic?.id in page.topicIds }
+            if (matching.isNotEmpty()) {
+                library.resolve(matching.map { Resolution(it, ResultState.Satisfied, "目标分类中已有该主题") })
+                matching.forEach { onMove(it.target.topic!!.id, category, all) }
+            }
         }
     }
 

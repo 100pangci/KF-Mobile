@@ -61,7 +61,7 @@ internal class Reader(
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
     val favoriteSync = FavoriteSync(scope, library, client, expired, ::warn)
-    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified, page, mailbox ->
+    val composer = Composer(scope, library, repository, client, expired, ::warn, favoriteSync::moved) { target, verified, page, mailbox ->
         val current = route.value
         val profile = target.operation == Operation.Profile
         if (target.operation.post || profile) home.invalidate()
@@ -88,7 +88,7 @@ internal class Reader(
             }
         } else if (target.operation == Operation.Claim || target.operation == Operation.Equip) {
             current.panel?.activityCompleted(target)
-        } else if (target.operation in setOf(Operation.Move, Operation.Folder, Operation.Favorite, Operation.Unfavorite)) {
+        } else if (target.operation in setOf(Operation.Folder, Operation.Favorite, Operation.Unfavorite)) {
             favoriteSync.refresh()
         } else if (current.panel?.route?.section in setOf(Section.Member, Section.Banned)) {
             current.panel?.load()
@@ -137,7 +137,7 @@ internal class Reader(
             home.state.value.busy || reading.state.value.busy || listing.state.value.busy ||
                 favoriteSync.state.value.busy || composer.state.value?.let { it.sending || it.loading } == true ||
                 route.value.panel?.state?.value?.loading == true
-        }, expired, composer::replyResolved) { page ->
+        }, expired, composer::replyResolved, favoriteSync::moved) { page ->
             if (reading.state.value.pages.any { it.key.cacheKey == page.source?.cacheKey } && !reading.state.value.busy) reading.accept(page)
         }
     }

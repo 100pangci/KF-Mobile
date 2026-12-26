@@ -25,6 +25,7 @@ internal data class Editing(
 internal class Composer(
     private val scope: CoroutineScope, private val library: Library, private val repository: ForumRepository,
     private val client: ForumClient?, private val expired: () -> Unit, private val warn: (Problem) -> Unit,
+    private val onMove: (Long, Long, CommunityPage) -> Unit = { _, _, _ -> },
     private val confirmed: (Target, PostLink?, ForumPage.Reading?, Pair<Section, CommunityPage>?) -> Unit = { _, _, _, _ -> },
 ) {
     private val current = MutableStateFlow<Editing?>(null)
@@ -375,6 +376,12 @@ internal class Composer(
                 attempt = outstanding)
             if (complete) {
                 changed = false
+                if (target.operation == Operation.Move) form.verifiedFavorites?.let { all ->
+                    try {
+                        library.syncBookmarks(all.rows.mapNotNull { it.topic }, all.complete)
+                        onMove(requireNotNull(target.topic).id, active.draft.category.toLong(), all)
+                    } catch (e: Exception) { e.problem(); localIssues += "本机收藏未更新" }
+                }
                 if (outcome == Receipt.Moderated) feedback.value = "已提交，等待版主审核"
                 if (target.operation == Operation.Mail) feedback.value = when {
                     outcome == Receipt.Confirmed -> "已发送，副本已保存到发件箱"

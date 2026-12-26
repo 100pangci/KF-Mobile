@@ -165,8 +165,10 @@ class AccountActionsTest {
                         }
                         !sent -> respond(favorites)
                         op == Operation.Move -> {
-                            assertEquals("5", url.parameters["type"])
-                            respond(if (verified) favorites.replace("<a href='profile", "<a aria-current=page href='profile") else favorites)
+                            if (url.parameters["type"] == null) respond(favorites) else {
+                                assertEquals("5", url.parameters["type"])
+                                respond(if (verified) favorites.replace("<a href='profile", "<a aria-current=page href='profile") else favorites)
+                            }
                         }
                         op == Operation.Unfavorite -> respond(if (verified) empty else empty.replace("0 篇", "1 篇"))
                         op == Operation.Folder -> respond(if (verified) favorites.replace("摄影</a>", "长曝光</a>") else favorites)
@@ -179,6 +181,37 @@ class AccountActionsTest {
                 }
             }
         }
+    }
+
+    @Test fun unmarkedCategoriesRejectIgnoredSelectorsMissingAndConflictingMembership() = runTest {
+        fun page(type: Long?, vararg ids: Int, invalid: String = ""): CommunityPage {
+            val rows = ids.joinToString("") { """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$it&sf=abc'>星空</a></td>
+                <td><input name='delid[]' value=$it></td></tr>""" }
+            val html = viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${ids.size} 篇</div><div class=k_fav_cate>
+                <a class=k_fav_catea href='profile.php?action=favor&type=0'>默认</a><a class=k_fav_catea href='profile.php?action=favor&type=5'>摄影</a></div>
+                <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>$rows</table>
+                <input type=radio name=job value=change><select name=type><option value=0>默认</option><option value=5>摄影</option></select></form></div>"""
+            return CommunityPages.parse(CommunityRoute(Section.Favorites, id = type), when (invalid) {
+                "duplicate" -> html.replace("摄影", "默认")
+                "deleted" -> html.replace("type=5", "type=7")
+                "option" -> html.replace("value=5", "value=7")
+                "wrong" -> html.replaceFirst("class=k_fav_catea", "aria-current=page")
+                "paging" -> html.replace("<form", "<div class=pages></div><form")
+                else -> html
+            }, 71)
+        }
+        val all = page(null, 2, 3)
+        val target = page(5, 2)
+        assertNull(target.activeCategory)
+        assertTrue(all.verifyCategory(5, target) { page(0, 3) })
+        for (bad in listOf("duplicate", "deleted", "option", "wrong", "paging")) {
+            assertFalse(all.verifyCategory(5, page(5, 2, invalid = bad)) { page(0, 3) }, bad)
+        }
+        for (other in listOf(null, page(0), page(0, 2, 3), page(5, 3), page(0, 4))) {
+            assertFalse(all.verifyCategory(5, target) { other })
+        }
+        assertFalse(all.verifyCategory(5, page(5, 2, 3)) { fail("fallback") })
+        assertFalse(page(null, 2).verifyCategory(5, target) { page(0) })
     }
 
     @Test fun aSentCopyNeedsANewIdAndMatchingRecipientSubjectAndContent() = runTest {

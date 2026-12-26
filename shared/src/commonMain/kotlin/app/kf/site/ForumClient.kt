@@ -658,7 +658,13 @@ internal class ForumClient(
                 val present = favorites.rows.any { it.topic?.ref?.id == target.topic?.id }
                 when (op) {
                     Operation.Favorite -> present
-                    Operation.Move -> present && favorites.activeCategory == category
+                    Operation.Move -> {
+                        if (!present || category == null || favorites.categoryPage != category) return false
+                        val all = communityPage(CommunityRoute(Section.Favorites))
+                        if (!all.verifyCategory(category, favorites) { id -> communityPage(CommunityRoute(Section.Favorites, id = id)) }) return false
+                        prepared.verifiedFavorites = all
+                        true
+                    }
                     Operation.Folder -> favorites.tabs.singleOrNull { it.first == draft.title.trim() && (it.second.id ?: 0) > 0 } != null
                     else -> favorites.complete && !present
                 }

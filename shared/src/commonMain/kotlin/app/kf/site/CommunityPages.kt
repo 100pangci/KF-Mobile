@@ -237,14 +237,25 @@ internal object CommunityPages {
             Regex("""收藏主题\s*([0-9]+)\s*篇""").findAll(it.text()).singleOrNull()?.groupValues?.get(1)?.toIntOrNull()
         }
         val allItems = selectedTabs.isEmpty() || selected != null && "type" !in selected.parameters
-        val complete = route.section == Favorites && route.id == null && allItems && total == rows.size &&
+        val intact = route.section == Favorites && total == rows.size &&
             root.selectFirst(".pages,.k_fav_pages") == null && root.select("table.k_fav_tbl").size == 1 &&
+            doc.selectFirst(".error,.k_error,.k_msgbox,[role=alert]") == null &&
             rows.distinctBy { it.topic?.ref?.id }.size == rows.size && root.select(rowSelector).size == rows.size &&
             root.select(rowSelector).zip(rows).all { (row, entry) ->
                 row.select("input[name]").singleOrNull { it.attr("name") == "delid[]" }?.attr("value") == entry.topic?.ref?.id?.toString()
             }
-        return CommunityPage(rows = rows, tabs = tabs(doc, route), activeCategory = active,
-            complete = complete)
+        val tabs = tabs(doc, route)
+        val links = tabs.mapNotNull { (label, tab) -> tab.id?.let { it to label } }
+        val distinct = links.map { it.first }.distinct().size == links.size && links.map { it.second }.distinct().size == links.size &&
+            root.select(".k_fav_cate a[href]").size == tabs.size
+        val options = root.select("form select[name=type]").singleOrNull { !it.hasAttr("disabled") }
+            ?.select("option[value]")?.filterNot { it.hasAttr("disabled") }?.mapNotNull { option ->
+                option.attr("value").toLongOrNull()?.takeIf { it >= 0 }?.let { it to option.text() }
+            }.orEmpty()
+        val choices = links.toMap().takeIf { distinct && options.size == links.size && options.toMap() == it }.orEmpty()
+        val category = route.id?.takeIf { id -> intact && distinct && (selectedTabs.isEmpty() || active == id) && links.any { it.first == id } }
+        return CommunityPage(rows = rows, tabs = tabs, activeCategory = active,
+            complete = intact && route.id == null && allItems, categoryPage = category, categoryChoices = choices)
     }
 
     private fun tabs(doc: Document, route: CommunityRoute): List<Pair<String, CommunityRoute>> {
