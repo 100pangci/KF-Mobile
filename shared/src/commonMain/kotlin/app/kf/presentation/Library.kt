@@ -40,7 +40,7 @@ internal class Library(
 
     init { write {
         val data = store.read().migrateDrafts()
-        if (data.attempts.any { it.state == ResultState.Prepared || it.state == ResultState.Unknown })
+        if (data.operations.any { it.checkingNow } || data.attempts.any { it.state == ResultState.Prepared || it.state == ResultState.Unknown })
             store.update { it.migrateDrafts().recoverInterrupted() } else data
     } }
 
@@ -90,7 +90,7 @@ internal class Library(
                 val id = row.target.topic?.id ?: continue
                 if (row.state == ResultState.Prepared || row.target.operation !in setOf(Operation.Favorite, Operation.Unfavorite)) continue
                 if ((id in data.confirmedBookmarks) == (row.target.operation == Operation.Favorite)) {
-                    data = data.replaceRecord(row, row.copy(state = ResultState.Satisfied, checkedAt = nowMillis(), reason = "完整收藏清单已符合目标"))
+                    data = data.replaceRecord(row, row.copy(state = ResultState.Satisfied, checkingNow = false, checkedAt = nowMillis(), reason = "完整收藏清单已符合目标"))
                 }
             }
             data
@@ -161,25 +161,39 @@ internal class Library(
         }
     }
 
+    // A reservation belongs to this Reader only. It expires automatically on process death.
+    private val held = mutableSetOf<String>()
     suspend fun reserveChecks(rows: List<Attempt>, now: Long = nowMillis()): List<Attempt> = lock.withLock {
-        val changes = rows.associateBy { it.id }
-        val reserved = mutableListOf<Attempt>()
-        profile.value = store.update { data ->
-            fun reserve(row: Attempt): Attempt {
-                if (changes[row.id] != row || row.checksStopped || row.checks >= 3 || row.nextAt > now ||
-                    row.state !in setOf(ResultState.Checking, ResultState.Refresh)) return row
-                val exhausted = row.checks == 2 && !row.paid
-                return row.copy(checks = row.checks + 1, checkedAt = now, nextAt = now + if (row.checks == 0) 30_000 else 300_000,
-                    archived = row.archived || exhausted, state = if (exhausted) ResultState.Unverifiable else row.state,
-                    reason = when {
-                        row.paid -> "已付款，等待原楼正文"
-                        exhausted -> "只读核验预算已用完，仍无唯一证据。原操作不会重发"
-                        else -> "尚未取得唯一证据，稍后只读复查"
-                    }).also { reserved += it }
-            }
-            data.copy(attempts = data.attempts.map(::reserve), historyOfActions = data.historyOfActions.map(::reserve))
+        val current = profile.value.operations.associateBy { it.id }
+        rows.filter { row -> current[row.id] == row && !row.checkingNow && !row.checksStopped && row.checks < 3 &&
+            row.nextAt <= now && row.state in setOf(ResultState.Checking, ResultState.Refresh) && held.add(row.id) }
+    }
+
+    suspend fun startChecks(rows: List<Attempt>, now: Long): List<Attempt> = lock.withLock {
+        val started = rows.associate { row ->
+            check(row.id in held)
+            row.id to row.copy(checkingNow = true, checks = row.checks + 1, checkedAt = now,
+                nextAt = now + if (row.checks == 0) 30_000 else 300_000)
         }
-        reserved
+        profile.value = store.update { data ->
+            if (!data.operations.containsAll(rows)) throw app.kf.domain.ForumFailure(Problem.Changed)
+            data.copy(attempts = data.attempts.map { started[it.id] ?: it }, historyOfActions = data.historyOfActions.map { started[it.id] ?: it })
+        }
+        started.values.toList()
+    }
+
+    suspend fun finishChecks(rows: List<Attempt>, handedOff: Set<String>) = lock.withLock {
+        val before = rows.associateBy { it.id }
+        held.removeAll(before.keys)
+        if (profile.value.operations.none { it.id in before && it.checkingNow }) return@withLock
+        profile.value = store.update { data ->
+            fun settle(row: Attempt): Attempt {
+                val previous = before[row.id] ?: return row
+                if (!row.checkingNow || previous.checks + 1 != row.checks) return row
+                return if (row.id in handedOff) row.afterCheck() else previous.copy(archived = row.archived)
+            }
+            data.copy(attempts = data.attempts.map(::settle), historyOfActions = data.historyOfActions.map(::settle))
+        }
     }
 
     suspend fun resolve(results: List<app.kf.site.Resolution>) = lock.withLock {
@@ -193,7 +207,7 @@ internal class Library(
                 if (current.copy(archived = row.archived) != row || !supplement && current.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable)) continue
                 val stopped = state == ResultState.Unverifiable || state == ResultState.Refresh
                 data = data.replaceRecord(current, current.copy(state = state, reason = reason, checkedAt = nowMillis(), evidenceId = proof,
-                    archived = current.archived || stopped, checksStopped = stopped,
+                    archived = current.archived || stopped, checksStopped = stopped, checkingNow = false,
                     creation = row.creation.takeIf { stopped || row.origin != "1.2.1" || state == ResultState.Partial }))
             }
             data

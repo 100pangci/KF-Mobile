@@ -12,11 +12,77 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
+    @Test fun dispatchGateRefundsOnlyUnsentReadsAndTheThirdReadCanResolveDirectly() = runTest {
+        for (used in listOf(0, 2)) for (fault in listOf("owner", "challenge", "cooldown", "cancel", "storage", "timeout")) {
+            val row = old.copy(origin = "1.2.1", checks = used, state = ResultState.Checking)
+            val store = Store(AccountData(1, attempts = listOf(row)))
+            val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+            val library = Library(scope, store) { fail() }
+            val changed = CompletableDeferred<Unit>()
+            val requests = mutableListOf<String>()
+            val engine = MockEngine { request ->
+                requests += request.method.value + request.url.encodedPath
+                assertEquals("2", request.url.parameters["tid"])
+                assertFalse(store.records.attempts.single().archived)
+                throw kotlinx.io.IOException("timeout")
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                store.onSave = { data ->
+                    if (data.attempts.single().checkingNow) {
+                        when (fault) {
+                            "owner" -> api.bindOwner(72)
+                            "challenge" -> api.limits.value = ReadLimits(challenge = true)
+                            "cooldown" -> api.limits.value = ReadLimits(until = api.now + 30_000)
+                            "cancel" -> scope.cancel()
+                            "storage" -> { changed.complete(Unit); throw ForumFailure(Problem.Storage) }
+                        }
+                    } else changed.complete(Unit)
+                }
+                OperationRecovery(scope, library, api, ForumRepository(scope, store, { fail() }), { false }, { fail() }) {}
+                changed.await()
+                scope.cancel()
+                scope.coroutineContext[Job]!!.join()
+            }
+            store.onSave = {}
+            store.records = Json.decodeFromString<AccountData>(Json.encodeToString(store.records)).recoverInterrupted()
+            if (fault == "timeout") {
+                assertEquals(listOf("GET/read.php"), requests)
+                assertEquals(used + 1, store.records.attempts.single().checks)
+                assertEquals(used == 2, store.records.attempts.single().archived)
+                continue
+            }
+            assertTrue(requests.isEmpty(), fault)
+            assertEquals(row, store.records.attempts.single(), fault)
+            val restored = Library(backgroundScope, store) { fail() }
+            val retry = MockEngine { request ->
+                assertEquals(HttpMethod.Get, request.method)
+                assertEquals("/read.php", request.url.encodedPath)
+                val inFlight = store.records.attempts.single()
+                assertTrue(inFlight.checkingNow && !inFlight.archived && inFlight.state == ResultState.Checking)
+                assertEquals(used + 1, store.records.recoverInterrupted().attempts.single().checks)
+                respond(text)
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(retry)).use { api ->
+                api.bindOwner(71)
+                OperationRecovery(backgroundScope, restored, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+                val saved = restored.data.first { it.historyOfActions.isNotEmpty() }.historyOfActions.single()
+                assertEquals(used + 1, saved.checks)
+                assertEquals(ResultState.Completed, saved.state)
+                assertFalse(saved.archived || saved.checkingNow)
+                assertEquals(1, retry.requestHistory.size)
+            }
+        }
+    }
     @Test fun newerEditStopsStaleReadsAndOldEditAnchorsDoNotOwnReplyProofs() = runTest {
         val edit = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(41))
         val draft = reply.copy(target = edit)
@@ -505,8 +571,9 @@ class OperationRecoveryTest {
     }
 
     private class Store(var records: AccountData) : LibraryStore, PageStore {
+        var onSave: (AccountData) -> Unit = {}
         override suspend fun read() = records
-        override suspend fun update(transform: (AccountData) -> AccountData) = transform(records).also { records = it }
+        override suspend fun update(transform: (AccountData) -> AccountData) = transform(records).also { onSave(it); records = it }
         override suspend fun get(key: String): Snapshot? = null
         override suspend fun put(key: String, value: Snapshot) = Unit
         override suspend fun keys() = emptySet<String>()
@@ -533,16 +600,23 @@ class OperationRecoveryTest {
         val store = Store(AccountData(1, attempts = listOf(ready, waiting)))
         val library = Library(backgroundScope, store) { fail() }
         val reserved = library.reserveChecks(listOf(ready, waiting)).single()
-        assertEquals(ResultState.Unverifiable, reserved.state)
-        assertEquals(3, reserved.checks)
+        assertEquals(ready, reserved)
         assertTrue(library.reserveChecks(listOf(reserved, waiting)).isEmpty())
+        val dispatched = library.startChecks(listOf(reserved), nowMillis()).single()
+        assertEquals(ResultState.Checking, dispatched.state)
+        assertEquals(3, dispatched.checks)
+        assertFalse(dispatched.archived)
+        library.finishChecks(listOf(reserved), setOf(reserved.id))
+        val exhausted = store.records.attempts.first { it.id == ready.id }
+        assertEquals(ResultState.Unverifiable, exhausted.state)
+        assertTrue(exhausted.archived)
         assertTrue(waiting in store.records.attempts)
         library.archive(listOf(waiting))
         library.awaitWrites()
         library.resolve(listOf(Resolution(waiting, ResultState.Completed, "本人新楼", "2/41")))
         assertTrue(store.records.historyOfActions.single().archived)
-        library.resolve(listOf(Resolution(reserved, ResultState.Completed, "同一楼", "2/41")))
-        assertEquals(reserved, store.records.attempts.single())
+        library.resolve(listOf(Resolution(exhausted, ResultState.Completed, "同一楼", "2/41")))
+        assertEquals(exhausted, store.records.attempts.single())
         library.finish(waiting, Receipt.Unknown)
         assertEquals(ResultState.Completed, store.records.historyOfActions.single().state)
     }

@@ -111,6 +111,18 @@ internal fun AccountData.riskFor(draft: Draft, extras: Extras) = attempts.any { 
 
 internal val AccountData.operations get() = attempts + historyOfActions
 
+internal fun Attempt.afterCheck(): Attempt {
+    val exhausted = checks >= 3 && state == ResultState.Checking && !paid
+    return copy(checkingNow = false, archived = archived || exhausted,
+        state = if (exhausted) ResultState.Unverifiable else state,
+        reason = when {
+            exhausted -> "只读核验预算已用完，仍无唯一证据。原操作不会重发"
+            state == ResultState.Refresh -> "已付款，等待原楼正文"
+            state == ResultState.Checking -> "尚未取得唯一证据，稍后只读复查"
+            else -> reason
+        })
+}
+
 internal fun AccountData.replaceRecord(before: Attempt, after: Attempt): AccountData {
     require(before.id == after.id && before.target == after.target)
     if (operations.singleOrNull { it.id == before.id } != before) return this

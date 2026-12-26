@@ -8,6 +8,7 @@ import app.kf.site.readKey
 import app.kf.site.matchTracking
 import app.kf.site.matchReply
 import app.kf.site.Resolution
+import app.kf.site.ReadPermit
 import app.kf.site.faceIds
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -27,8 +28,34 @@ internal class OperationRecovery(
     private var remaining = 4
     private var refillAt = 0L
 
+    private inner class Round {
+        private val held = mutableListOf<Attempt>()
+        private val dispatched = mutableSetOf<String>()
+        val started = mutableListOf<Attempt>()
+
+        fun permit(rows: List<Attempt>) = object : ReadPermit {
+            override suspend fun reserve() {
+                if (uid != api.viewer) throw ForumFailure(Problem.UnknownOwner)
+                if (remaining == 0) throw ForumFailure(Problem.Changed)
+                val fresh = rows.filterNot { it.id in dispatched }
+                if (fresh.isEmpty()) return
+                val slots = library.reserveChecks(fresh, api.now)
+                held.addAll(slots)
+                if (slots.isEmpty()) throw ForumFailure(Problem.Changed)
+                started.addAll(library.startChecks(slots, api.now))
+            }
+
+            override fun handedOff() {
+                dispatched.addAll(started.map { it.id })
+                if (--remaining == 0) refillAt = api.now + 300_000
+            }
+        }
+
+        suspend fun finish() = withContext(NonCancellable) { library.finishChecks(held, dispatched) }
+    }
+
     // Match salted intent against the authenticated full list. Only a category from that list can be read.
-    private suspend fun resolveCategories(rows: List<Attempt>, all: CommunityPage, reserve: suspend () -> Unit) {
+    private suspend fun resolveCategories(rows: List<Attempt>, all: CommunityPage, round: Round) {
         if (!all.complete) return
         val folders = rows.filter { it.target.operation == Operation.Folder }.mapNotNull { row ->
             all.tabs.singleOrNull { (name, route) -> (route.id ?: 0) > 0 &&
@@ -44,9 +71,9 @@ internal class OperationRecovery(
         }
         for ((category, batch) in moves.groupBy({ it.first }, { it.second })) {
             if (uid != api.viewer || busy() || remaining == 0 || api.automaticPaused) return
-            val page = api.community(CommunityRoute(Section.Favorites, id = category), automatic = true, reserve = reserve)
+            val page = api.community(CommunityRoute(Section.Favorites, id = category), automatic = true, reserve = round.permit(batch))
             if (uid != api.viewer || page.activeCategory != category) continue
-            val matching = batch.filter { row -> page.rows.count { it.topic?.ref?.id == row.target.topic?.id } == 1 }
+            val matching = round.started.filter { row -> batch.any { it.id == row.id } && page.rows.count { it.topic?.ref?.id == row.target.topic?.id } == 1 }
             if (matching.isNotEmpty()) library.resolve(matching.map { Resolution(it, ResultState.Satisfied, "目标分类中已有该主题") })
         }
     }
@@ -79,7 +106,7 @@ internal class OperationRecovery(
         }
     }
 
-    private fun Attempt.eligible() = !checksStopped && checks < 3 && (state == ResultState.Checking || state == ResultState.Refresh && canRead())
+    private fun Attempt.eligible() = !checkingNow && !checksStopped && checks < 3 && (state == ResultState.Checking || state == ResultState.Refresh && canRead())
 
     private fun Attempt.valid() = canRead() && (replyCheck == null || replyCheck.viewer == uid) &&
         (target.operation != Operation.Allocate || allocationOwner == uid) &&
@@ -140,16 +167,12 @@ internal class OperationRecovery(
                     else -> key != null && row.readKey()?.cacheKey == key.cacheKey &&
                         (row.faces != null || row.replyCheck?.smileRoot == first.replyCheck?.smileRoot)
                 } }.ifEmpty { listOf(first) }
+                val round = Round()
+                val reserved = round.started
+                val permit = round.permit(batch.filterNot { it.target.operation == Operation.Move })
                 try {
-                    var reserved = emptyList<Attempt>()
-                    suspend fun reserve() {
-                        if (uid != api.viewer) throw ForumFailure(Problem.UnknownOwner)
-                        if (reserved.isEmpty()) reserved = library.reserveChecks(batch, api.now)
-                        if (reserved.isEmpty() || remaining == 0) throw ForumFailure(Problem.Changed)
-                        if (--remaining == 0) refillAt = api.now + 300_000
-                    }
                     if (allocation) {
-                        val page = api.community(CommunityRoute(Section.Game), automatic = true, reserve = ::reserve)
+                        val page = api.community(CommunityRoute(Section.Game), automatic = true, reserve = permit)
                         currentCoroutineContext().ensureActive()
                         if (uid != api.viewer) return@launch
                         page.allocation?.let { points ->
@@ -158,22 +181,22 @@ internal class OperationRecovery(
                                 "当前六项配点及两项只读属性全部符合，无法确认本次是否消耗次数") })
                         }
                     } else if (tracking) {
-                        val page = api.community(CommunityRoute(Section.Tracking), automatic = true, reserve = ::reserve)
+                        val page = api.community(CommunityRoute(Section.Tracking), automatic = true, reserve = permit)
                         if (uid == api.viewer) library.resolve(matchTracking(api.recoveryRows(), page, uid))
                     } else if (favorite) {
                         if (remaining < 2 && batch.any { it.target.operation == Operation.Move }) { remaining = 0; refillAt = api.now + 300_000; continue }
-                        val page = api.community(CommunityRoute(Section.Favorites), automatic = true, reserve = ::reserve)
+                        val page = api.community(CommunityRoute(Section.Favorites), automatic = true, reserve = permit)
                         if (uid != api.viewer) return@launch
                         library.syncBookmarks(page.rows.mapNotNull { it.topic }, page.complete)
-                        resolveCategories(reserved, page, ::reserve)
+                        resolveCategories(reserved + batch.filter { it.target.operation == Operation.Move }, page, round)
                     } else if (key != null) {
                         val root = batch.firstNotNullOfOrNull { row ->
                             row.replyCheck?.smileRoot?.takeIf { row.faces == null && row.creation?.faceIds()?.isNotEmpty() == true }
                         }
                         if (root != null && remaining < 2) { remaining = 0; refillAt = api.now + 300_000; continue }
-                        val table = root?.let { api.recoverFaces(it, uid, ::reserve) }
+                        val table = root?.let { api.recoverFaces(it, uid, permit) }
                         if (remaining == 0 || api.automaticPaused) continue
-                        val page = api.recoverReading(key, ::reserve)
+                        val page = api.recoverReading(key, permit)
                         currentCoroutineContext().ensureActive()
                         if (uid != api.viewer) return@launch
                         if (reserved.any { row -> library.data.value.attempts.none { it.id == row.id } }) {
@@ -185,7 +208,7 @@ internal class OperationRecovery(
                             !busy() && !api.automaticPaused && reserved.any { row -> row.replyCheck?.let { check ->
                                 check.expected == null && row.target.board == page.controls.replyBoard && page.posts.count { it.id == check.last } == 1
                             } == true }) {
-                            val last = api.recoverReading(next, ::reserve)
+                            val last = api.recoverReading(next, permit)
                             if (uid != api.viewer) return@launch
                             val matches = api.recoveryRows().mapNotNull { matchReply(it, listOf(page, last), uid, table, api.publicationRows()) }
                             if (matches.isNotEmpty()) {
@@ -207,6 +230,8 @@ internal class OperationRecovery(
                         Problem.Verification, Problem.Busy -> if (api.automaticPaused) continue
                         else -> Unit
                     }
+                } finally {
+                    try { round.finish() } catch (e: Exception) { e.problem(); storageBlocked = true }
                 }
                 delay(10_000)
             }

@@ -47,6 +47,11 @@ import kotlinx.coroutines.withContext
 /** Offline measurements receive only phase durations, never routes or account data. */
 internal enum class RequestPhase { Queue, Throttle, Network, Parse, Persist }
 
+internal fun interface ReadPermit {
+    suspend fun reserve()
+    fun handedOff() {}
+}
+
 internal class ForumClient(
     private val session: Session,
     private val persist: suspend (ByteArray) -> Unit,
@@ -190,13 +195,13 @@ internal class ForumClient(
         }
     }
 
-    private suspend fun faceTable(folder: String, reserve: (suspend () -> Unit)? = null): Map<Int, String> {
+    private suspend fun faceTable(folder: String, reserve: ReadPermit? = null): Map<Int, String> {
         if (!folder.matches(Regex("[0-9]{10}"))) throw ForumFailure(Problem.Changed)
         return icons?.takeIf { it.first == folder }?.second ?: request(ROOT + FACE_INDEX, reserve = reserve) { parseEmoticons(folder, it) }
             .also { icons = folder to it }
     }
 
-    internal suspend fun recoverFaces(folder: String, uid: Long, reserve: suspend () -> Unit) = withContext(Dispatchers.Default) {
+    internal suspend fun recoverFaces(folder: String, uid: Long, reserve: ReadPermit) = withContext(Dispatchers.Default) {
         access.withLock {
             if (uid != owner) throw ForumFailure(Problem.UnknownOwner)
             if (automaticPaused) throw ForumFailure(Problem.Busy)
@@ -224,7 +229,7 @@ internal class ForumClient(
     }
 
     suspend fun community(route: CommunityRoute, automatic: Boolean = false,
-                          reserve: (suspend () -> Unit)? = null): CommunityPage = withContext(Dispatchers.Default) {
+                          reserve: ReadPermit? = null): CommunityPage = withContext(Dispatchers.Default) {
         access.withLock {
             if (automatic) {
                 val favorites = route == CommunityRoute(Section.Favorites, id = route.id) && (route.id ?: 0) >= 0
@@ -291,9 +296,9 @@ internal class ForumClient(
 
     suspend fun fetch(key: PageKey): ForumPage = fetchPage(key, false)
 
-    suspend fun recoverReading(key: PageKey.Read, reserve: suspend () -> Unit = {}) = fetchPage(key, true, reserve) as ForumPage.Reading
+    suspend fun recoverReading(key: PageKey.Read, reserve: ReadPermit = ReadPermit {}) = fetchPage(key, true, reserve) as ForumPage.Reading
 
-    private suspend fun fetchPage(key: PageKey, automatic: Boolean, reserve: (suspend () -> Unit)? = null): ForumPage = withContext(Dispatchers.Default) {
+    private suspend fun fetchPage(key: PageKey, automatic: Boolean, reserve: ReadPermit? = null): ForumPage = withContext(Dispatchers.Default) {
         var matches = emptyList<Resolution>()
         access.withLock {
             if (automatic && automaticPaused) throw ForumFailure(Problem.Busy)
@@ -700,19 +705,20 @@ internal class ForumClient(
 
     private suspend fun <T> request(address: String, body: OutgoingContent? = null, referer: String = ROOT,
                                     mutation: Boolean = false, reserved: Boolean = false, redirect: ((String) -> T?)? = null,
-                                    reserve: (suspend () -> Unit)? = null, automatic: Boolean = false,
+                                    reserve: ReadPermit? = null, automatic: Boolean = false,
                                     parse: (String) -> T): T {
         val issuingOwner = owner
         if (!reserved) measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
         else session.markDispatch()
         if (automatic || reserve != null) checkAutomatic(issuingOwner)
         if (reserve != null) {
-            reserve()
+            reserve.reserve()
             // A durable reservation may suspend across sign-out, cancellation or a new restriction.
             checkAutomatic(issuingOwner)
         }
         val response = try {
             measure(RequestPhase.Network) {
+                reserve?.handedOff()
                 http.request(address) {
                     header(HttpHeaders.Accept, "text/html")
                     // Keep the site representation consistent across native targets.
