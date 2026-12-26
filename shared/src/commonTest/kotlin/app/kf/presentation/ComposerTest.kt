@@ -16,6 +16,31 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
+    @Test fun roundFourFinalCheckReportsOnceWithoutOverwritingAnotherNotice() = runTest {
+        val store = Store()
+        val a = Attempt("a", target, note, origin = "1.2.1", state = ResultState.Checking, submittedAt = 1,
+            checks = 2, mailCheck = MailCheck(71, emptyList(), true))
+        val b = a.copy(id = "b", creation = note.copy(body = "不同的私信"))
+        store.records = AccountData(1, attempts = listOf(a, b))
+        val engine = MockEngine { fail("no new requests") }
+        api(engine).use { client ->
+            val library = Library(backgroundScope, store) { fail() }
+            val editor = Composer(backgroundScope, library, ForumRepository(backgroundScope, store, { fail() }), client, { fail() }, {})
+            kotlinx.coroutines.yield()
+            val held = library.reserveChecks(listOf(a, b), 10)
+            library.startChecks(held, 10)
+            kotlinx.coroutines.yield()
+            assertNull(editor.message.value)
+            library.finishChecks(held, setOf("a", "b"))
+            repeat(2) { assertContains(editor.nextMessage(), "暂时无法确认私信是否受理，内容已保留") }
+            library.reload(); library.awaitWrites()
+            assertNull(editor.message.value)
+            assertNull(backgroundScope.editor(store, client).message.value)
+            assertTrue(store.records.attempts.all { it.archived && it.checks == 3 && it.creation != null })
+            assertTrue(engine.requestHistory.isEmpty())
+        }
+    }
+
     @Test fun roundFourImmediateTrackingCannotAssignAsRecordToB() = runTest {
         var writes = 0
         val store = Store()
@@ -267,6 +292,7 @@ class ComposerTest {
                 val editor = backgroundScope.editor(store, api)
                 editor.open(target); editor.ready(); editor.edit(draft); editor.send(); editor.send()
                 assertNull(editor.state.first { it == null || !it.sending })
+                assertContains(editor.nextMessage(), "正在确认回复帖子结果")
                 assertNull(editor.message.value)
                 // MockEngine omits the POST whose handler throws.
                 assertEquals(if (conflict) 1 else 2, engine.requestHistory.count { it.url.encodedPath == "/read.php" })

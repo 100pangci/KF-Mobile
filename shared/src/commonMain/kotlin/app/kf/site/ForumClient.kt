@@ -625,7 +625,7 @@ internal class ForumClient(
                 if (draft.files > 0 || draft.originals.isNotEmpty() || extras.packet.isNotBlank()) prepared.partial = "正文已发表，" + listOfNotNull(
                     "附件仍未核实".takeIf { draft.files > 0 }, "红包是否发放尚不确定".takeIf { extras.packet.isNotBlank() },
                     "原附件保留和删除情况仍未核实".takeIf { draft.originals.isNotEmpty() }
-                ).joinToString("，") + "。请勿重复发送"
+                ).joinToString("，") + "。"
                 received(result)
                 if (returned == null && draft.files == 0 && op != Operation.Edit && !reply) return@withLock result
             } else if (result == Receipt.Paid || result == Receipt.Accepted && draft.saveCopy) received(result)

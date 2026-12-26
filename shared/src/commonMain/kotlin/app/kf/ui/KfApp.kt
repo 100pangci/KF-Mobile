@@ -97,10 +97,9 @@ private fun ReaderShell(
     DisposableEffect(boardKey) {
         onDispose { if (boardKey != null) holder.removeState(boardKey) }
     }
-    val snackbar = remember { SnackbarHostState() }
-    val feedback by reader.composer.message.collectAsStateWithLifecycle()
-    LaunchedEffect(feedback) {
-        feedback?.let { snackbar.showSnackbar(it); reader.composer.dismissMessage() }
+    val snackbar = remember(reader) { SnackbarHostState() }
+    LaunchedEffect(reader) {
+        while (true) snackbar.showSnackbar(reader.composer.nextMessage())
     }
     val reselect = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     LaunchedEffect(notice) {

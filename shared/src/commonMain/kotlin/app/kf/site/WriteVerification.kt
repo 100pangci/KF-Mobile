@@ -145,7 +145,7 @@ internal class MatchedPost(val page: ForumPage.Reading, val post: Post, val body
             else if (!body.bound) add("附件数量一致，但缺少本次上传的对应编号")
             if (packet) add("红包是否发放尚不确定")
         }
-        return if (notes.isEmpty()) null else "正文已发表，" + notes.joinToString("，") + "。请勿重复发送"
+        return if (notes.isEmpty()) null else "正文已发表，" + notes.joinToString("，") + "。"
     }
 }
 

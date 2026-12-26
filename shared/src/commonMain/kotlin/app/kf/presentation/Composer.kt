@@ -10,6 +10,7 @@ import app.kf.site.Prepared
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 
 internal data class Editing(
     val draft: Draft, val defaults: EditorDefaults? = null, val extras: Extras = Extras(),
@@ -31,7 +32,12 @@ internal class Composer(
     val state = current.asStateFlow()
     private val feedback = MutableStateFlow<String?>(null)
     val message = feedback.asStateFlow()
-    fun dismissMessage() { feedback.value = null }
+    private val queued = ArrayDeque<String>()
+    private fun announce(text: String) {
+        if (feedback.value == null) feedback.value = text else queued.addLast(text)
+    }
+    fun dismissMessage() { feedback.value = queued.removeFirstOrNull() }
+    suspend fun nextMessage(): String = message.first { it != null }!!.also { dismissMessage() }
     private var prepared: Prepared? = null
     private var loading: Job? = null
     private var saving: Job? = null
@@ -39,9 +45,53 @@ internal class Composer(
     private var generation = 0
     private data class Follow(val id: String, val session: ReadingSession, val movement: Long)
     private var follow: Follow? = null
+    private val watching = mutableSetOf<String>()
 
     init {
         client?.publicationRows = { library.data.value.operations }
+        scope.launch {
+            library.awaitWrites()
+            // Reattach only to unfinished work. A cold start never replays past notifications.
+            library.data.value.operations.filter { it.submittedAt != null && it.waitingForResult() }
+                .forEach { watch(it, progress = false) }
+        }
+    }
+
+    private fun Attempt.waitingForResult() = !checksStopped && (checks < 3 || checkingNow) && canRead() &&
+        (state == ResultState.Checking || state == ResultState.Refresh)
+
+    private fun Attempt.unconfirmed(): String {
+        val action = when (target.operation) {
+            Operation.Mail -> "私信是否受理"
+            Operation.Edit -> "编辑是否生效"
+            Operation.New, Operation.Reply, Operation.Quote -> "是否发表"
+            Operation.Buy -> "是否付款"
+            else -> "${target.operation.label}结果"
+        }
+        return "暂时无法确认$action，" + if (creation != null) "内容已保留" else "操作记录已保留"
+    }
+
+    private fun watch(row: Attempt, progress: Boolean) {
+        if (!watching.add(row.id)) return
+        val owner = client?.viewer
+        scope.launch {
+            try {
+                fun AccountData.record() = operations.singleOrNull { it.id == row.id && it.target == row.target }
+                if (progress) {
+                    delay(2_000)
+                    if (owner != client?.viewer) return@launch
+                    if (library.data.value.record()?.waitingForResult() == true) announce("正在确认${row.target.operation.label}结果")
+                }
+                val final = library.data.first { it.record()?.waitingForResult() != true }.record() ?: return@launch
+                if (owner != client?.viewer || final.superseded) return@launch
+                when (final.state) {
+                    ResultState.Unverifiable -> announce(final.unconfirmed())
+                    ResultState.Refresh -> announce("已付款，正文暂未恢复，不会再次扣款")
+                    ResultState.Partial, ResultState.Accepted, ResultState.Satisfied -> announce(final.reason)
+                    else -> Unit
+                }
+            } finally { watching.remove(row.id) }
+        }
     }
 
     fun replyResolved(saved: Attempt, match: MatchedPost) {
@@ -49,7 +99,6 @@ internal class Composer(
         follow = null
         if (current.value != null || waiting.session !== readingSession() || waiting.session.movement != waiting.movement ||
             saved.replyCheck?.viewer != client?.viewer || saved.evidenceId == null || match.link.evidenceId() != saved.evidenceId) return
-        if (saved.state == ResultState.Partial) feedback.value = saved.reason
         confirmed(saved.target, match.link, match.page, null)
     }
 
@@ -199,12 +248,12 @@ internal class Composer(
             return
         }
         if (library.data.value.riskFor(active.draft, active.extras) && !newIntent) {
-            feedback.value = "存在可能重复的操作，请确认这是另一笔新操作"
+            announce("存在可能重复的操作，请确认这是另一笔新操作")
             return
         }
         val previous = library.data.value.duplicate(active.draft, active.extras)
         if (previous != null) {
-            feedback.value = if (previous.awaitingFloor) "相同内容已发表" else "相同内容已保留，已阻止重复发送"
+            announce(if (previous.awaitingFloor) "相同内容已发表" else "相同内容已保留，已阻止重复发送")
             return
         }
         prepared = null
@@ -302,12 +351,16 @@ internal class Composer(
             if (pending && form.dispatched) {
                 changed = false
                 current.value = null
-                feedback.value = when {
-                    localIssues.isNotEmpty() -> localIssues.joinToString("、")
+                val row = library.data.value.operations.singleOrNull { it.id == id }
+                val immediate = when {
                     outcome == Receipt.Paid -> "已付款，正在恢复正文，不会再次扣款"
+                    row == null -> "暂时无法确认${target.operation.label}结果"
                     target.operation.money || target.operation.needsConsent || attempt.packet -> "${target.operation.label}结果未核实，已保留记录"
+                    !row.waitingForResult() -> row.unconfirmed()
                     else -> null
                 }
+                (listOfNotNull(immediate) + localIssues).takeIf { it.isNotEmpty() }?.let { announce(it.joinToString("。")) }
+                if (row != null && row.waitingForResult()) watch(row, progress = immediate == null)
                 return@launch
             }
             current.value = active.copy(receipt = outcome,
@@ -321,27 +374,29 @@ internal class Composer(
                         onMove(requireNotNull(target.topic).id, active.draft.category.toLong(), all)
                     } catch (e: Exception) { e.problem(); localIssues += "本机收藏未更新" }
                 }
-                if (outcome == Receipt.Moderated) feedback.value = "已提交，等待版主审核"
-                if (target.operation == Operation.Mail) feedback.value = when {
-                    outcome == Receipt.Confirmed -> "已发送，副本已保存到发件箱"
-                    form.verifiedMailbox?.first == Section.Tracking -> "已找到新增的发送记录，暂时无法确认送达"
-                    active.draft.saveCopy -> "论坛已受理私信，尚未确认发件副本"
-                    else -> "论坛已受理私信，暂时无法确认送达"
+                val notice = when {
+                    outcome == Receipt.Moderated -> "已提交，等待版主审核"
+                    target.operation == Operation.Mail -> when {
+                        outcome == Receipt.Confirmed -> "已发送，副本已保存到发件箱"
+                        form.verifiedMailbox?.first == Section.Tracking -> "已找到新增的发送记录，暂时无法确认送达"
+                        active.draft.saveCopy -> "论坛已受理私信，尚未确认发件副本"
+                        else -> "论坛已受理私信，暂时无法确认送达"
+                    }
+                    target.operation == Operation.Claim -> "领取成功"
+                    target.operation == Operation.Equip -> "装备完毕"
+                    form.currentOnly -> library.data.value.operations.singleOrNull { it.id == id }?.reason
+                    else -> null
                 }
-                if (target.operation == Operation.Claim) feedback.value = "领取成功，明天再来"
-                if (target.operation == Operation.Equip) feedback.value = "装备完毕"
-                if (form.currentOnly) feedback.value = library.data.value.operations.singleOrNull { it.id == id }?.reason
                 close()
-                val status = form.partial ?: when {
-                    target.operation == Operation.Mail || outcome == Receipt.Moderated -> feedback.value
+                val status = form.partial ?: notice ?: when {
                     target.operation == Operation.Buy -> "本楼已解锁"
                     target.operation.post -> "正文已发表"
                     else -> "操作已完成"
                 }
-                if (localIssues.isNotEmpty()) feedback.value = "$status。${localIssues.joinToString("、")}。"
-                else if (form.partial != null) feedback.value = form.partial
+                if (localIssues.isNotEmpty()) announce("$status。${localIssues.joinToString("、")}。")
+                else (form.partial ?: notice)?.let(::announce)
                 if (publication == null) confirmed(target, form.verifiedPost, form.verifiedPage, form.verifiedMailbox)
-            } else if (localIssues.isNotEmpty()) feedback.value = localIssues.joinToString("、")
+            } else if (localIssues.isNotEmpty()) announce(localIssues.joinToString("、"))
         }
     }
 }

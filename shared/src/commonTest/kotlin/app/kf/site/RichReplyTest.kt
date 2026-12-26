@@ -197,7 +197,7 @@ class RichReplyTest {
             assertEquals(Receipt.Confirmed, api.submit(form, draft, extras))
             assertEquals(PostId.Original, form.verifiedPost?.post)
             val partial = assertNotNull(form.partial)
-            for (text in listOf("正文已发表", "0 / 1", "红包", "请勿重复发送")) assertContains(partial, text)
+            for (text in listOf("正文已发表", "0 / 1", "红包是否发放尚不确定")) assertContains(partial, text)
             assertFailsWith<ForumFailure> { api.submit(form, draft, extras) }
             assertEquals(1, posts)
         }

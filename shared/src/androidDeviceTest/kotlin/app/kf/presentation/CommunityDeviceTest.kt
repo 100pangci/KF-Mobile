@@ -34,7 +34,8 @@ class CommunityDeviceTest {
         ui.waitUntil(15_000) { reader.composer.state.value == null }
         ui.onNodeWithText("山间小路").assertIsDisplayed()
         ui.onNodeWithContentDescription("快捷回复").assertIsDisplayed()
-        ui.onNodeWithText("无法确认", substring = true).assertDoesNotExist()
+        ui.waitUntil(8_000) { ui.onAllNodesWithText("正在确认回复帖子结果").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("正在确认回复帖子结果").assertIsDisplayed()
         ui.onNodeWithText("另写一篇").assertDoesNotExist()
         assertSame(session, reader.journey.session)
         val row = reader.library.data.value.attempts.single()
@@ -51,6 +52,35 @@ class CommunityDeviceTest {
         assertEquals(3, forum.readRequests.size)
         assertEquals(1, forum.submissions.get())
         assertEquals("2/44", reader.library.data.value.historyOfActions.single().evidenceId)
+    }
+
+    @Test fun unknownMailWithNoBaselineShowsOneNoticeAndLeavesWritingAvailable() {
+        val actions = java.util.concurrent.CopyOnWriteArrayList<String>()
+        forum.mailboxFixture = { action ->
+            actions += action ?: "submit"
+            when (action) {
+                "write", "scout" -> app.kf.site.mailExample.replace("value=小川", "")
+                null -> "结果未知"
+                else -> null
+            }
+        }
+        val reader = open()
+        ui.onNodeWithText("消息").performClick(); panel(reader, Section.Inbox)
+        writeMessage(reader, copy = false, result = "暂时无法确认私信是否受理")
+        ui.onNodeWithText("暂时无法确认私信是否受理，内容已保留").assertIsDisplayed()
+        ui.onNodeWithText("周六观星的集合时间").assertIsDisplayed()
+        ui.onNodeWithContentDescription("写私信").assertIsEnabled()
+        assertNull(reader.composer.state.value)
+        assertEquals(listOf("receivebox", "write", "scout", "submit"), actions.toList())
+        assertEquals(1, forum.submissions.get())
+        assertEquals(0, forum.detailReads.get())
+        val restored = runBlocking { withTimeout(15_000) { assertIs<AppState.Active>(forum.recreate()).reader.also { it.library.awaitWrites() } } }
+        val row = restored.library.data.value.attempts.single()
+        assertEquals(ResultState.Unverifiable, row.state)
+        assertEquals("周末一起出发", row.creation?.body)
+        assertTrue(row.blocks(requireNotNull(row.creation)))
+        assertNull(restored.composer.message.value)
+        assertEquals(1, forum.submissions.get())
     }
 
     @Test fun twoLostUploadsCannotBothClaimTheOnlyVisibleImage() {
