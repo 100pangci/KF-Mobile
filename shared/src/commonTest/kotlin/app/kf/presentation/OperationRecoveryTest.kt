@@ -94,6 +94,28 @@ class OperationRecoveryTest {
         }
     }
 
+    @Test fun persistentStorageFaultStopsAfterTwoLocalRetriesWithNoTransport() = runTest(timeout = 15.seconds) {
+        val row = old.copy(origin = "1.2.1", checks = 2, state = ResultState.Checking)
+        val store = Store(AccountData(1, attempts = listOf(row)))
+        val library = Library(backgroundScope, store) { fail() }
+        val stopped = CompletableDeferred<Unit>()
+        var attempts = 0
+        store.onSave = {
+            if (++attempts == 3) stopped.complete(Unit)
+            throw ForumFailure(Problem.Storage)
+        }
+        val engine = MockEngine { fail("no request permitted") }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val worker = OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            stopped.await()
+            repeat(3) { worker.connected(); advanceTimeBy(300_000) }
+            assertEquals(3, attempts)
+            assertEquals(row, store.records.attempts.single())
+            assertTrue(engine.requestHistory.isEmpty())
+        }
+    }
+
     @Test fun storageRecoverySettlesOnlyOrphansAndPreservesTheDispatchDecision() = runTest {
         for (sent in listOf(false, true)) {
             val row = old.copy(origin = "1.2.1", checks = 2, state = ResultState.Checking)

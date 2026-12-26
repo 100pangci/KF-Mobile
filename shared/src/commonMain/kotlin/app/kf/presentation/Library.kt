@@ -152,16 +152,43 @@ internal class Library(
             val drafts = if (draft.target.operation.writing) listOf(draft) + data.drafts.filterNot { it.target.key == draft.target.key } else data.drafts
             data.copy(attempts = data.attempts + prepared, drafts = drafts)
         }
-        profile.value = store.update { data ->
-            check(data.attempts.single { it.id == attempt.id } == prepared)
-            val next = data.replaceRecord(prepared, attempt)
-            // A later edit supersedes earlier snapshots. Keep their uncertainty and original content.
-            next.copy(drafts = data.drafts.filterNot { it == draft }, attempts = next.attempts.map { row ->
-                if (attempt.target.operation == Operation.Edit && row.id != attempt.id && row.covers(attempt.target))
-                    row.copy(archived = true, checksStopped = true, superseded = true, checkingNow = false, state = ResultState.Unverifiable,
-                        reason = "已有后续编辑，无法用当前正文核实旧版本") else row
-            })
+        try {
+            profile.value = store.update { data ->
+                check(data.attempts.single { it.id == attempt.id } == prepared)
+                val next = data.replaceRecord(prepared, attempt)
+                // A later edit supersedes earlier snapshots. Keep their uncertainty and original content.
+                next.copy(drafts = data.drafts.filterNot { it == draft }, attempts = next.attempts.map { row ->
+                    if (attempt.target.operation == Operation.Edit && row.id != attempt.id && row.covers(attempt.target))
+                        row.copy(archived = true, checksStopped = true, superseded = true, checkingNow = false, state = ResultState.Unverifiable,
+                            reason = "已有后续编辑，无法用当前正文核实旧版本") else row
+                })
+            }
+        } catch (e: Exception) {
+            // The caller cannot dispatch until begin returns. Only retire the exact preparation,
+            // never an ambiguous write, a later edit or another operation on the same target.
+            if (e.problem() == Problem.Storage && !retirePreparation(prepared)) scope.launch {
+                for (wait in listOf(5_000L, 30_000L)) {
+                    delay(wait)
+                    if (lock.withLock { retirePreparation(prepared) }) break
+                }
+            }
+            throw e
         }
+    }
+
+    private suspend fun retirePreparation(prepared: Attempt): Boolean = try {
+        profile.value = store.update { data ->
+            data.replaceRecord(prepared, prepared.copy(state = ResultState.NotSent, reason = "发送前保存失败，未提交"))
+        }
+        true
+    } catch (e: Exception) {
+        e.problem()
+        false
+    }
+
+    suspend fun resumeChecks() = lock.withLock {
+        if (unsettled.isNotEmpty()) settleChecks()
+        profile.value = store.read().migrateDrafts()
     }
 
     // A reservation belongs to this Reader only. It expires automatically on process death.

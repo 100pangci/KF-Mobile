@@ -29,6 +29,7 @@ internal class OperationRecovery(
     private var task: Job? = null
     private var offline = false
     private var storageBlocked = false
+    private var storageRetries = 0
     private var remaining = 4
     private var refillAt = 0L
 
@@ -161,14 +162,27 @@ internal class OperationRecovery(
             api.limitsUnavailable = false
         }
         storageBlocked = false
+        storageRetries = 0
         wake()
     }
 
     private fun wake() {
-        if (uid == null || offline || storageBlocked || task?.isActive == true) return
+        if (uid == null || offline || storageBlocked && storageRetries >= 2 || task?.isActive == true) return
         task = scope.launch {
             delay(2_000)
-            while (isActive && uid == api.viewer && !offline && !storageBlocked) {
+            while (isActive && uid == api.viewer && !offline) {
+                if (storageBlocked) {
+                    // Recover local reservations first. A failed read that reached the transport
+                    // still counts, and a local retry never grants a new network budget.
+                    if (storageRetries >= 2) return@launch
+                    delay(if (storageRetries++ == 0) 5_000 else 30_000)
+                    if (uid != api.viewer) return@launch
+                    try {
+                        library.resumeChecks()
+                        storageBlocked = false
+                    } catch (e: Exception) { e.problem() }
+                    continue
+                }
                 val pending = library.data.value.operations.filter { it.eligible() }.sortedBy { it.nextAt }
                 if (pending.isEmpty() || api.limitsUnavailable || api.limits.value.challenge) return@launch
                 val cooldown = api.cooldown
@@ -276,7 +290,10 @@ internal class OperationRecovery(
                 } finally {
                     try { round.finish() } catch (e: Exception) { e.problem(); storageBlocked = true }
                 }
-                delay(10_000)
+                if (!storageBlocked) {
+                    storageRetries = 0
+                    delay(10_000)
+                }
             }
         }
     }

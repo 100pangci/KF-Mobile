@@ -61,7 +61,7 @@ internal class Composer(
     fun open(target: Target) {
         if (current.value != null || target.operation.search) return
         if (client?.viewer == null) { warn(Problem.UnknownOwner); return }
-        if (library.data.value.purchaseFor(target) != null) return
+        if (library.data.value.purchaseFor(target) != null || library.data.value.claimBlocked(target)) return
         follow = null
         changed = false
         current.value = Editing(Draft(target))
@@ -86,7 +86,7 @@ internal class Composer(
                     library.problem.value?.let { throw ForumFailure(it) }
                 }
                 val stored = library.data.value.drafts.firstOrNull { it.target.key == target.key }
-                if (library.data.value.purchaseFor(target) != null) {
+                if (library.data.value.purchaseFor(target) != null || library.data.value.claimBlocked(target)) {
                     current.value = null
                     return@launch
                 }
@@ -195,7 +195,7 @@ internal class Composer(
         val target = active.draft.target
         if (active.draft.requiresConfirmation(active.extras) && !accepted) return
         if (library.data.value.claimBlocked(target)) {
-            feedback.value = "这个周期已有领取记录，已阻止重复领取"
+            close()
             return
         }
         if (library.data.value.riskFor(active.draft, active.extras) && !newIntent) {

@@ -26,6 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.domain.*
 import app.kf.domain.Target
 import app.kf.data.Attempt
+import app.kf.data.claimBlocked
 import app.kf.data.ResultState
 import app.kf.data.operations
 import app.kf.data.resultLabel
@@ -342,10 +343,19 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                                 itemVerticalAlignment = Alignment.CenterVertically) {
                                 if (entry.priceLabel != null) Text("标价 · ${entry.priceLabel}", Modifier.weight(1f),
                                     color = MaterialTheme.colorScheme.warning, style = MaterialTheme.typography.labelLarge)
-                                for (target in entry.actions) OutlinedButton({ reader.composer.open(target) }, enabled = reader.viewer != null,
-                                    shape = MaterialTheme.shapes.medium) {
-                                    if (target.operation == Operation.Smelt) Glyph(Symbol.Warning, size = 16, tint = MaterialTheme.colorScheme.warning)
-                                    Text(target.operation.label, Modifier.padding(horizontal = 3.dp))
+                                for (target in entry.actions) {
+                                    if (target.operation == Operation.Claim) {
+                                        val records by reader.library.data.collectAsStateWithLifecycle()
+                                        if (records.claimBlocked(target)) {
+                                            Text("本周期已有领取记录", style = MaterialTheme.typography.bodyMedium)
+                                            continue
+                                        }
+                                    }
+                                    OutlinedButton({ reader.composer.open(target) }, enabled = reader.viewer != null,
+                                        shape = MaterialTheme.shapes.medium) {
+                                        if (target.operation == Operation.Smelt) Glyph(Symbol.Warning, size = 16, tint = MaterialTheme.colorScheme.warning)
+                                        Text(target.operation.label, Modifier.padding(horizontal = 3.dp))
+                                    }
                                 }
                             }
                         }
