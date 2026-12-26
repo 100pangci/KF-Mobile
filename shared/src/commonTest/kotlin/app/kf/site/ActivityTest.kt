@@ -37,6 +37,18 @@ internal val auraExample = gameMenu + """<table class=kf_fw_ig1><tr><td>光环�
     <tr><td><a href='kf_fw_ig_halo.php?do=buy&id=11&safeid=example'>花费[0.1贡献]随机一次战力光环</a></td></tr></table>"""
 
 class ActivityTest {
+    @Test fun roundFourDailyAndHourlyRulesInTheSameCellDoNotDefineAClaimCycle() {
+        val sample = growthExample.replace("<div class=gro_divlv>每日奖励</div>",
+            "<div class=gro_divlv>登录奖励，每日领取</div><div class=gro_divlv>连续活动若干小时</div><p>")
+            .replaceFirst("</a>", "</a></p>")
+        val target = CommunityPages.parse(CommunityRoute(Section.Growth), sample, 71).rows.flatMap { it.actions }
+            .single { it.operation == Operation.Claim }
+        assertNull(target.rewardPeriod)
+        assertEquals(target, prepare(target, sample).defaults.draft.target)
+        assertFailsWith<ForumFailure> { prepare(target, sample.replace("你可以领取", "已领取")) }
+        assertFailsWith<ForumFailure> { prepare(target, sample.replace("<p>", "<p hidden>")) }
+    }
+
     @Test fun conflictingOrHiddenRewardControlsCannotEstablishNewEligibility() {
         val page = growthExample.replace("每日奖励", "每日奖励（领取周期：2026-12-27）")
         fun actions(html: String) = CommunityPages.parse(CommunityRoute(Section.Growth), html, 71).rows.flatMap { it.actions }

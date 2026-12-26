@@ -130,7 +130,8 @@ private fun OperationHistory(reader: Reader, rows: List<Attempt>, dismiss: () ->
             Text(selected.description())
             Text(selected.resultLabel, style = MaterialTheme.typography.titleMedium)
             if (selected.reason.isNotEmpty()) Text(selected.reason)
-            if (selected.state == ResultState.Unverifiable) Text("无法确认当时是否执行。归档不会解除重复操作保护。")
+            if (selected.superseded) Text("同一楼层已有确认的后续编辑，旧版本不再阻止回改。")
+            else if (selected.state == ResultState.Unverifiable) Text("无法确认当时是否执行。归档不会解除重复操作保护。")
             if (selected.state == ResultState.Refresh) Text("已保留付款记录，不会再次付款。")
             val draft = selected.creation
             if (draft != null) SelectionContainer { Text(listOf(draft.title, draft.body).filter { it.isNotBlank() }.joinToString("\n")) }
@@ -348,7 +349,9 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                                     if (target.operation == Operation.Claim) {
                                         val records by reader.library.data.collectAsStateWithLifecycle()
                                         if (records.claimBlocked(target)) {
-                                            Text("本周期已有领取记录", style = MaterialTheme.typography.bodyMedium)
+                                            val same = target.rewardPeriod != null && records.operations.any { it.target == target &&
+                                                it.state !in setOf(ResultState.Rejected, ResultState.NotSent) }
+                                            Text(if (same) "本周期已有领取记录" else "已有领取记录，尚未确认新周期", style = MaterialTheme.typography.bodyMedium)
                                             continue
                                         }
                                     }

@@ -23,7 +23,8 @@ internal class ReaderViewModel(app: Application) : AndroidViewModel(app) {
 class MainActivity : ComponentActivity() {
     private val reader by viewModels<ReaderViewModel>()
     private val connectivity by lazy { requireNotNull(getSystemService(ConnectivityManager::class.java)) }
-    private val connection = object : ConnectivityManager.NetworkCallback() {
+    private var connection: ConnectivityManager.NetworkCallback? = null
+    private fun observeConnection() = object : ConnectivityManager.NetworkCallback() {
         private var validated: Network? = null
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
@@ -31,14 +32,17 @@ class MainActivity : ComponentActivity() {
                 validated = null
             } else if (validated != network) {
                 validated = network
-                runOnUiThread { if (!isFinishing && !isDestroyed) reader.model.onConnected() }
+                runOnUiThread {
+                    if (connection === this && !isFinishing && !isDestroyed && connectivity.activeNetwork == network)
+                        reader.model.onConnected()
+                }
             }
         }
 
         override fun onLost(network: Network) {
             if (validated == network) validated = null
             runOnUiThread {
-                if (!isFinishing && !isDestroyed && connectivity.activeNetwork == null) reader.model.onDisconnected()
+                if (connection === this && !isFinishing && !isDestroyed && connectivity.activeNetwork == null) reader.model.onDisconnected()
             }
         }
     }
@@ -46,12 +50,16 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (connectivity.activeNetwork == null) reader.model.onDisconnected()
-        connectivity.registerDefaultNetworkCallback(connection)
+        // After a stop the same network may have gone away and come back without any callback.
+        val observer = observeConnection()
+        connection = observer
+        connectivity.registerDefaultNetworkCallback(observer)
     }
 
     override fun onStop() {
         reader.model.onBackground()
-        connectivity.unregisterNetworkCallback(connection)
+        connection?.let { connectivity.unregisterNetworkCallback(it) }
+        connection = null
         super.onStop()
     }
 

@@ -109,7 +109,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         else records.duplicate(draft, extras)
     }
     val issue = edit.validation() ?: when {
-        records.claimBlocked(draft.target) -> "这个周期已有领取记录。"
+        records.claimBlocked(draft.target) -> "已有领取记录，尚未确认新周期。"
         duplicate == null -> null
         draft.files > 0 && duplicate.digest == null -> "旧记录没有附件摘要，无法区分同文同数量附件。请补充正文说明或调整附件数量。"
         duplicate.awaitingFloor -> "相同内容已发表。"
@@ -331,7 +331,8 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         if (confirm && !draft.pending) AlertDialog(onDismissRequest = { confirm = false }, title = { Text(op.label + "？") },
             icon = { Glyph(if (risky) Symbol.Warning else Symbol.Shield, tint = if (risky) colors.warning else colors.primary) },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                if (repeatRisk) RiskLine("有一笔可能相关的历史操作，结果无法核实。继续将新建另一笔，可能重复扣费或消耗次数。")
+                if (repeatRisk) RiskLine(if (op == Claim) "已有领取记录，论坛未提供可区分的奖励周期。本次提交可能重复领取。"
+                    else "有一笔可能相关的历史操作，结果无法核实。继续将新建另一笔，可能重复扣费或消耗次数。")
                 Text(when {
                     op == Transfer -> "向 ${draft.recipient} 转出 ${extras.amount} 贡献。目前免手续费，转账可能无法撤回。"
                     op == Withdraw -> "从${if (extras.accountType == "2") "定期" else "活期"}账户提取 ${extras.amount} KFB。提前动用定期存款可能失去利息。"
