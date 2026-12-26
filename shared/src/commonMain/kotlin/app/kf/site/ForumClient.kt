@@ -238,7 +238,8 @@ internal class ForumClient(
         access.withLock {
             if (automatic) {
                 val favorites = route == CommunityRoute(Section.Favorites, id = route.id) && (route.id ?: 0) >= 0
-                if (automaticPaused || !favorites && route != CommunityRoute(Section.Tracking) && route != CommunityRoute(Section.Game))
+                val dailyStatus = route == CommunityRoute(Section.Growth) && reserve != null
+                if (automaticPaused || !favorites && !dailyStatus && route != CommunityRoute(Section.Tracking) && route != CommunityRoute(Section.Game))
                     throw ForumFailure(Problem.Busy)
             }
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)

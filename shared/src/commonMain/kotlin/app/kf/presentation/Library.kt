@@ -252,6 +252,11 @@ internal class Library(
                 val current = data.operations.singleOrNull { it.id == row.id } ?: continue
                 if (current.target.operation == Operation.Mail && state == ResultState.Accepted &&
                     (proof == null || !current.canOwnTracking(proof, data.operations))) continue
+                if (current.target.operation == Operation.Claim && state == ResultState.Satisfied &&
+                    (!current.checkingNow || !current.canRead() || data.attempts.any { other ->
+                        other.id != current.id && other.dailyRewardOwner == current.dailyRewardOwner &&
+                            other.state in setOf(ResultState.Unknown, ResultState.Checking)
+                    })) continue
                 if (current.superseded) continue
                 // A read started before a subsequent edit cannot establish the current version.
                 if (current.target.operation == Operation.Edit && data.attempts.any {
@@ -295,7 +300,7 @@ internal class Library(
         }
         val resolved = attempt.copy(state = state, checkedAt = nowMillis(), paid = attempt.paid || outcome == Receipt.Paid,
             archived = attempt.archived || state == ResultState.Unverifiable, evidenceId = proof,
-            nextAt = nowMillis() + 15_000,
+            nextAt = nowMillis() + if (attempt.dailyRewardOwner != null) 0 else 15_000,
             creation = attempt.creation.takeIf { outcome == Receipt.Unknown || attempt.origin != "1.2.1" || partial != null ||
                 outcome == Receipt.Confirmed && attempt.replyCheck != null && proof == null },
             reason = partial ?: when (outcome) {

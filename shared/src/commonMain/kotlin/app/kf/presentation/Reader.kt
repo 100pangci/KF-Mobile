@@ -139,7 +139,9 @@ internal class Reader(
             home.state.value.busy || reading.state.value.busy || listing.state.value.busy ||
                 favoriteSync.state.value.busy || composer.state.value?.let { it.sending || it.loading } == true ||
                 route.value.panel?.state?.value?.loading == true
-        }, expired, composer::replyResolved, favoriteSync::moved) { page ->
+        }, expired, composer::replyResolved, favoriteSync::moved, onDailyReward = { page ->
+            route.value.panel?.showDailyReward(page)
+        }) { page ->
             if (reading.state.value.pages.any { it.key.cacheKey == page.source?.cacheKey } && !reading.state.value.busy) reading.accept(page)
         }
     }

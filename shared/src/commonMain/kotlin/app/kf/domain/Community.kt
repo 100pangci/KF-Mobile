@@ -41,6 +41,7 @@ internal class CommunityPage(
     val allocation: Map<String, String>? = null,
     val categoryPage: Long? = null,
     val categoryChoices: Map<Long, String> = emptyMap(),
+    val claimedToday: Boolean = false,
 )
 
 /** Opaque, non-serializable. Only the issuing session can resolve this pagination handle. */

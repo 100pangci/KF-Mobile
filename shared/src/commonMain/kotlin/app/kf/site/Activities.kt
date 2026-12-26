@@ -49,6 +49,40 @@ private fun Element.rewardPeriod(owner: Long): RewardPeriod? {
     return RewardPeriod(owner, day).takeIf { date in 1..days }
 }
 
+// R4-035. The site replaces the action with an inert, explicit state in the same reward cell.
+// The five daily rules also mention hours and other rewards. None identifies a calendar day.
+private const val claimedNotice = "今天的每日奖励已经领过了，请明天继续。"
+private val dailyRules = listOf("登录奖励", "贡献奖励", "优秀帖奖励", "贵宾奖励", "管理奖励")
+private val dailyAmount = Regex("""你可以领取\s*[0-9]+(?:\.[0-9]+)?\s*KFB\s*\+\s*[0-9]+\s*经验\s*\+\s*[0-9]+(?:\.[0-9]+)?\s*贡献\s*请点击这里""")
+
+private fun Element.inDailyCell(): Boolean {
+    val cell = closest("td") ?: return false
+    val rows = cell.select(".gro_divlv,.gro_divhui")
+    if (rows.size != dailyRules.size || cell.select("a").singleOrNull() !== this ||
+        closest(".k_flr,.k_msg_read_body,.rightboxa,blockquote,aside,form,template,.signature") != null ||
+        parents().any { it.invisible() || it.hasAttr("onclick") } || invisible() || hasAttr("onclick")) return false
+    return dailyRules.indices.all { index ->
+        val row = rows[index]
+        row.tagName() == "div" && row.parent() === cell && !row.invisible() &&
+            row.text().startsWith(dailyRules[index]) && "每日领取" in row.text()
+    }
+}
+
+private fun Document.claimedToday(): Boolean {
+    if (selectFirst(".error,.k_error,.k_msgbox,[role=alert]") != null ||
+        select("meta[http-equiv]").any { it.attr("http-equiv").equals("refresh", true) }) return false
+    val links = select("a")
+    val status = links.singleOrNull { it.text() == claimedNotice } ?: return false
+    val slot = status.parent() ?: return false
+    val cell = slot.parent() ?: return false
+    if (status.attr("href") != "javascript:;" || status.children().isNotEmpty() ||
+        slot.tagName() != "div" || slot.ownText().isNotBlank() || slot.children().singleOrNull() !== status ||
+        cell.tagName() != "td" || cell.children().size != dailyRules.size + 1 || cell.children()[dailyRules.size] !== slot ||
+        cell.closest(".dcol table") == null || !status.inDailyCell()) return false
+    return links.none { link -> link.text().startsWith("你可以领取") ||
+        link.attr("href").route("kf_growup.php")?.parameters?.getAll("ok")?.contains("3") == true }
+}
+
 private fun Document.rewardLinks() = select(".dcol table a[href]").mapNotNull { link ->
     if (link.invisible() || link.parents().any { it.invisible() } || link.hasAttr("disabled") || link.attr("aria-disabled") == "true") return@mapNotNull null
     val url = link.ticket("kf_growup.php") ?: return@mapNotNull null
@@ -56,7 +90,9 @@ private fun Document.rewardLinks() = select(".dcol table a[href]").mapNotNull { 
         "3" -> Target(Claim, rewardPeriod = ForumParser.owner(this)?.let { link.rewardPeriod(it) }).takeIf {
             url.only("ok", "safeid") && link.text().startsWith("你可以领取") && "KFB" in link.text() &&
                 link.select("*").none { child -> child.invisible() } &&
-                link.closest("td")?.text()?.let { text -> !Regex("已领取|已领过|不可领取|尚未|不能领取|领取失败|明天再|冷却|已过期").containsMatchIn(text) } == true &&
+                claimedNotice !in text() && link.closest("td")?.text()?.let { text ->
+                    !Regex("已领取|已领过|已经领过|不可领取|尚未|不能领取|领取失败|明天再|冷却|已过期").containsMatchIn(text)
+                } == true &&
                 link.closest(".k_flr,blockquote,aside,.k_msg_read_body") == null && selectFirst(".error,.k_error,.k_msgbox,[role=alert]") == null
         }
         "2" -> Target(NameColor, item = url.number("color")).takeIf {
@@ -72,6 +108,8 @@ internal fun growthPage(doc: Document): CommunityPage {
     val stats = root.children().firstOrNull { it.tagName() == "div" }?.children() ?: ForumParser.fail(doc)
     val rows = root.select(".gro_divlv,.gro_divhui").map { Entry(it.text()) }.toMutableList()
     val rewards = doc.rewardLinks()
+    val claimed = doc.claimedToday()
+    if (claimed) rows.add(0, Entry("今日奖励已领取"))
     for ((target, link) in rewards) {
         if (target.operation == Claim && rewards.count { it.first.operation == Claim } != 1) continue
         if (target.operation == Claim) rows.add(0, Entry(link.text().removeSuffix("请点击这里").trimEnd(), actions = listOf(target)))
@@ -81,7 +119,8 @@ internal fun growthPage(doc: Document): CommunityPage {
         }
     }
     val restrictions = root.select("table").lastOrNull()?.selectFirst("tr")?.text()?.takeIf { "颜色" in it }
-    return CommunityPage(stats.firstOrNull()?.text().orEmpty(), listOfNotNull(stats.getOrNull(1)?.text(), restrictions).joinToString("\n"), rows)
+    return CommunityPage(stats.firstOrNull()?.text().orEmpty(), listOfNotNull(stats.getOrNull(1)?.text(), restrictions).joinToString("\n"), rows,
+        claimedToday = claimed)
 }
 
 internal fun gameHelpLink(doc: Document): String = doc.select(".kf_fw_ig_title2 a[href]").singleOrNull { it.text() == "帮助说明" }
@@ -220,7 +259,9 @@ internal fun prepareActivity(doc: Document, target: Target, source: String): Pre
             val color = link.rewardColor() ?: malformed()
             "等级颜色 ${target.item} · #$color\n" + (link.closest("table")?.selectFirst("tr")?.text() ?: malformed())
         }
-        return Prepared(EditorDefaults(Draft(target), notice = notice), source, address.toString(), emptyMap(), getAction = true)
+        val daily = target == Target(Claim) && dailyAmount.matches(notice) && link.inDailyCell()
+        return Prepared(EditorDefaults(Draft(target), notice = notice), source, address.toString(), emptyMap(), getAction = true,
+            dailyReward = daily)
     }
     if (gameTabs(doc).none { it.second.section == op.activity }) malformed()
     if (op == Allocate) return allocation(doc, target, source)

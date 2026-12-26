@@ -27,6 +27,7 @@ import app.kf.domain.*
 import app.kf.domain.Target
 import app.kf.data.Attempt
 import app.kf.data.claimBlocked
+import app.kf.data.checkingReward
 import app.kf.data.ResultState
 import app.kf.data.operations
 import app.kf.data.resultLabel
@@ -351,7 +352,11 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                                         if (records.claimBlocked(target)) {
                                             val same = target.rewardPeriod != null && records.operations.any { it.target == target &&
                                                 it.state !in setOf(ResultState.Rejected, ResultState.NotSent) }
-                                            Text(if (same) "本周期已有领取记录" else "已有领取记录，尚未确认新周期", style = MaterialTheme.typography.bodyMedium)
+                                            Text(when {
+                                                records.checkingReward -> "正在核验今日奖励"
+                                                same -> "本周期已有领取记录"
+                                                else -> "已有领取记录，尚未确认新周期"
+                                            }, style = MaterialTheme.typography.bodyMedium)
                                             continue
                                         }
                                     }

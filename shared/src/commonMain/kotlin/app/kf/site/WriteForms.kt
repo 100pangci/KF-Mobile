@@ -20,6 +20,7 @@ internal class Prepared internal constructor(
     private val fields: Map<String, String>, private val multipart: Boolean = false,
     private val getAction: Boolean = false, private val keep: List<String> = emptyList(),
     private val issued: TimeMark = TimeSource.Monotonic.markNow(),
+    val dailyReward: Boolean = false,
 ) {
     private var used = false
     private var issuer: ForumClient? = null
@@ -56,7 +57,7 @@ internal class Prepared internal constructor(
     fun replaceWith(new: Prepared): Prepared {
         checkForm(!used)
         used = true
-        checkForm(new.source == source && keep == new.keep && new.defaults.let {
+        checkForm(new.source == source && keep == new.keep && dailyReward == new.dailyReward && new.defaults.let {
             defaults.draft == it.draft && defaults.categories == it.categories && defaults.extras == it.extras &&
                 defaults.notice == it.notice && defaults.balances == it.balances && defaults.packet == it.packet &&
                 defaults.attachments == it.attachments && defaults.topics == it.topics && defaults.posts == it.posts &&

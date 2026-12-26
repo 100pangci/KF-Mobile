@@ -88,6 +88,8 @@ internal fun Attempt.canRead() = !missingFaces() && when (target.operation) {
     Operation.Move -> origin == "1.2.1" && target.topic != null && digest?.matches(Regex("(?:move-v2:)?[0-9a-f]{64}")) == true
     Operation.Allocate -> target == Target(Operation.Allocate) && allocationOwner != null && allocationOwner > 0 &&
         digest?.matches(Regex("points-v1:[a-f0-9]{64}")) == true
+    Operation.Claim -> target == Target(Operation.Claim) && dailyRewardOwner != null && dailyRewardOwner > 0 &&
+        submittedAt != null && origin == "1.2.1"
     else -> false
 }
 
@@ -118,10 +120,14 @@ internal fun Attempt.risk(draft: Draft, extras: Extras): Boolean {
 
 internal fun AccountData.riskFor(draft: Draft, extras: Extras) = attempts.any { it.risk(draft, extras) } ||
     historyOfActions.any { (it.state == ResultState.Refresh || it.target.operation == Operation.Claim &&
-        it.state == ResultState.Completed && it.target.rewardPeriod == null) && it.risk(draft, extras) }
+        it.state in setOf(ResultState.Completed, ResultState.Satisfied) && it.target.rewardPeriod == null) && it.risk(draft, extras) }
+
+internal val AccountData.checkingReward get() = attempts.any { it.target.operation == Operation.Claim &&
+    it.dailyRewardOwner != null && it.state in setOf(ResultState.Prepared, ResultState.Unknown, ResultState.Checking) }
 
 internal fun AccountData.claimBlocked(target: Target): Boolean {
     if (target.operation != Operation.Claim) return false
+    if (checkingReward) return true
     val fresh = target.rewardPeriod
     return operations.any { row ->
         val before = row.target.rewardPeriod ?: return@any false

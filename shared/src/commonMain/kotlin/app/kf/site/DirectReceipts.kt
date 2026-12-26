@@ -32,8 +32,8 @@ internal class DirectContext(val owner: Long, val draft: Draft, val form: Prepar
         val url = request.address.route("kf_growup.php") ?: return false
         if (!url.only("ok", "safeid") || url.parameters["ok"] != "3" || url.parameters["safeid"].isNullOrBlank()) return false
         val message = doc.standaloneNotice("kf_growup.php") ?: return false
-        // Synthetic full template. R2-007 did not preserve the final two characters.
-        // A matching current receipt says nothing about the next reset time or an older claim.
+        // R4-030 did not match this full template. Never guess the suffix or use a prefix.
+        // A fresh daily offer can instead be checked on the authenticated, action-free page.
         return message == "领取成功，请明天再来"
     }
 }

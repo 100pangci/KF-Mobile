@@ -27,6 +27,7 @@ internal class OperationRecovery(
     private val repository: ForumRepository, private val busy: () -> Boolean,
     private val expired: () -> Unit, private val onReply: (Attempt, MatchedPost) -> Unit = { _, _ -> },
     private val onMove: (Long, Long, CommunityPage) -> Unit = { _, _, _ -> },
+    private val onDailyReward: (CommunityPage) -> Unit = {},
     private val refresh: (ForumPage.Reading) -> Unit,
 ) {
     private val uid = api.viewer
@@ -170,8 +171,16 @@ internal class OperationRecovery(
 
     private fun Attempt.valid() = canRead() && (replyCheck == null || replyCheck.viewer == uid) &&
         (target.operation != Operation.Allocate || allocationOwner == uid) &&
+        (target.operation != Operation.Claim || dailyRewardOwner == uid && recentDailyOffer()) &&
         (mailCheck == null || mailCheck.viewer == uid) && (target.operation != Operation.Edit || target.member?.uid == uid) &&
         (target.operation.evidence !in setOf(Evidence.Unlock, Evidence.Publication) || readKey() != null)
+
+    // A relative "today" label cannot settle arbitrarily old records. Age only expires a lookup,
+    // it never establishes a cycle, confirms a payment or authorizes another claim.
+    private fun Attempt.recentDailyOffer(): Boolean {
+        val now = api.now
+        return submittedAt != null && submittedAt in (now - 600_000)..now
+    }
 
     fun connected() {
         if (uid != api.viewer) return
@@ -227,7 +236,8 @@ internal class OperationRecovery(
                 if (invalid.isNotEmpty()) {
                     try {
                         library.resolve(invalid.map { Resolution(it, if (it.paid) ResultState.Refresh else ResultState.Unverifiable,
-                            "原账号或页面标识不完整，已停止只读核验") })
+                            if (it.target.operation == Operation.Claim) "无法将当前奖励状态关联到原账号和领取时段，已保留记录"
+                            else "原账号或页面标识不完整，已停止只读核验") })
                     } catch (e: Exception) { e.problem(); storageBlocked = true }
                     continue
                 }
@@ -243,6 +253,7 @@ internal class OperationRecovery(
                 val favorite = first.target.operation.evidence == Evidence.Membership
                 val tracking = first.target.operation == Operation.Mail
                 val allocation = first.target.operation == Operation.Allocate
+                val reward = first.target.operation == Operation.Claim
                 // At most one move per full inventory. The first GET is necessary even to
                 // reconstruct its category. Charge it once, including a lost inventory response.
                 val move = if (favorite) pending.firstOrNull { it.nextAt <= api.now && it.target.operation == Operation.Move } else null
@@ -251,6 +262,7 @@ internal class OperationRecovery(
                     favorite -> row.target.operation.evidence == Evidence.Membership
                     tracking -> row.target.operation == Operation.Mail
                     allocation -> row.target.operation == Operation.Allocate
+                    reward -> row == first
                     else -> key != null && row.readKey()?.cacheKey == key.cacheKey &&
                         (row.faces != null || row.replyCheck?.smileRoot == first.replyCheck?.smileRoot)
                 } }.ifEmpty { listOf(first) }
@@ -258,7 +270,19 @@ internal class OperationRecovery(
                 val reserved = round.started
                 val permit = round.permit(batch)
                 try {
-                    if (allocation) {
+                    if (reward) {
+                        val page = api.community(CommunityRoute(Section.Growth), automatic = true, reserve = permit)
+                        currentCoroutineContext().ensureActive()
+                        if (uid != api.viewer) return
+                        val row = reserved.singleOrNull() ?: continue
+                        if (page.claimedToday && row.valid()) {
+                            library.resolve(listOf(Resolution(row, ResultState.Satisfied,
+                                "核验时论坛显示当日已领，无法确认本次发放金额")))
+                            if (uid == api.viewer && library.data.value.historyOfActions.any {
+                                    it.id == row.id && it.state == ResultState.Satisfied
+                                }) onDailyReward(page)
+                        }
+                    } else if (allocation) {
                         val page = api.community(CommunityRoute(Section.Game), automatic = true, reserve = permit)
                         currentCoroutineContext().ensureActive()
                         if (uid != api.viewer) return

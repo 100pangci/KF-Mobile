@@ -52,6 +52,13 @@ internal class CommunityFrame(
 
     fun results(page: CommunityPage) { current.value = CommunityState(page = page) }
 
+    fun showDailyReward(page: CommunityPage) {
+        val state = current.value
+        if (route.section != Section.Growth || state.loading || !page.claimedToday ||
+            state.page?.rows?.any { Target(Operation.Claim) in it.actions } != true) return
+        current.value = state.copy(page = page, issue = null)
+    }
+
     fun activityCompleted(target: Target) {
         if (route.section != target.operation.activity) return
         cancel()

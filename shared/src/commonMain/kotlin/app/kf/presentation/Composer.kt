@@ -285,6 +285,7 @@ internal class Composer(
                     try { record(result) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
                 }) {
                     attempt = attempt.copy(submittedAt = nowMillis(), replyCheck = form.replyCheck, mailCheck = form.mailCheck, faces = form.faces)
+                    if (form.dailyReward) attempt = attempt.copy(dailyRewardOwner = api.viewer ?: throw ForumFailure(Problem.UnknownOwner))
                     if (target.operation == Operation.Allocate) {
                         val owner = api.viewer ?: throw ForumFailure(Problem.UnknownOwner)
                         attempt = attempt.copy(allocationOwner = owner, digest = allocationDigest(id, owner, form.points(extras.points)))
@@ -361,6 +362,7 @@ internal class Composer(
                 val immediate = when {
                     outcome == Receipt.Paid -> "已付款，正在恢复正文，不会再次扣款"
                     row == null -> "暂时无法确认${target.operation.label}结果"
+                    row.dailyRewardOwner != null && row.waitingForResult() -> "正在核验今日奖励"
                     target.operation.money || target.operation.needsConsent || attempt.packet -> "${target.operation.label}结果未核实，已保留记录"
                     !row.waitingForResult() -> row.unconfirmed()
                     else -> null
