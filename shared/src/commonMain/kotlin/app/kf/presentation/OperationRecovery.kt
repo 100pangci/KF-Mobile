@@ -50,6 +50,13 @@ internal class OperationRecovery(
     }
 
     fun storageRestored() {
+        if (api.limitsUnavailable) {
+            val saved = library.data.value.readLimits
+            val live = api.limits.value
+            api.limits.value = live.copy(until = maxOf(live.until, saved.until), challenge = live.challenge || saved.challenge,
+                failures = maxOf(live.failures, saved.failures))
+            api.limitsUnavailable = false
+        }
         storageBlocked = false
         wake()
     }
@@ -60,7 +67,7 @@ internal class OperationRecovery(
             delay(2_000)
             while (isActive && uid == api.viewer && !offline && !storageBlocked) {
                 val pending = library.data.value.operations.filter { it.eligible() }.sortedBy { it.nextAt }
-                if (pending.isEmpty() || api.limits.value.challenge) return@launch
+                if (pending.isEmpty() || api.limitsUnavailable || api.limits.value.challenge) return@launch
                 val cooldown = api.cooldown
                 if (cooldown > 0) { delay(cooldown); continue }
                 if (busy()) { delay(2_000); continue }

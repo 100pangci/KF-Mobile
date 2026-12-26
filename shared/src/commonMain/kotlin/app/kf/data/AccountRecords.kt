@@ -91,6 +91,7 @@ internal data class AccountData(
     val confirmedBookmarks: Set<Long> = emptySet(),
     val attempts: List<Attempt> = emptyList(),
     val historyOfActions: List<Attempt> = emptyList(),
+    val readLimits: app.kf.site.ReadLimits = app.kf.site.ReadLimits(),
 ) {
     fun migrateDrafts(): AccountData {
         if (drafts.none { it.pending || !it.target.operation.writing } && attempts.none { it.origin.isEmpty() }) return this

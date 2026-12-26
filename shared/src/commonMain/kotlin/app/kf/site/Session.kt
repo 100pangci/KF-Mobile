@@ -52,9 +52,9 @@ internal class Session(private val clock: Clock = Clock.System, private val paus
     fun header() = entries.filterValues { it.until == null || it.until > now }.entries
         .joinToString("; ") { (key, value) -> "$key=${value.raw}" }
 
-    fun encode(): ByteArray {
+    fun encode(includeLimits: Boolean = true): ByteArray {
         val cookies = entries.filterValues { it.until != null && it.until > now }
-        return if (limits.value == ReadLimits()) Json.encodeToString(cookies).encodeToByteArray()
+        return if (!includeLimits || limits.value == ReadLimits()) Json.encodeToString(cookies).encodeToByteArray()
         else ("v2:" + Json.encodeToString(Saved(cookies, limits.value))).encodeToByteArray()
     }
 

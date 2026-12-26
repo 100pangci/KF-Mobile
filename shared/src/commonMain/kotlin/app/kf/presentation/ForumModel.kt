@@ -149,13 +149,26 @@ class ForumModel internal constructor(
         }
     }
 
-    private suspend fun newAccount(session: Session, owner: Long?, namespace: String): Account {
+    private suspend fun newAccount(session: Session, owner: Long?, namespace: String, signedIn: Boolean = false): Account {
         val slot = owner?.let { storage { files.accountSlot(it) } }
-        return Account(namespace, owner, slot, session)
+        val account = Account(namespace, owner, slot, session)
+        if (slot != null) try {
+            val saved = account.records.read().readLimits
+            val live = session.limits.value
+            val merged = live.copy(until = maxOf(live.until, saved.until), failures = maxOf(live.failures, saved.failures),
+                challenge = live.challenge || saved.challenge && !signedIn)
+            session.limits.value = merged
+            if (saved != merged) account.records.update { it.copy(readLimits = merged) }
+        } catch (e: Exception) {
+            // A damaged profile must not revoke the ticket. Library reports the storage error.
+            e.problem()
+            account.client.limitsUnavailable = true
+        }
+        return account
     }
 
     private suspend fun connect(session: Session, verified: ForumClient.Login, legacy: String? = null) {
-        val next = newAccount(session, verified.uid, Uuid.random().toString())
+        val next = newAccount(session, verified.uid, Uuid.random().toString(), signedIn = legacy == null && verified.uid != null)
         try {
             if (legacy != null) {
                 val slot = checkNotNull(next.slot)
@@ -165,7 +178,7 @@ class ForumModel internal constructor(
             // A failed login or interrupted import can leave a partially created session.
             storage { if (legacy != null || files.hasSessionData()) files.clearSession() }
             next.repository.store(PageKey.Home, verified.home)
-            next.persist(session.encode())
+            next.persist(session.encode(includeLimits = false))
             // The original ticket takes precedence at startup until the new copy is durable.
             if (legacy != null) storage { files.deleteLegacyData() }
             activate(next)
@@ -304,7 +317,10 @@ class ForumModel internal constructor(
         val active = CoroutineScope(scope.coroutineContext + job)
         val records = AccountRecords(files, slot)
         val db = ForumDatabase(files, namespace, records::preferredPages)
-        val client = createClient(session, ::persist).apply { bindOwner(owner) }
+        val client = createClient(session, ::persist).apply {
+            bindOwner(owner)
+            if (slot != null) persistLimits = { limits -> records.update { it.copy(readLimits = limits) } }
+        }
         val repository = ForumRepository(active, db, client::fetch)
 
         fun reopen() = Account(namespace, owner, slot, session)

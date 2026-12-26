@@ -76,7 +76,8 @@ internal class ForumClient(
         }
     }
     private val access = Queue(observe)
-    private suspend fun saveSession() = measure(RequestPhase.Persist) { persist(session.encode()) }
+    internal var persistLimits: (suspend (ReadLimits) -> Unit)? = null
+    private suspend fun saveSession() = measure(RequestPhase.Persist) { persist(session.encode(includeLimits = persistLimits == null)) }
     private var owner: Long? = null
     private class ResultLink(val query: ForumQuery, val address: String)
     private val searches = linkedMapOf<SearchCursor, ResultLink>()
@@ -88,13 +89,16 @@ internal class ForumClient(
     internal val limits get() = session.limits
     internal val now get() = session.now
     internal val cooldown get() = limits.value.delayAt(now)
-    internal val automaticPaused get() = limits.value.challenge || cooldown > 0
+    internal var limitsUnavailable = false
+    internal val automaticPaused get() = limitsUnavailable || limits.value.challenge || cooldown > 0
 
     private suspend fun restrict(next: ReadLimits) {
         if (next == limits.value) return
         limits.value = next
         // A storage failure must not replace the result of a mutation already dispatched.
-        if (owner != null) try { saveSession() } catch (_: Exception) { currentCoroutineContext().ensureActive() }
+        if (owner != null) try {
+            persistLimits?.invoke(next) ?: saveSession()
+        } catch (_: Exception) { currentCoroutineContext().ensureActive() }
     }
 
     /** Issue at most one query. A continuation is a capability for one result set, never a new POST. */
@@ -240,7 +244,9 @@ internal class ForumClient(
             request(LOGIN, FormDataContent(form), LOGIN, parse = ForumParser::requireLoginResult)
             val current = owner
             val login = authenticatedHome()
-            if (login.uid != null && (current == null || login.uid == current)) restrict(limits.value.copy(challenge = false))
+            if (login.uid != null && (current == null || login.uid == current)) {
+                restrict(limits.value.copy(challenge = false))
+            }
             login
         }
     }
