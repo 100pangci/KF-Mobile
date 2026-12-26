@@ -101,6 +101,11 @@ internal fun Attempt.risk(draft: Draft, extras: Extras): Boolean {
     if (target.operation != other.operation) return false
     if (target.operation == Operation.Buy && target.post == null) return target.topic == null || target.topic.id == other.topic?.id
     if (!covers(other)) return false
+    if (target.operation == Operation.Claim) {
+        val before = target.rewardPeriod ?: return true
+        val fresh = other.rewardPeriod ?: return true
+        return before.owner != fresh.owner || fresh.day <= before.day
+    }
     if (!target.operation.post && target.operation != Operation.Allocate && digest != null && digest != draft.intentDigest(extras, id)) return false
     return target.operation.money || target.operation.activity != null || target.operation.needsConsent ||
         packet && (extras.packetEnabled || extras.packet.isNotBlank()) || creation == null && target.operation.writing
@@ -108,6 +113,9 @@ internal fun Attempt.risk(draft: Draft, extras: Extras): Boolean {
 
 internal fun AccountData.riskFor(draft: Draft, extras: Extras) = attempts.any { it.risk(draft, extras) } ||
     historyOfActions.any { it.state == ResultState.Refresh && it.risk(draft, extras) }
+
+internal fun AccountData.claimBlocked(target: Target) = target.operation == Operation.Claim && target.rewardPeriod != null &&
+    operations.any { it.target == target && it.state !in setOf(ResultState.NotSent, ResultState.Rejected) }
 
 internal val AccountData.operations get() = attempts + historyOfActions
 

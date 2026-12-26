@@ -1,6 +1,7 @@
 package app.kf.ui
 
 import app.kf.data.riskFor
+import app.kf.data.claimBlocked
 import app.kf.data.ResultState
 
 import androidx.compose.foundation.layout.*
@@ -107,6 +108,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         else records.attempts.firstOrNull { it.blocks(draft, extras) }
     }
     val issue = edit.validation() ?: when {
+        records.claimBlocked(draft.target) -> "这个周期已有领取记录，请勿重复领取。"
         duplicate == null -> null
         draft.files > 0 && duplicate.digest == null -> "旧记录没有附件摘要，无法区分同文同数量附件。请补充正文说明或调整附件数量。"
         else -> "相同内容仍未核实，请勿重复发送。"

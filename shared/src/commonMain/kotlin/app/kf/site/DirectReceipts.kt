@@ -25,7 +25,9 @@ internal class DirectContext(val owner: Long, val draft: Draft, val form: Prepar
     }
 
     fun claim(doc: Document, html: String): Boolean {
-        if (draft.target != Target(Operation.Claim) || request.body != null || !form.defaults.notice.startsWith("你可以领取") ||
+        val period = draft.target.rewardPeriod
+        if (draft.target != Target(Operation.Claim, rewardPeriod = period) || period != null && period.owner != owner ||
+            request.body != null || !form.defaults.notice.startsWith("你可以领取") ||
             "KFB" !in form.defaults.notice || !html.contains("</center>", ignoreCase = true)) return false
         val url = request.address.route("kf_growup.php") ?: return false
         if (!url.only("ok", "safeid") || url.parameters["ok"] != "3" || url.parameters["safeid"].isNullOrBlank()) return false

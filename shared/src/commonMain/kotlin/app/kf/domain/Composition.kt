@@ -35,7 +35,7 @@ internal data class Target(
     val operation: Operation, val board: Long? = null, val topic: TopicRef? = null,
     val member: MemberRef? = null, val post: PostId? = null, val floor: Int? = null,
     val message: Long? = null, val box: Section? = null, val page: Int = 1,
-    val item: Long? = null,
+    val item: Long? = null, val rewardPeriod: RewardPeriod? = null,
 ) {
     // Locator, referrer, optional board/author and page changes must not bypass a pending action.
     val key get() = listOf(operation.name, board.takeIf { operation == Operation.New || operation == Operation.Search },
@@ -58,6 +58,10 @@ internal data class Draft(
 internal data class FaceProof(val root: String, val used: Map<Int, String>) {
     override fun toString() = "FaceProof"
 }
+
+/** A dated daily entitlement printed by the authenticated site, independent of the device clock. */
+@Serializable
+internal data class RewardPeriod(val owner: Long, val day: String)
 
 @Serializable
 internal data class ReplyCheck(

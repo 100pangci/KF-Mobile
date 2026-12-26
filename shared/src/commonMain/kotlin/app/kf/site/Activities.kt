@@ -36,10 +36,26 @@ private fun Element.ticket(path: String): Url? = attr("href").route(path)?.takeI
     it.parameters["safeid"]?.matches(safe) == true && !hasAttr("onclick") && closest(".rightboxa,.k_flr,.k_msg_read_body,[hidden]") == null
 }
 
+// Deliberately narrow. No reset time is known from R2, so an HTTP date or changed ticket is insufficient.
+private fun Element.rewardPeriod(owner: Long): RewardPeriod? {
+    val label = closest("td")?.select(".gro_divlv")?.singleOrNull() ?: return null
+    if (label.invisible() || label.children().isNotEmpty()) return null
+    val day = Regex("""每日奖励（领取周期：([0-9]{4}-[0-9]{2}-[0-9]{2})）""").matchEntire(label.text())?.groupValues?.get(1) ?: return null
+    val (year, month, date) = day.split('-').map(String::toInt)
+    if (year < 2000 || month !in 1..12) return null
+    val leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    val days = when (month) { 2 -> if (leap) 29 else 28; 4,6,9,11 -> 30; else -> 31 }
+    return RewardPeriod(owner, day).takeIf { date in 1..days }
+}
+
 private fun Document.rewardLinks() = select(".dcol table a[href]").mapNotNull { link ->
+    if (link.invisible() || link.parents().any { it.invisible() } || link.hasAttr("disabled") || link.attr("aria-disabled") == "true") return@mapNotNull null
     val url = link.ticket("kf_growup.php") ?: return@mapNotNull null
     val target = when (url.parameters["ok"]) {
-        "3" -> Target(Claim).takeIf { url.only("ok", "safeid") && link.text().startsWith("你可以领取") && "KFB" in link.text() }
+        "3" -> Target(Claim, rewardPeriod = ForumParser.owner(this)?.let { link.rewardPeriod(it) }).takeIf {
+            url.only("ok", "safeid") && link.text().startsWith("你可以领取") && "KFB" in link.text() &&
+                link.closest(".k_flr,blockquote,aside,.k_msg_read_body") == null && selectFirst(".error,.k_error,.k_msgbox,[role=alert]") == null
+        }
         "2" -> Target(NameColor, item = url.number("color")).takeIf {
             url.only("ok", "safeid", "color") && it.item in 1L..20L && link.text() == "选择该颜色" && link.rewardColor() != null
         }
@@ -193,7 +209,8 @@ private fun allocation(doc: Document, target: Target, source: String, reading: B
 internal fun prepareActivity(doc: Document, target: Target, source: String): Prepared {
     val op = target.operation
     if (op.activity == Growth) {
-        val (_, link, address) = doc.rewardLinks().singleOrNull { it.first == target } ?: malformed()
+        val (_, link, address) = doc.rewardLinks().singleOrNull { if (op == Claim) it.first.operation == Claim else it.first == target }
+            ?.takeIf { it.first == target } ?: malformed()
         val notice = if (op == Claim) link.text() else {
             val color = link.rewardColor() ?: malformed()
             "等级颜色 ${target.item} · #$color\n" + (link.closest("table")?.selectFirst("tr")?.text() ?: malformed())

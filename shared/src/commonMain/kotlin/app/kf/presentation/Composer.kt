@@ -292,6 +292,10 @@ internal class Composer(
         val api = client ?: return
         val target = active.draft.target
         if (active.draft.requiresConfirmation(active.extras) && !accepted) return
+        if (library.data.value.claimBlocked(target)) {
+            feedback.value = "这个周期已有领取记录，请勿重复领取"
+            return
+        }
         if (library.data.value.riskFor(active.draft, active.extras) && !newIntent) {
             feedback.value = "存在可能重复的操作，请确认这是另一笔新操作"
             return

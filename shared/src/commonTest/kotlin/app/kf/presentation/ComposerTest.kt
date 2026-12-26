@@ -298,8 +298,23 @@ class ComposerTest {
             assertEquals(1, writes)
             store.records = Json.decodeFromString(Json.encodeToString(store.records))
             assertTrue(store.records.riskFor(Draft(target()), Extras()))
+            assertTrue(store.records.claimBlocked(target()))
+            val yesterday = target()
+            val again = backgroundScope.editor(store, api)
+            again.open(yesterday); again.ready(); again.send(true, newIntent = true)
+            assertFalse(again.state.value!!.sending)
             day = "2026-12-27"
             assertFalse(store.records.riskFor(Draft(target()), Extras()))
+            assertFalse(store.records.claimBlocked(target()))
+            val legacy = store.records.attempts.single().copy(target = Target(Operation.Claim))
+            assertTrue(legacy.risk(Draft(target()), Extras()))
+            assertTrue(store.records.riskFor(Draft(target().copy(rewardPeriod = RewardPeriod(72, day))), Extras()))
+            for (bad in listOf("2026-02-29", "2026-13-01", "2026-00-00", "明天")) {
+                day = bad
+                assertNull(target().rewardPeriod)
+                assertTrue(store.records.riskFor(Draft(target()), Extras()))
+            }
+            day = "2026-12-27"
             val next = backgroundScope.editor(store, api)
             next.open(target()); next.ready(); day = "2026-12-28"; next.send(true)
             assertIs<Receipt.Rejected>(next.ready().receipt)
