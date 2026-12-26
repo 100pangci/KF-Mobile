@@ -58,7 +58,7 @@ sealed interface Block {
     @Serializable data class Fold(val title: String, val content: List<Block>, val open: Boolean = false) : Block
     @Serializable data class Notice(val message: String) : Block
     @Serializable data class TopicLink(val label: String, val target: PostLink) : Block
-    @Serializable data class Picture(val source: String) : Block
+    @Serializable data class Picture(val source: String, val attachmentId: Long? = null) : Block
     @Serializable data class Link(val label: String, val destination: String) : Block
 }
 
@@ -72,7 +72,7 @@ sealed interface BodyLink {
     @Serializable data class Discussion(val target: PostLink) : BodyLink
     @Serializable data class Forum(val target: PageKey.Listing) : BodyLink
     @Serializable data class Member(val target: MemberRef) : BodyLink
-    @Serializable data class File(val address: String) : BodyLink
+    @Serializable data class File(val address: String, val attachmentId: Long? = null) : BodyLink
     @Serializable data class External(val address: String) : BodyLink
 }
 
@@ -104,7 +104,11 @@ data class Post(
     val id: PostId? = null, val authorId: Long? = null,
     val member: MemberRef? = null,
     val controls: FloorControls = FloorControls(),
-)
+    // Only fresh verification pages need the boundaries. Cached reading uses the ordinary blocks.
+    @kotlinx.serialization.Transient val sales: List<Sale> = emptyList(),
+) {
+    data class Sale(val price: Int, val start: Int, val endExclusive: Int)
+}
 
 @Serializable
 data class FloorControls(val quote: Boolean = false, val edit: Boolean = false, val author: Boolean = false,

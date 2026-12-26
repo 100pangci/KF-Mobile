@@ -1,6 +1,7 @@
 package app.kf.presentation
 
 import app.kf.data.AccountData
+import app.kf.data.Attempt
 import app.kf.data.ImagePolicy
 import app.kf.data.LibraryStore
 import app.kf.data.ReadingPosition
@@ -8,6 +9,7 @@ import app.kf.domain.Board
 import app.kf.domain.Problem
 import app.kf.domain.Topic
 import app.kf.domain.Draft
+import app.kf.domain.ReplyCheck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -40,7 +42,7 @@ internal class Library(
 
     init { reload() }
 
-    fun reload() = write { store.read() }
+    fun reload() = write { store.read().migrateDrafts() }
 
     fun toggle(topic: Topic) = write {
         store.set(topic, saved.value.none { it.ref.id == topic.ref.id })
@@ -117,14 +119,42 @@ internal class Library(
 
     suspend fun awaitWrites() = lock.withLock { }
 
-    suspend fun saveDraft(draft: Draft, remove: Boolean = false, resolve: Boolean = false) = lock.withLock {
+    suspend fun saveDraft(draft: Draft, remove: Boolean = false) = lock.withLock {
+        require(draft.target.operation.writing && !draft.pending)
         val updated = store.update { data ->
-            val existing = data.drafts.firstOrNull { it.target.key == draft.target.key }
-            if ((existing?.pending == true) != resolve) throw app.kf.domain.ForumFailure(Problem.UserData)
             val rest = data.drafts.filterNot { it.target.key == draft.target.key }
             data.copy(drafts = if (remove) rest else listOf(draft) + rest)
         }
         profile.value = updated
+    }
+
+    suspend fun begin(attempt: Attempt, draft: Draft) = lock.withLock {
+        profile.value = store.update { original ->
+            val data = original.migrateDrafts()
+            if (data.attempts.any { it.blocks(draft) }) throw app.kf.domain.ForumFailure(Problem.UserData)
+            data.copy(attempts = data.attempts + attempt, drafts = data.drafts.filterNot { it.target.key == draft.target.key })
+        }
+    }
+
+    /** Only add evidence to the original outstanding operation. Never recreate a resolved one. */
+    suspend fun rememberReply(attempt: Attempt, check: ReplyCheck) = lock.withLock {
+        val updated = attempt.copy(replyCheck = check)
+        profile.value = store.update { data ->
+            require(data.attempts.singleOrNull { it.id == attempt.id } == attempt)
+            data.copy(attempts = data.attempts.map { if (it.id == attempt.id) updated else it })
+        }
+        updated
+    }
+
+    suspend fun finish(attempt: Attempt, rejected: Draft? = null, paid: Boolean = false) = lock.withLock {
+        profile.value = store.update { original ->
+            val data = original.migrateDrafts()
+            check(data.attempts.singleOrNull { it.id == attempt.id }?.target == attempt.target)
+            val remaining = data.attempts.filterNot { it.id == attempt.id }
+            data.copy(attempts = if (paid) remaining + attempt.copy(paid = true) else remaining,
+                drafts = if (rejected == null || !rejected.target.operation.writing) data.drafts
+                else listOf(rejected) + data.drafts.filterNot { it.target.key == rejected.target.key })
+        }
     }
 
     private fun commit() {

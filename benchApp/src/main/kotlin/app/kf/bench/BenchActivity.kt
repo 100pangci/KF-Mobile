@@ -21,6 +21,7 @@ import java.io.FileDescriptor
 import java.io.PrintWriter
 
 internal class BenchModel(app: Application) : AndroidViewModel(app) {
+    init { site = app.getSharedPreferences("synthetic-site", Application.MODE_PRIVATE) }
     val model = createModel(app, viewModelScope)
     init {
         viewModelScope.launch {

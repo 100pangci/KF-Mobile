@@ -53,6 +53,15 @@ internal data class Draft(
 }
 
 @Serializable
+internal data class ReplyCheck(
+    val viewer: Long, val page: PageKey.Read, val last: PostId,
+    val expected: PostId.Reply? = null, val requireNext: Boolean = false,
+    val extensions: List<String> = emptyList(), val issued: List<Long> = emptyList(), val smileRoot: String? = null,
+) {
+    override fun toString() = "ReplyCheck"
+}
+
+@Serializable
 internal data class ResourceTitle(
     val service: String = "", val size: String = "", val duration: String = "", val format: String = "",
     val purchased: Boolean = false, val recent: Boolean = false,
@@ -70,6 +79,11 @@ internal data class ResourceTitle(
 // The site's checkpost counts UTF-16 code units above 255 as three bytes.
 internal fun String.forumLength() = fold(0) { n, c -> n + if (c.code > 255) 3 else 1 }
 
+internal fun Draft.submittedBody() = buildString {
+    append(body)
+    for (n in 1..files.coerceIn(0, 5)) if (!body.contains("[upload=$n]", ignoreCase = true)) append(" [upload=$n] ")
+}
+
 internal fun Draft.postError(defaults: EditorDefaults): String? {
     val details = resource
     val date = defaults.resourceDate
@@ -77,7 +91,7 @@ internal fun Draft.postError(defaults: EditorDefaults): String? {
     if (details != null && (details.service.isBlank() || details.size.isBlank() || details.duration.isBlank())) return "请填写网盘类型、资源体积和有效期限"
     val final = if (details != null && date != null) details.title(date, title) else title
     if (final.forumLength() > 100) return "标题超过站点的 100 字节上限"
-    if (body.forumLength() !in 12..50_000) return "正文需在 12 至 50000 字节之间"
+    if (submittedBody().forumLength() !in 12..50_000) return "正文需在 12 至 50000 字节之间"
     val maxPrice = if (details == null) 10000 else 200
     val sales = saleTag.findAll(body).toList()
     if (sales.any { it.groupValues[1].toIntOrNull() !in 1..maxPrice }) return "出售金额须在 1 至 $maxPrice KFB 之间"
@@ -165,6 +179,10 @@ internal fun EditorDefaults.moneyError(draft: Draft, extras: Extras): String? {
 
 internal sealed interface Receipt {
     data object Unknown : Receipt
+    /** Acceptance is weaker than delivery or publication. Never offer another send. */
+    data object Accepted : Receipt
+    data object Moderated : Receipt
+    data object Paid : Receipt
     data class Rejected(val problem: Problem, val reason: String? = null) : Receipt
     data object Confirmed : Receipt
 }

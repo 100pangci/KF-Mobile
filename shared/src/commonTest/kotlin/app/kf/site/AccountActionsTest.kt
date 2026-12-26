@@ -16,7 +16,105 @@ internal const val sentBox = viewerMenu + """<a class=k_msg_tab_on href='message
     <table class=k_msg_tbl><tr><td><input name='delid[]' value=14></td><td class=tl><a href='message.php?action=readsnd&mid=14'>星空</a></td>
     <td>远山</td><td><a href='profile.php?action=show&uid=82'>小川</a></td><td>周六</td><td>否</td></tr></table></form>"""
 
+internal val emptyTracking = emptySentBox.replace("sendbox", "scout").replace("发件箱", "消息跟踪")
+internal val trackingRow = sentBox.replace("sendbox", "scout").replace("readsnd", "readscout").replace("发件箱", "消息跟踪")
+
 class AccountActionsTest {
+    @Test fun pagedTrackingRequiresOneNewHeadAndTheSameDescendingPrefixWithoutOpeningMessages() = runTest {
+        val pager = "<div class=k_msg_pages><a href='message.php?action=scout&amp;page=2'>下一页</a></div>"
+        fun page(vararg ids: Int): String {
+            val rows = ids.joinToString("") { id -> """<tr><td><input type=checkbox></td>
+                <td class=tl><a href='message.php?action=readscout&amp;mid=$id'>星空</a></td>
+                <td><a href='profile.php?action=show&amp;uid=71'>小川</a></td>
+                <td><a href='profile.php?action=show&amp;uid=71'>小川</a></td>
+                <td>今天</td><td>否</td><td></td><td><a href='#'>操作</a></td></tr>""" }
+            return emptyTracking.substringBefore("<tr>") + rows + "</table>" + pager
+        }
+        val before = page(14, 12, 10)
+        val after = page(17, 14, 12)
+        val cases = listOf(before to after, before to before, before to page(17, 16, 14), before to page(17, 14, 10),
+            before to page(17, 14, 14), page(14, 10, 12) to after, before to page(17), before to page(17, 12, 14),
+            before to after.replaceFirst("星空", "不同标题"), before to after.replace("小川", "别人"),
+            before to after.replace(pager, "<div class=pages><a href='#'>2</a></div>"),
+            before.replace("action=scout&amp;page", "action=receivebox&amp;page") to after,
+            before to after.replace("</table>", "<tr><td>结构变化</td></tr></table>"))
+        for ((index, pair) in cases.withIndex()) {
+            var writes = 0
+            val engine = MockEngine { req -> when (req.url.parameters["action"]) {
+                "write" -> respond(mailExample)
+                "scout" -> {
+                    assertNull(req.url.parameters["page"])
+                    respond(if (writes == 0) pair.first else pair.second)
+                }
+                null -> { assertEquals(HttpMethod.Post, req.method); writes++; respond("处理结束") }
+                else -> fail("Unexpected inbox or detail request")
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { client ->
+                client.bindOwner(71)
+                val target = Target(Operation.Mail)
+                val form = client.prepare(target)
+                val outcome = client.submit(form, Draft(target, "星空", "下周出发", recipient = "小川"), Extras())
+                assertEquals(if (index == 0) Receipt.Accepted else Receipt.Unknown, outcome, "case $index")
+                assertEquals(1, writes)
+                if (index == 0) {
+                    assertEquals(4, engine.requestHistory.size)
+                    val verified = assertNotNull(form.verifiedMailbox?.second)
+                    assertFalse(verified.complete)
+                    assertEquals(2, verified.next?.page)
+                }
+            }
+        }
+    }
+
+    @Test fun trackingNeedsOneNewOutgoingRecordAndNeverRetrievesTheBody() = runTest {
+        for (case in listOf("new", "old", "other", "duplicate", "partial", "lower", "missing")) {
+            var writes = 0
+            val before = when (case) {
+                "old" -> trackingRow
+                "lower" -> trackingRow.replace("14", "15")
+                else -> emptyTracking
+            }
+            val row = trackingRow.substringAfter("<table class=k_msg_tbl>").substringBefore("</table>")
+            val after = when (case) {
+                "missing" -> emptyTracking
+                "partial" -> trackingRow + "<div class=pages><a href='#'>2</a></div>"
+                "duplicate" -> trackingRow.replace("</table>", row.replace("14", "16") + "</table>")
+                "other" -> trackingRow.replace("小川", "其他人")
+                else -> trackingRow
+            }
+            val engine = MockEngine { req -> when (req.url.parameters["action"]) {
+                "write" -> respond(mailExample)
+                "scout" -> respond(if (writes == 0) before else after)
+                null -> {
+                    val fields = parseQueryString((req.body as FormDataContent).bytes().decodeToString())
+                    assertNull(fields["ifsave"])
+                    writes++
+                    respond("处理结束")
+                }
+                else -> fail("Unexpected detail or inbox request")
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { client ->
+                client.bindOwner(71)
+                val target = Target(Operation.Mail)
+                val form = client.prepare(target)
+                val draft = Draft(target, "星空", "周末一起出发", recipient = "小川")
+                assertEquals(if (case == "new") Receipt.Accepted else Receipt.Unknown, client.submit(form, draft, Extras()))
+                assertEquals(case == "new", form.verifiedMailbox?.first == Section.Tracking)
+                assertEquals(1, writes)
+            }
+        }
+    }
+    @Test fun onlyOneVisibleAccountScopedMailNoticeProvesAcceptanceAndNeverDelivery() {
+        val notice = "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功！</div></div>"
+        assertEquals(Receipt.Accepted, WriteForms.receipt(Operation.Mail, viewerMenu + notice, 71))
+        for (html in listOf(notice, viewerMenu + notice + notice, viewerMenu + "<blockquote>$notice</blockquote>",
+            viewerMenu + "<div hidden>$notice</div>", viewerMenu + notice.replace("成功", "成功但出错"),
+            viewerMenu + "<div class=k_msg_read_body>$notice</div>")) {
+            assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Mail, html, 71))
+        }
+        assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Transfer, viewerMenu + notice, 71))
+        assertEquals(Receipt.Moderated, WriteForms.receipt(Operation.Reply, viewerMenu + notice.replace("短消息发送成功", "回复已提交，等待审核"), 71))
+    }
     private fun api(engine: MockEngine) = ForumClient(Session(), {}, HttpClient(engine) { followRedirects = false }).apply { bindOwner(71) }
 
     @Test fun favoritesNeedTheIntendedTopicAndCategoryOrAnEntireListForRemoval() = runTest {

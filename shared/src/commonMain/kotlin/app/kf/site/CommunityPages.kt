@@ -150,9 +150,13 @@ internal object CommunityPages {
     private fun messages(doc: Document, route: CommunityRoute): CommunityPage {
         val box = mailboxes.getValue(route.section)
         val table = doc.select(".k_msg_tbl").singleOrNull() ?: ForumParser.fail(doc)
+        if (table.closest(".k_msg_read_body,.k_flr,blockquote,.signature") != null || table.invisible() ||
+            table.parents().any { it.invisible() }) ForumParser.fail(doc)
         if (doc.select(".k_msg_tab_on").singleOrNull()?.attr("href")?.route("message.php")?.parameters?.get("action") != box) ForumParser.fail(doc)
         val rows = table.select("tr").mapNotNull { row ->
             val title = row.selectFirst("td.tl a[href]") ?: return@mapNotNull null
+            if (title.invisible() || title.parents().any { it.invisible() } || title.closest("table") !== table ||
+                row.select("td.tl a[href]").size != 1) ForumParser.fail(doc)
             val link = title.attr("href").route("message.php") ?: ForumParser.fail(doc)
             val action = details.getValue(route.section)
             if (!link.only("action", "mid") || link.parameters["action"] != action) ForumParser.fail(doc)
@@ -168,28 +172,31 @@ internal object CommunityPages {
                 refreshOnReturn = route.section == Inbox && status != "是" && status != "已读")
         }
         if (rows.isEmpty() && table.selectFirst("td.tl") != null) ForumParser.fail(doc)
-        val pages = doc.select(".k_msg_pages a[href]").mapNotNull { a ->
+        val pager = doc.select(".k_msg_pages a[href],.pages a[href]")
+        val pages = pager.mapNotNull { a ->
+            if (a.invisible() || a.parents().any { it.invisible() } || a.closest(".k_msg_tbl,.k_msg_read_body,.k_flr,blockquote,.signature") != null) return@mapNotNull null
             val link = a.attr("href").route("message.php") ?: return@mapNotNull null
             if (!link.only("action", "page") || link.parameters["action"] != box) return@mapNotNull null
             link.number("page")?.takeIf { it <= Int.MAX_VALUE }?.toInt()
         }
         fun neighbor(n: Int) = route.copy(page = n).takeIf { n in pages }
-        val complete = route.page == 1 && doc.selectFirst(".k_msg_pages a[href],.pages a[href]") == null &&
-            doc.select("a[href]").none { it.attr("href").route("message.php")?.let { u ->
-                u.parameters["action"] == box && "page" in u.parameters
-            } == true } &&
-            rows.distinctBy { it.target?.id }.size == rows.size &&
+        val validFirst = route.page == 1 && rows.distinctBy { it.target?.id }.size == rows.size &&
             table.select("tr").filter { it.selectFirst("td") != null }.let { data ->
                 data.size == rows.size && data.isNotEmpty() || data.size == 1 && data.single().selectFirst("td[colspan]")?.text() in setOf("暂无消息", "暂无短消息")
             }
+        val complete = validFirst && pager.isEmpty() && doc.select("a[href]").none { it.attr("href").route("message.php")?.let { u ->
+            u.parameters["action"] == box && "page" in u.parameters
+        } == true }
+        val trackingHead = validFirst && route.section == Tracking && 2 in pages && rows.size >= 2 &&
+            rows.zipWithNext().all { (a, b) -> checkNotNull(a.target?.id) > checkNotNull(b.target?.id) }
         return CommunityPage(detail = doc.selectFirst(".k_msg_sttxt")?.text().orEmpty(), rows = rows, complete = complete,
-            next = neighbor(route.page + 1), previous = neighbor(route.page - 1))
+            trackingHead = trackingHead, next = neighbor(route.page + 1), previous = neighbor(route.page - 1))
     }
 
     private fun message(doc: Document): CommunityPage {
         val item = doc.select(".k_msg_read").singleOrNull() ?: ForumParser.fail(doc)
         val body = item.selectFirst(".k_msg_read_body") ?: ForumParser.fail(doc)
-        val contact = item.select(".k_msg_read_ops a[href]").mapNotNull { a ->
+        val contact = item.select(".k_msg_read_ops a[href]").filter { it.closest(".k_msg_read_body,blockquote,[hidden]") == null }.mapNotNull { a ->
             a.attr("href").route("message.php")?.takeIf { it.only("action", "touid") && it.parameters["action"] == "write" }
                 ?.number("touid")?.let { MemberRef(it) }
         }.singleOrNull()

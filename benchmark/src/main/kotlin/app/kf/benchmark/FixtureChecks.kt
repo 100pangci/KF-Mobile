@@ -30,7 +30,17 @@ class FixtureChecks {
         device.waitForIdle()
         if (device.hasObject(By.desc("刷新"))) device.refresh()
         device.openTopic()
-        device.tap(By.desc("收藏到本机"))
+        // v1.1 starts its first inventory read as the topic appears. The icon can be briefly
+        // enabled before that effect runs. Wait for the list and the following UI update.
+        device.waitForIdle()
+        if (device.hasObject(By.desc("加入收藏"))) {
+            val deadline = SystemClock.elapsedRealtime() + 5_000
+            while (device.stats().favoriteReads == 0 && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100)
+            check(device.stats().favoriteReads > 0)
+            device.waitForIdle()
+            val action = By.desc("加入收藏").enabled(true)
+            device.tap(action)
+        } else device.tap(By.desc("收藏到本机"))
         device.requireNode(By.desc("取消收藏"))
         device.returnHome()
         check(device.stats().saved == 1)
@@ -50,7 +60,11 @@ class FixtureChecks {
             device.requireNode(By.text("我的收藏"))
             device.requireNode(By.text(TITLE))
             device.requireNode(By.desc("同步收藏"))
-            device.requireNode(By.textContains("合并到论坛"))
+            if (device.executeShellCommand("dumpsys package $TARGET").contains("versionName=0.6.0-bench")) {
+                check(before.saved == 1)
+                device.requireNode(By.desc("管理$TITLE"))
+                check(!device.hasObject(By.textContains("合并到论坛")))
+            } else device.requireNode(By.textContains("合并到论坛"))
             val after = device.stats()
             check(after.pages == 0 && after.saved == 1 && after.favoriteReads == 1 && after.calls == expected + 1) {
                 "Unexpected upgrade state on launch $launch: $after"

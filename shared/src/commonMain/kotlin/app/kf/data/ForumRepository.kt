@@ -64,9 +64,15 @@ internal class ForumRepository(
     suspend fun search(query: LocalQuery, data: AccountData): List<Topic> =
         searchLocal(query, data, disk) { id -> indexLock.withLock { id in denied } }
 
-    suspend fun invalidate(target: Target) = indexLock.withLock {
+    suspend fun invalidate(target: Target, verified: ForumPage.Reading? = null) = indexLock.withLock {
         val all = target.operation == Operation.Profile
-        val tid = target.topic?.id
+        val tid = target.topic?.id ?: verified?.source?.topic?.id
+        val key = verified?.let { requireNotNull(it.source) }
+        if (key != null) {
+            require(tid == key.topic.id && key.page > 0 && (target.operation.post || target.operation == Operation.Buy))
+            require(target.operation != Operation.Buy || key.page == target.page &&
+                verified.posts.singleOrNull { it.id == target.post && it.number == target.floor } != null)
+        }
         fun affected(id: String) = all || id == "home" || tid != null && id.startsWith("r2:$tid:") ||
             target.board != null && id.startsWith("b:${target.board}:")
         mutex.withLock {
@@ -75,6 +81,7 @@ internal class ForumRepository(
             memory.keys.removeAll(::affected)
         }
         disk.markStale(tid, target.board, all)
+        if (key != null) storeLocked(key, Snapshot(verified, now()))
     }
 
     /** Cache keys are lookup indices, never network routes. Keep the original page's parameters. */
@@ -105,14 +112,18 @@ internal class ForumRepository(
         val snapshot = Snapshot(data, now())
         indexLock.withLock {
             currentCoroutineContext().ensureActive()
-            if (key is PageKey.Read && key.topic.id in denied) disk.removeTopic(key.topic.id)
-            disk.put(key.cacheKey, snapshot)
-            currentCoroutineContext().ensureActive()
-            if (key is PageKey.Read) denied -= key.topic.id
-            rebuildIndex()
-            mutex.withLock { remember(key.cacheKey, snapshot) }
+            storeLocked(key, snapshot)
         }
         return snapshot
+    }
+
+    private suspend fun storeLocked(key: PageKey, snapshot: Snapshot) {
+        if (key is PageKey.Read && key.topic.id in denied) disk.removeTopic(key.topic.id)
+        disk.put(key.cacheKey, snapshot)
+        currentCoroutineContext().ensureActive()
+        if (key is PageKey.Read) denied -= key.topic.id
+        rebuildIndex()
+        mutex.withLock { remember(key.cacheKey, snapshot) }
     }
 
     internal suspend fun memoryPageCount() = mutex.withLock { memory.size }

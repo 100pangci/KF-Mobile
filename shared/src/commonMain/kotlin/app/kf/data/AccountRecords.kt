@@ -2,6 +2,7 @@ package app.kf.data
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import app.kf.domain.*
+import app.kf.domain.Target
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,6 +35,31 @@ internal enum class ImagePolicy { OnDemand, Automatic, TextOnly }
 @Serializable
 internal data class AccountPreferences(val recordHistory: Boolean = true, val images: ImagePolicy = ImagePolicy.OnDemand)
 
+/** Lives only in the encrypted account file. Never store the request, session or uploaded bytes. */
+@Serializable
+internal data class Attempt(val id: String, val target: Target, val creation: Draft? = null,
+                            val price: Int? = null, val paid: Boolean = false, val packet: Boolean = false,
+                            val replyCheck: ReplyCheck? = null) {
+    fun covers(other: Target): Boolean {
+        if (target.key == other.key) return true
+        if (target.operation != other.operation) return false
+        if (target.operation == Operation.Buy) return (target.topic == null || target.topic.id == other.topic?.id) &&
+            (target.post == null || target.post == other.post)
+        return false
+    }
+
+    fun blocks(draft: Draft): Boolean {
+        // Composing to the same recipient from their profile or from a blank form is one action.
+        val mail = target.operation == Operation.Mail && draft.target.operation == Operation.Mail
+        if (!covers(draft.target) && !mail) return false
+        if (creation == null || packet || target.operation !in setOf(Operation.New, Operation.Mail, Operation.Reply, Operation.Quote)) return true
+        return creation.body.trim() == draft.body.trim() && creation.title.trim() == draft.title.trim() &&
+            creation.recipient.trim().equals(draft.recipient.trim(), ignoreCase = true)
+    }
+
+    override fun toString() = "Attempt(${target.operation})"
+}
+
 /** Separate from all evictable page data. A newer schema must never be rewritten as an empty profile. */
 @Serializable
 internal data class AccountData(
@@ -48,7 +74,17 @@ internal data class AccountData(
     val drafts: List<Draft> = emptyList(),
     val searches: List<String> = emptyList(),
     val confirmedBookmarks: Set<Long> = emptySet(),
+    val attempts: List<Attempt> = emptyList(),
 ) {
+    fun migrateDrafts(): AccountData {
+        if (drafts.none { it.pending || !it.target.operation.writing }) return this
+        val legacy = drafts.mapIndexedNotNull { index, draft ->
+            val op = draft.target.operation
+            if (op.search || !draft.pending) null else Attempt("v11-$index-${draft.target.key}", draft.target,
+                draft.copy(pending = false).takeIf { op.writing }, packet = op == Operation.New)
+        }
+        return copy(drafts = drafts.filter { it.target.operation.writing && !it.pending }, attempts = attempts + legacy)
+    }
     fun withBookmarks(topics: List<Topic>) = copy(bookmarks = topics,
         confirmedBookmarks = confirmedBookmarks.intersect(topics.map { it.ref.id }.toSet()))
 
@@ -109,8 +145,7 @@ internal class AccountRecords(private val files: SecureFiles, private val slot: 
         try {
             val bytes = files.readRecords(slot) ?: return AccountData(1)
             val data = Json.decodeFromString<AccountData>(bytes.decodeToString()).also { check(it.version == 1) }
-            // The old client kept empty search locks in drafts. They have no recoverable content.
-            return data.copy(drafts = data.drafts.filterNot { it.target.operation.search })
+            return data.migrateDrafts()
         } catch (_: Exception) {
             throw ForumFailure(Problem.UserData)
         }

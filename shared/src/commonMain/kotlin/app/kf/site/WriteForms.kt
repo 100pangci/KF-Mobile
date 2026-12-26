@@ -16,7 +16,7 @@ import kotlin.time.TimeSource
 
 /** A capability bound to one freshly validated same-origin document. Never serialized or logged. */
 internal class Prepared internal constructor(
-    val defaults: EditorDefaults, val source: String, private val destination: String,
+    val defaults: EditorDefaults, val source: String, private val destination: String?,
     private val fields: Map<String, String>, private val multipart: Boolean = false,
     private val getAction: Boolean = false, private val keep: List<String> = emptyList(),
     private val issued: TimeMark = TimeSource.Monotonic.markNow(),
@@ -25,7 +25,13 @@ internal class Prepared internal constructor(
     private var issuer: ForumClient? = null
     private var account: Long? = null
     var verifiedPost: PostLink? = null
+    var replyCheck: ReplyCheck? = null
+    var verifiedPage: ForumPage.Reading? = null
+    var partial: String? = null
+    var attachmentIds: List<Long> = emptyList()
+    var dispatched = false
     var verifiedFavorites: CommunityPage? = null
+    var verifiedMailbox: Pair<Section, CommunityPage>? = null
     fun bind(client: ForumClient): Prepared {
         checkForm(issuer == null && client.viewer != null)
         issuer = client
@@ -47,6 +53,7 @@ internal class Prepared internal constructor(
     }
 
     fun consume(draft: Draft, extra: Extras): Submission {
+        val destination = destination ?: changed() // A display-only price never contains a payment URL.
         checkForm(!used && !draft.pending && draft.target == defaults.draft.target)
         used = true
         val op = draft.target.operation
@@ -66,7 +73,7 @@ internal class Prepared internal constructor(
                     extra.points.forEach { (field, number) -> append(field, number) }
                 }
                 New, Reply, Edit, Quote -> {
-                    checkForm(draft.body.isNotBlank() && (op != New || draft.title.isNotBlank()))
+                    checkForm((draft.body.isNotBlank() || draft.files > 0) && (op != New || draft.title.isNotBlank()))
                     checkForm(draft.postError(defaults) == null)
                     val details = draft.resource
                     if (details == null) append("atc_title", draft.title.ifBlank { if (op == Reply || op == Quote) defaults.draft.title else "" }) else {
@@ -82,11 +89,10 @@ internal class Prepared internal constructor(
                     append("diy_guanjianci", draft.keywords)
                     keep.forEach { append("keep[]", it) }
                     checkForm(draft.files == extra.uploads.size && draft.files <= 5 && (draft.files == 0 || defaults.attachments))
-                    var body = draft.body
+                    val body = draft.submittedBody()
                     for (n in 1..draft.files) {
                         append("atc_downrvrc$n", "0")
                         append("atc_desc$n", "")
-                        if ("[upload=$n]" !in body) body += " [upload=$n] "
                     }
                     checkForm(body.forumLength() <= 50000)
                     append("atc_content", body)
@@ -191,6 +197,22 @@ private fun Element.preserved(allowed: Set<String>): Map<String, String> = build
 }
 
 internal object WriteForms {
+    /** Called only for the rows present in a fully validated all-items inventory. */
+    fun removalForms(html: String, uid: Long, topics: List<TopicRef>): Map<Long, Prepared> {
+        if (topics.isEmpty()) return emptyMap()
+        val doc = verifiedDocument(html, uid)
+        val form = doc.form("profile.php", "favor") { it.selectFirst("input[type=radio][name=job][value=clear]") != null }
+        val rows = form.select(".k_fav_r").groupBy { it.selectFirst(".k_fav_title a")?.attr("href")?.route("read.php")?.number("tid") }
+        return topics.associate { topic ->
+            val target = Target(Unfavorite, topic = topic)
+            val row = rows[topic.id]?.singleOrNull() ?: changed()
+            checkForm(row.inputValue("delid[]") == topic.id.toString())
+            val source = source(target)
+            topic.id to Prepared(EditorDefaults(Draft(target)), source, source,
+                mapOf("job" to "clear", "delid[]" to topic.id.toString()))
+        }
+    }
+
     fun source(target: Target): String {
         val op = target.operation
         val tid = target.topic?.id
@@ -221,8 +243,16 @@ internal object WriteForms {
         }
     }
 
-    fun prepare(target: Target, html: String, uid: Long): Prepared {
-        val doc = verifiedDocument(html, uid)
+    fun prepare(target: Target, html: String, uid: Long): Prepared = prepare(target, verifiedDocument(html, uid), uid, html)
+
+    fun quote(target: Target, title: String, price: Int, payment: String? = null): Prepared {
+        checkForm(target.operation == Buy && title.isNotBlank() && price in 1..10000)
+        val label = if (target.post == PostId.Original) "首楼" else "第 ${target.floor} 楼"
+        return Prepared(EditorDefaults(Draft(target), notice = "$title · $label\n购买后可见本内容", price = price),
+            source(target), payment, emptyMap(), getAction = true)
+    }
+
+    fun prepare(target: Target, doc: Document, uid: Long, html: String): Prepared {
         val source = source(target)
         val op = target.operation
         val blank = Draft(target)
@@ -331,8 +361,11 @@ internal object WriteForms {
         }
         if (op == Search) {
             val f = doc.form("search.php") { if (target.board == null) it.closest(".k_thhead_search") == null else it.closest(".k_thhead_search") != null }
+            checkForm(!f.invisible() && f.parents().none { it.invisible() } && f.closest("blockquote,.signature,.k_tt_box") == null)
             f.requireFreeSearch()
             f.closest(".k_thhead_search")?.requireFreeSearch()
+            doc.select(".k_msgbox_txt,.k_search_tip,.k_search_cost").filter { it.closest("blockquote,.k_flr,.rightboxa") == null }
+                .forEach { it.requireFreeSearch() }
             val fields = f.preserved(setOf("step", "method", "sch_area", "s_type", "f_fid", "orderway", "asc", "submit"))
             checkForm(fields["step"] == "2" && fields["f_fid"] == (target.board?.toString() ?: "all"))
             f.field("keyword"); f.field("pwuser")
@@ -355,10 +388,7 @@ internal object WriteForms {
             val floor = doc.select(".k_flr").singleOrNull { it.attr("id").postId() == pid } ?: changed()
             checkForm(floor.matchesPurchase(target))
             val (price, link) = floor.sale(topic, pid) ?: changed()
-            checkForm(title.isNotBlank())
-            val label = if (pid == PostId.Original) "首楼" else "第 ${target.floor} 楼"
-            return Prepared(EditorDefaults(blank, notice = "$title · $label\n购买后可见本内容", price = price),
-                source, link.toString(), emptyMap(), getAction = true)
+            return quote(target, title, price, link.toString())
         }
         if (op == Rate) return Prepared(EditorDefaults(blank, notice = "$title\n站点提示评分可能获得奖励，此入口可能立即产生记录，尚未核实后续页面。"),
             source, doc.ratingLink(topic)?.toString() ?: changed(), emptyMap(), getAction = true)
@@ -389,7 +419,8 @@ internal object WriteForms {
     }
 
     /** An HTTP 200, a redirect or an echoed message is never enough evidence of a successful write. */
-    fun receipt(op: Operation, html: String, uid: Long, destination: (String) -> Unit = {}): Receipt {
+    fun receipt(op: Operation, html: String, uid: Long, destination: (String) -> Unit = {},
+                attachments: (List<Long>) -> Unit = {}): Receipt {
         val doc = Ksoup.parse(html)
         if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
         if (doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
@@ -399,11 +430,26 @@ internal object WriteForms {
                 destination(refreshUrl.matchEntire(refresh.attr("content").trim())?.groupValues?.get(1).orEmpty())
             }
         }
-        val box = doc.select(".k_msgbox .k_msgbox_txt").singleOrNull()
+        val boxes = doc.select(".k_msgbox .k_msgbox_txt")
+        if (boxes.size > 1) return Receipt.Unknown
+        val box = boxes.singleOrNull()
+        if (box != null && (box.closest(".k_flr,.rightboxa,.k_msg_read,blockquote,form,.signature") != null ||
+                box.invisible() || box.parents().any { it.invisible() })) return Receipt.Unknown
         val text = (box?.text() ?: doc.text()).trim()
         if (text.length > 400 || (box == null && doc.body().children().isNotEmpty())) return Receipt.Unknown
+        if (box != null && ForumParser.owner(doc) == uid && doc.select(".k_msgbox").size == 1) {
+            val notice = text.trimEnd('。', '！', '!')
+            if (op == Mail && notice in setOf("短消息发送成功", "消息发送成功", "私信发送成功", "短消息已发送")) return Receipt.Accepted
+            if (op == Buy && notice in setOf("购买成功", "购买帖子成功")) return Receipt.Paid
+            if (op.post && notice in setOf("帖子已提交，等待审核", "回复已提交，等待审核", "发帖成功，请等待审核")) return Receipt.Moderated
+        }
         if (op.post && box != null && ForumParser.owner(doc) == uid &&
             text in setOf("发帖成功", "回复成功", "编辑成功", "发表成功", "修改成功")) {
+            val ids = doc.select(".k_msgbox [data-aid]").map { node ->
+                if (node.invisible() || node.parents().any { it.invisible() }) return Receipt.Unknown
+                node.attr("data-aid").toLongOrNull()?.takeIf { it > 0 } ?: return Receipt.Unknown
+            }
+            attachments(ids)
             doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
                 .distinct().forEach(destination)
         }
@@ -413,7 +459,7 @@ internal object WriteForms {
             "无权操作", "权限不足", "没有权限", "无权访问" -> Receipt.Rejected(Problem.Denied)
             "操作过于频繁", "访问过于频繁", "操作频繁", "操作过于频繁，请稍后再试" -> Receipt.Rejected(Problem.Busy)
             "积分不足", "贡献不足", "余额不足", "KFB不足", "KFB 不足" -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
-            "标题不能为空", "内容过短", "没有选择主题分类" -> Receipt.Rejected(Problem.FormChanged, "站点拒绝了标题、分类或正文，请核对表单。")
+            "标题不能为空", "内容过短", "没有选择主题分类", "附件过大", "附件格式不允许" -> Receipt.Rejected(Problem.FormChanged, text)
             "用户不存在", "收件人不存在" -> Receipt.Rejected(Problem.Denied, "站点未找到目标用户。")
             else -> Receipt.Unknown
         }

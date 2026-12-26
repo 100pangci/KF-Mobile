@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import secrets
 import subprocess
 import tempfile
@@ -34,7 +35,8 @@ def validate(apk):
     info = run(TOOLS / 'aapt2', 'dump', 'badging', apk)
     count = ((ROOT / 'version-code.txt').read_text().strip() if not (ROOT / '.git').exists()
              else run('git', 'rev-list', '--count', 'HEAD'))
-    if f"package: name='{PACKAGE}' versionCode='{count}' versionName='1.1.0'" not in info or 'application-debuggable' in info:
+    if (int(count) <= 134 or f"package: name='{PACKAGE}' versionCode='{count}' versionName='1.2.0'" not in info
+            or 'application-debuggable' in info or "minSdkVersion:'26'" not in info):
         raise ValueError('Invalid Release metadata')
     with zipfile.ZipFile(apk) as z:
         for abi in ['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64']:
@@ -61,8 +63,28 @@ def archive(args):
     mapping = (MAPPING / 'mapping.txt').read_text(encoding='utf-8')
     if 'coil3.gif.AnimatedImageDecoder' not in mapping or 'coil3.gif.GifDecoder' not in mapping:
         raise ValueError('Missing GIF decoder mapping')
+    # Make a synthetic frame from this exact APK. No crash logs or personal paths are inputs.
+    frame = None
+    for line in mapping.splitlines():
+        if not line.startswith((' ', '#')):
+            frame = re.fullmatch(r'(app\.kf\.[\w.]+) -> ([\w.$]+):', line)
+        elif frame:
+            method = re.fullmatch(r'    (\d+):\d+:\S+ (\w+)\(.*\):\d+(?::\d+)? -> (\w+)', line)
+            if method and frame[1] != frame[2] and method[2] != method[3]:
+                break
+    else:
+        raise ValueError('No minified app frame for the Retrace check')
+    sample = f'    at {frame[2]}.{method[3]}(SourceFile:{method[1]})\n'
+    retrace = Path(os.environ['ANDROID_HOME']) / 'cmdline-tools/latest/bin' / ('retrace.bat' if os.name == 'nt' else 'retrace')
+    with tempfile.TemporaryDirectory() as folder:
+        raw = Path(folder) / 'frame.txt'
+        raw.write_text(sample, encoding='utf8')
+        decoded = run(retrace, MAPPING / 'mapping.txt', raw, '--quiet')
+        if f'{frame[1]}.{method[2]}(' not in decoded:
+            raise ValueError('Retrace did not recover the original method')
     digest = sha(APK)
     meta = {'revision': revision, 'versionCode': count, 'apkSha256': digest, 'bytes': APK.stat().st_size,
+            'retrace': {'input': sample.strip(), 'output': decoded},
             'files': {p.name: sha(p) for p in files}}
     args.out.mkdir(parents=True, exist_ok=True)
     name = f'r8-{revision[:12]}-{digest[:16]}'
@@ -107,8 +129,8 @@ def smoke(args):
             raise ValueError('The upgrade emulator must remain offline with Wi-Fi off')
     if args.previous:
         previous = run(TOOLS / 'aapt2', 'dump', 'badging', args.previous.resolve())
-        if "package: name='app.kf.mobile' versionCode='5' versionName='1.0.0'" not in previous:
-            raise ValueError('Expected v1.0.0 as the upgrade source')
+        if "package: name='app.kf.mobile' versionCode='134' versionName='1.1.0'" not in previous:
+            raise ValueError('Expected v1.1.0 as the upgrade source')
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
         key = Path(folder) / 'temporary.jks'
@@ -123,6 +145,8 @@ def smoke(args):
             run(SIGNER, 'verify', signed)
             if label == 'release':
                 validate(signed)
+                if args.keep_test_apk:
+                    shutil.copyfile(signed, args.out / f'KF-Mobile-1.2.0-{count}-test.apk')
             if 'Success' not in adb('install', '-r', signed):
                 raise ValueError('Installation failed')
             if label == 'seed':
@@ -166,6 +190,7 @@ if __name__ == '__main__':
     parser.add_argument('--revision')
     parser.add_argument('--out', type=Path, default=ROOT / '.local/release-check')
     parser.add_argument('--serial', default='')
+    parser.add_argument('--keep-test-apk', action='store_true', help='Keep only the installable test-signed APK, never its key')
     parser.add_argument('--previous', type=Path)
     parser.add_argument('--seed', type=Path, help='Offline fixture APK built from the v1.0.0 export, requires --previous')
     options = parser.parse_args()

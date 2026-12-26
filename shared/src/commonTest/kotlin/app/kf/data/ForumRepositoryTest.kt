@@ -26,6 +26,32 @@ class ForumRepositoryTest {
     private val first = ForumPage.Threads(emptyList(), PageKey.Listing(1, 2))
     private val second = ForumPage.Threads(emptyList(), null)
 
+    @Test fun verifiedWriteReplacesMemoryAndDiskAndLateReadsCannotRevertIt() = runTest {
+        val read = PageKey.Read(TopicRef(2, "abc"), 3)
+        val page = ForumPage.Reading("已发表", null, emptyList(), null, source = read)
+        val disk = Disk()
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        var calls = 0
+        val repository = ForumRepository(backgroundScope, disk, {
+            calls++
+            entered.complete(Unit)
+            withContext(NonCancellable) { gate.await() }
+            page.copy(title = "旧版本")
+        }) { 123L }
+        val late = async { repository.pages(read).single() }
+        entered.await()
+        val target = Target(Operation.Reply, 1, read.topic)
+        assertFailsWith<IllegalArgumentException> { repository.invalidate(target.copy(topic = TopicRef(5, "abc")), page) }
+        repository.invalidate(target, page)
+        gate.complete(Unit)
+        late.join()
+        assertTrue(late.isCancelled)
+        assertEquals(page, repository.pages(read).single())
+        assertEquals(page, disk.get(read.cacheKey)?.page)
+        assertEquals(1, calls)
+    }
+
     @Test fun invalidationDetachesOldFlightsWithoutCancellingAnotherBoardOrLosingTheSuccessor() = runTest {
         val disk = Disk()
         val started = CompletableDeferred<Unit>()

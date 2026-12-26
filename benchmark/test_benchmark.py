@@ -145,6 +145,7 @@ class CleanupTest(unittest.TestCase):
     def test_release_upgrade_uses_the_last_published_sources_and_the_dedicated_host(self):
         from run import versions_for
         self.assertEqual({4: 'baseline4', 5: 'v5'}, versions_for(release_upgrade=True))
+        self.assertEqual({5: 'baseline5', 6: 'v6'}, versions_for(v12=True))
         self.device.shell.side_effect = ['package:app.kf.mobile', 'free', '1', 'Success', '', '']
         with unittest.mock.patch('builtins.print'):
             Device.run(self.device, release_upgrade=True)

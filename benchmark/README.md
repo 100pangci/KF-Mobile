@@ -4,8 +4,11 @@
 
 ```powershell
 adb devices
-python benchmark/run.py --release-upgrade --serial $env:ANDROID_SERIAL
+python -B benchmark/run.py --v12 --serial $env:ANDROID_SERIAL
+python -B benchmark/run.py --v12 --new-first --serial $env:ANDROID_SERIAL
 ```
+
+v1.2.0 使用 `--v12`，从 `1b07d0742e3b4ed4ce96a855876b94fe09da5133` 提取 v1.1.0（`baseline5`），与工作区（`v6`）换序测量。每次使用独立输出目录。保留两轮各自的 `v5.json`、`v6.json`、轨迹与 PSS 样本。两轮都走旧到新的升级验证。见[本次数据和边界](../docs/v1.2/PERFORMANCE.md)。
 
 v1.1.0 使用 `--release-upgrade`，按下面的命令运行。脚本从 `13ae43eab3e0732bfb8071d91cf1db2ec9c6c9f1` 提取 v1.0.0 的共享与 Android 源码（`baseline4`），再构建工作区（`v5`）。两版均运行在同一款无网络权限的基准宿主。`v4.json` 和 `v5.json` 分别记录环境、耗时分布、帧、请求数、内存采样与 APK 摘要。正式打包的优化与升级另见[构建记录](../docs/v1.1/RELEASE.md)。
 
@@ -19,13 +22,23 @@ python -B benchmark/run.py --offline --release-upgrade --serial $env:ANDROID_SER
 python -B benchmark/run.py --offline --ui-upgrade --serial emulator-5554
 ```
 
-仍可单独选择 `--reader-upgrade` 从 `68e138b299539cc26112c2d47eecb32f70370d7b` 提取 v0.2（`baseline2`），将当前源码以 `v3` 标识打包。三个开关互斥。都不传时走原先的 v0.1 升级路径。要复现历史版本的准确对照，需检出相应时期的开发提交。旧测量见[上轮验证](../docs/PHASE_3G.md)。
+仍可单独选择 `--reader-upgrade` 从 `68e138b299539cc26112c2d47eecb32f70370d7b` 提取 v0.2（`baseline2`），将当前源码以 `v3` 标识打包。四个开关互斥。都不传时走原先的 v0.1 升级路径。要复现历史版本的准确对照，需检出相应时期的开发提交。旧测量见[上轮验证](../docs/PHASE_3G.md)。
 
 ```powershell
 python benchmark/run.py --offline --reader-upgrade --serial emulator-5554
 ```
 
 把示例序列号换成测试设备在 `adb devices` 中的标识。依赖齐全后可追加 `--offline`。模拟器只豁免 AndroidX 的 `EMULATOR` 检查，其读数单独记录。在实体设备上保留 AndroidX 的环境检查。脚本不读取 `.env`，不需要论坛账号。
+
+## 跨版本模拟请求
+
+[同样本对照](../docs/v1.2/PERFORMANCE.md#同一组虚构页面的新旧请求对照)只用 Android 主机测试和 Ktor MockEngine，无需设备或论坛账号。用 `git archive` 分别导出 `1b07d07`、`7b7698a` 到两个空目录，各自按 `git rev-list --count` 的结果写入根目录 `version-code.txt`。将同一份 [PairedLatencyTest.kt](fixtures/PairedLatencyTest.kt) 复制到两个副本的 `shared/src/androidHostTest/kotlin/app/kf/site/`，其余文件保持原样。依次在两个副本内执行以下命令。
+
+```powershell
+.\gradlew.bat --offline --no-daemon --max-workers=2 '-Pkotlin.compiler.execution.strategy=in-process' :shared:testAndroidHostTest --tests '*PairedLatencyTest'
+```
+
+从 `shared/build/test-results/testAndroidHostTest/TEST-app.kf.site.PairedLatencyTest.xml` 取 120 行 `KFPair,` 开头的输出。去除前缀后各列与 [134 原始读数](../docs/measurements/v12/paired/134.csv) 相同。`networkNs` 是模拟响应等待时间之和，`totalNs` 是动作总时长。按延迟和动作分组，先换算毫秒，再用 [percentile](summarize.py) 计算各组 P50、P95。回复须同时核对 `result`，结果未知的耗时不能视为已定位的耗时。
 
 ## 执行顺序
 

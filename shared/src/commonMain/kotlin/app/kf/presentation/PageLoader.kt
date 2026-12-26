@@ -64,13 +64,24 @@ internal class PageLoader<T : ForumPage>(
     // Older cached pages have no backward link. Remember only routes that we actually opened.
     private val visited = linkedMapOf<Int, PageKey>()
 
-    fun open(key: PageKey, validate: Boolean = false, paused: Boolean = false) {
+    fun open(key: PageKey, validate: Boolean = false, paused: Boolean = false, verified: ForumPage.Reading? = null) {
         reset()
         entry = key
         focus = key.page
         visible = key.page..key.page
         active = !paused
-        if (paused) publish() else request(key, force = validate)
+        if (paused) publish() else if (verified == null || !accept(verified)) request(key, force = validate)
+    }
+
+    /** A write has already fetched this page. Retain the other pages and the active viewport. */
+    fun accept(page: ForumPage.Reading): Boolean {
+        val key = page.source ?: return false
+        val root = entry as? PageKey.Read ?: return false
+        if (key.topic.id != root.topic.id || keyAt(key.page) == null) return false
+        cancel(key.page)
+        failures.remove(key.page)
+        replace(LoadedPage(key, decode(page), kotlin.time.Clock.System.now().toEpochMilliseconds()))
+        return true
     }
 
     fun reset() {

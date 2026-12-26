@@ -50,6 +50,8 @@ jobs:
           ./gradlew -PkfBenchmark=v4 :benchApp:assembleBenchmark :benchmark:assembleBenchmark
           ./gradlew -PkfBenchmark=baseline4 :benchApp:assembleBenchmark
           ./gradlew -PkfBenchmark=v5 :benchApp:assembleBenchmark :benchmark:assembleBenchmark
+          ./gradlew -PkfBenchmark=baseline5 :benchApp:assembleBenchmark
+          ./gradlew -PkfBenchmark=v6 :benchApp:assembleBenchmark :benchmark:assembleBenchmark
       - name: Verify and package Debug
         env:
           BUILD_ID: ${{ steps.tools.outputs.id }}
@@ -84,7 +86,7 @@ jobs:
 
   device:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,6 +97,8 @@ jobs:
       # Release the compiler process before starting the accelerated VM on a two-core runner.
       - name: Build device test package
         run: ./gradlew --no-daemon --max-workers=2 :shared:assembleAndroidDeviceTest :androidApp:assembleRelease
+      - name: Build unsigned offline upgrade fixtures from pinned source exports
+        run: python3 -B tools/upgrade_fixtures.py --out "$RUNNER_TEMP/offline-upgrade"
       - name: Reserve space for the API 36 system image and userdata
         if: runner.environment == 'github-hosted'
         run: |
@@ -150,8 +154,12 @@ jobs:
           timeout 120 adb shell cmd activity wait-for-broadcast-idle
           adb shell dumpsys power | grep -F 'mWakefulness=Awake'
           adb shell getprop ro.build.version.sdk | grep -w 36
-      - name: Smoke test actual R8 APK with a temporary test key on the empty AVD
-        run: python3 -B tools/release_check.py smoke --serial "$(adb get-serialno)" --out device-smoke
+      - name: Upgrade v1.1 to the actual R8 APK and read synthetic bookmarks offline
+        run: |
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          python3 -B tools/release_check.py smoke --serial "$(adb get-serialno)" --out device-smoke \
+            --seed "$RUNNER_TEMP/offline-upgrade/seed.apk" --previous "$RUNNER_TEMP/offline-upgrade/previous.apk" --keep-test-apk
       - name: Run full Android device suite
         id: tests
         run: >-
@@ -171,3 +179,4 @@ jobs:
           path: |
             shared/build/reports/androidTests/connected/**
             device-smoke/smoke.json
+            device-smoke/*-test.apk

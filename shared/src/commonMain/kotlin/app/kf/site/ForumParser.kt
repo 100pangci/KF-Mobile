@@ -44,7 +44,8 @@ internal object ForumParser {
             doc.select("a[href]").none { it.attr("href").route("index.php") != null }) fail(doc, Problem.Login)
     }
 
-    fun parse(key: PageKey, html: String, checkOwner: (Long?) -> Unit = {}): ForumPage {
+    fun parse(key: PageKey, html: String, onDocument: ((Document, Long) -> Unit)? = null,
+              checkOwner: (Long?) -> Unit = {}): ForumPage {
         val doc = Ksoup.parse(html)
         if (doc.select(loginForm).any { it.closest(".k_flr_body") == null }) fail(doc, Problem.Expired)
         val page = when (key) {
@@ -52,7 +53,9 @@ internal object ForumParser {
             is PageKey.Listing -> listing(doc, key)
             is PageKey.Read -> reading(doc, key)
         }
-        checkOwner(owner(doc))
+        val viewer = owner(doc)
+        checkOwner(viewer)
+        if (viewer != null) onDocument?.invoke(doc, viewer)
         return page
     }
 
@@ -130,13 +133,16 @@ internal object ForumParser {
     private fun reading(doc: Document, key: PageKey.Read): ForumPage.Reading {
         val controls = doc.topicControls(key.topic)
         val posts = doc.select(".k_flr").mapNotNull { floor ->
-            if (floor.closest(".k_flr_body") != null) return@mapNotNull null
+            if (floor.closest(".k_flr_body,.rightboxa,blockquote,.signature") != null || floor.invisible() ||
+                floor.parents().any { it.invisible() }) return@mapNotNull null
             val body = floor.selectFirst(".k_flr_body")?.takeIf { it.closest(".k_flr") === floor } ?: return@mapNotNull null
             val number = floor.selectFirst(".k_flr_no")?.attr("data-no")?.toIntOrNull()?.takeIf { it >= 0 }
             val author = floor.select("a.k_flr_name[href]").singleOrNull { it.closest(".k_flr_body") == null }
             val member = author?.attr("href")?.memberRef()
-            Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body),
-                floor.attr("id").postId(), member?.uid, member, floor.floorControls(key.topic, controls, number, member))
+            val sales = if (body.selectFirst("fieldset > legend") != null) mutableListOf<Post.Sale>() else null
+            Post(number, floor.label(".k_flr_name"), floor.label(".k_flr_time"), bodyBlocks(body, sales),
+                floor.attr("id").postId(), member?.uid, member, floor.floorControls(key.topic, controls, number, member),
+                sales.orEmpty())
         }
         if (posts.isEmpty()) {
             // A permission notice inside a damaged post is not a denial for the whole topic.

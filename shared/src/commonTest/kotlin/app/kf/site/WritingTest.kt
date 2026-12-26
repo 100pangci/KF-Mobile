@@ -51,6 +51,30 @@ class WritingTest {
     private val create = Target(Operation.New, board = 1)
     private fun client(engine: MockEngine) = ForumClient(Session(), {}, HttpClient(engine) { followRedirects = false }).apply { bindOwner(71) }
 
+    @Test fun quoteFromVisibleFloorIsSingleUseAndNeverAuthorizesAPriceChange() = runTest {
+        var reads = 0
+        val engine = MockEngine { request -> when (request.url.encodedPath) {
+            "/read.php" -> respond(if (++reads == 1) buyExample else buyExample.replace("10 KFB", "11 KFB"))
+            "/hack.php" -> respond(bankExample)
+            else -> fail("A changed price must never be paid")
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            api.fetch(PageKey.Read(topic))
+            val quote = api.prepare(buy)
+            assertEquals(1, reads)
+            assertEquals(10, quote.defaults.price)
+            assertIs<Receipt.Rejected>(api.submit(quote, Draft(buy), Extras(accepted = true)))
+            assertEquals(2, reads)
+            assertEquals(11, api.prepare(buy).defaults.price)
+            assertEquals(3, reads)
+            api.fetch(PageKey.Read(topic))
+            api.bindOwner(72)
+            assertEquals(Problem.Expired, assertFailsWith<ForumFailure> { api.prepare(buy) }.problem)
+            assertEquals(5, reads)
+        }
+    }
+
     @Test fun ordinaryAndStructuredPostFormsAreBoundToTheBoardAndNeverReuseAField() = runTest {
         for (input in listOf(newExample.replace("fid value=1", "fid value=9"), newExample.replace("post.php", "https://example.org/post.php"),
             newExample.replace("name=verify", "name=other"), newExample.replace("name=atc_title", "name=verify"), newExample + newExample)) {
@@ -193,7 +217,7 @@ class WritingTest {
         client(engine).use { api ->
             val form = api.prepare(buy)
             assertEquals(Receipt.Confirmed, api.submit(form, Draft(buy), Extras(accepted = true)))
-            assertTrue(api.checkPurchase(buy))
+            assertEquals(assertNotNull(form.verifiedPage), api.checkPurchase(buy))
             assertFailsWith<ForumFailure> { api.submit(form, Draft(buy), Extras(accepted = true)) }
             assertEquals(1, payments)
         }
@@ -225,7 +249,10 @@ class WritingTest {
                 val valid = addition == row && redirect == receiptTag
                 assertEquals(if (valid) Receipt.Confirmed else Receipt.Unknown, receipt)
                 assertEquals(if (valid) PostId.Reply(23) else null, prepared.verifiedPost?.post)
-                if (redirect != receiptTag) assertEquals(3, engine.requestHistory.size)
+                if (redirect != receiptTag) {
+                    assertEquals(3, engine.requestHistory.size)
+                    assertNull(prepared.replyCheck)
+                }
                 assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
             }
         }

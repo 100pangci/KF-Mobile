@@ -73,12 +73,13 @@ internal class ReadingJourney(
         } else open(Destination(topic, route ?: Read(topic.ref), anchor), validate = anchor != null)
     }
 
-    fun startAt(topic: Topic, key: Read, post: PostId) {
-        while (stack.isNotEmpty() && stack.last().board == null) stack.removeLast()
-        open(Destination(topic, key, ReadingPosition(key.page, null, -1, 0, 0, post, key)), Recording.Preview)
+    fun startAt(topic: Topic, key: Read, post: PostId, verified: Reading? = null) {
+        if (verified != null && session != null) rememberSource()
+        else while (stack.isNotEmpty() && stack.last().board == null) stack.removeLast()
+        open(Destination(topic, key, ReadingPosition(key.page, null, -1, 0, 0, post, key)), Recording.Preview, verified = verified)
     }
 
-    private fun open(destination: Destination, recording: Recording = Recording.Normal, validate: Boolean = false) {
+    private fun open(destination: Destination, recording: Recording = Recording.Normal, validate: Boolean = false, verified: Reading? = null) {
         check(destination.key.topic.id == destination.topic.ref.id)
         lookup?.cancel()
         finding.value = false
@@ -93,7 +94,7 @@ internal class ReadingJourney(
                 }
             } catch (e: Exception) { e.problem() }
         }
-        loader.open(destination.key, validate)
+        loader.open(destination.key, validate, verified = verified)
         navigate(destination.topic)
     }
 

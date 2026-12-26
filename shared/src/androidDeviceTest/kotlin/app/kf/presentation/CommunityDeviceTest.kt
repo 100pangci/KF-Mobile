@@ -44,13 +44,17 @@ class CommunityDeviceTest {
         ui.onNodeWithText("购买前核对 · 10 KFB").performClick(); editor(reader)
         ui.onNodeWithText("提交").assertDoesNotExist()
         ui.onNodeWithText("示例游记 · 首楼", substring = true).assertIsDisplayed()
+        assertEquals(1, forum.readRequests.size, "opening the sheet should reuse the visible price")
         assertEquals(0, forum.purchases.get())
-        ui.onNodeWithText("支付 10 KFB").assertIsEnabled().performClick()
+        timedGesture("buy", ui.onNodeWithText("正在付款…"), ui.onNodeWithText("日落观景路线", substring = true)) {
+            ui.onNodeWithText("支付 10 KFB").assertIsEnabled().performClick()
+        }
         ui.waitUntil(20_000) { reader.composer.state.value == null && reader.reading.state.value.value?.posts?.singleOrNull()?.controls?.price == null }
         ui.onNodeWithText("日落观景路线", substring = true).assertIsDisplayed()
         ui.onNodeWithText("购买后可见本内容").assertDoesNotExist()
         assertSame(session, reader.journey.session)
         assertEquals(1, forum.purchases.get())
+        assertEquals(3, forum.readRequests.size, "open, revalidate and verify once")
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 
@@ -66,9 +70,12 @@ class CommunityDeviceTest {
         ui.waitUntil(12_000) { reader.reading.state.value.value != null }
         ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
         ui.onNodeWithText("正文").performTextInput("晚风和[b]星星[/b]")
-        ui.onNodeWithText("发送").performClick()
+        timedGesture("reply", ui.onNodeWithText("正在发送…"), ui.onNodeWithText("晚风和星星")) {
+            ui.onNodeWithText("发送").performClick()
+        }
         ui.waitUntil(20_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(42) && !reader.reading.state.value.busy }
         ui.onNodeWithText("晚风和星星").assertIsDisplayed()
+        assertEquals(3, forum.readRequests.size)
         assertEquals(1, forum.submissions.get())
         assertNull(reader.composer.state.value)
         assertTrue(reader.library.data.value.drafts.isEmpty())
@@ -80,9 +87,12 @@ class CommunityDeviceTest {
         ui.onNodeWithText("论坛").assertIsSelected()
         ui.onAllNodes(hasSetTextAction())[0].performTextInput("星")
         assertEquals(0, forum.submissions.get())
-        ui.onAllNodes(hasSetTextAction())[0].performImeAction()
+        timedGesture("search", ui.onNodeWithText("取消"), ui.onNodeWithText("用旧相机记录冬季星空")) {
+            ui.onAllNodes(hasSetTextAction())[0].performImeAction()
+        }
         panel(reader, Section.Results)
         ui.onNode(isDialog()).assertDoesNotExist()
+        assertEquals(1, forum.homeRequests.get(), "use the search form from the authenticated homepage")
         assertEquals(1, forum.submissions.get())
         assertEquals(0, forum.resultPages.get())
         ui.onNodeWithText("加载第 2 页").performClick()
@@ -122,6 +132,133 @@ class CommunityDeviceTest {
         assertEquals(0, forum.submissions.get())
     }
 
+    private fun writeMessage(reader: Reader, copy: Boolean, result: String = "论坛已受理私信") {
+        ui.onNodeWithContentDescription("写私信").performClick(); editor(reader)
+        ui.onNodeWithText("收件人").performTextReplacement("小川")
+        ui.onNodeWithText("标题").performTextInput("星空")
+        ui.onNodeWithText("正文").performTextInput("周末一起出发")
+        if (copy) ui.onNode(isToggleable()).performScrollTo().performClick()
+        timedGesture(if (copy) "copy" else "mail", ui.onNodeWithText("正在发送…"), ui.onNodeWithText(result, substring = true)) {
+            ui.onNodeWithText("发送").performClick()
+        }
+        ui.onNodeWithText("确认提交").assertDoesNotExist()
+    }
+
+    @Test fun defaultMailLeavesEditorOnScopedAcceptanceWithoutSavingOrOpeningMessages() {
+        val actions = java.util.concurrent.CopyOnWriteArrayList<String>()
+        forum.mailboxFixture = { action ->
+            actions += action ?: "submit"
+            when (action) {
+                "write" -> app.kf.site.mailExample.replace("value=小川", "")
+                null -> app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功！</div></div>"
+                else -> null
+            }
+        }
+        val reader = open()
+        ui.onNodeWithText("消息").performClick(); panel(reader, Section.Inbox)
+        writeMessage(reader, copy = false)
+        ui.waitUntil(12_000) { reader.composer.state.value?.sending != true }
+        assertEquals(listOf(false), forum.copyChoices.toList())
+        assertEquals(listOf("receivebox", "write", "scout", "submit"), actions.toList())
+        assertEquals(0, forum.detailReads.get())
+        assertFalse(reader.composer.state.value?.draft?.pending == true, "default mail remained pending after one accepted POST")
+        assertNull(reader.composer.state.value)
+        ui.onNodeWithText("周六观星的集合时间").assertIsDisplayed()
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+    }
+
+    @Test fun accountShortcutVerifiesANewTrackingRowWithoutReadingAnyMessageOrSavingACopy() = checkTracking(false)
+
+    @Test fun pagedTrackingCanReturnToAccountWithoutReadingOtherPages() = checkTracking(true)
+
+    private fun checkTracking(paged: Boolean) {
+        fun tracking(): String {
+            val sent = forum.submissions.get() != 0
+            if (!paged) return if (sent) app.kf.site.trackingRow else app.kf.site.emptyTracking
+            val template = app.kf.site.trackingRow
+            val row = template.substringAfter("<table class=k_msg_tbl>").substringBefore("</table>")
+            val rows = (if (sent) listOf(19, 14, 12) else listOf(14, 12, 10)).joinToString("") { row.replace("14", it.toString()) }
+            return template.replace(row, rows) + "<div class=k_msg_pages><a href='message.php?action=scout&amp;page=2'>下页</a></div>"
+        }
+        val actions = java.util.concurrent.CopyOnWriteArrayList<String>()
+        forum.mailboxFixture = { action ->
+            actions += action ?: "submit"
+            when (action) {
+                "write" -> app.kf.site.mailExample.replace("value=小川", "")
+                "scout" -> tracking()
+                null -> "处理结束"
+                else -> error("Unexpected mailbox request")
+            }
+        }
+        val reader = open()
+        ui.onNodeWithText("我的").performClick()
+        writeMessage(reader, copy = false, result = "已找到新增的发送记录")
+        ui.waitUntil(12_000) { reader.composer.state.value == null }
+        ui.onNodeWithText("我的社区").assertIsDisplayed()
+        assertEquals(listOf("write", "scout", "submit", "scout"), actions.toList())
+        assertTrue(reader.library.data.value.attempts.isEmpty())
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+        assertEquals(listOf(false), forum.copyChoices.toList())
+    }
+
+    @Test fun imageReplyFindsNewPostAndDoesNotDownloadVerifiedBodyAgain() {
+        val first = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+            <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山路上的风景</div></div>"""
+        val reply = """<div class=k_flr id=pid43><div class=k_flr_no data-no=1></div>
+            <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
+            <div class=k_flr_body>山间的日落<img src='attachment/2026/43.png' data-aid='73'></div></div>"""
+        forum.customPage = { _, _ -> if (forum.submissions.get() == 0) first else first + reply }
+        val reader = open { _, receive -> receive(Upload("png", fixturePng("/dusk.png"))) }
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
+        ui.onNodeWithText("正文").performTextInput("山间的日落")
+        ui.onNodeWithContentDescription("完整编辑").performClick()
+        ui.onNodeWithText("添加附件").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("附件 1 预览").performScrollTo().assertIsDisplayed()
+        timedGesture("image", ui.onNodeWithText("正在发送…"), ui.onNodeWithText("1 楼")) {
+            ui.onNodeWithText("发送").performClick()
+        }
+        ui.waitUntil(20_000) { reader.composer.state.value?.sending != true && !reader.reading.state.value.busy }
+        assertEquals(1, forum.submissions.get())
+        assertEquals(PostId.Reply(43), reader.journey.session?.destination?.position?.post)
+        ui.onNodeWithText("山间的日落").assertIsDisplayed()
+        assertEquals(3, forum.readRequests.size)
+        assertNull(reader.composer.state.value)
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+    }
+
+    @Test fun delayedExternalImageReplyCanBeCheckedFromThePendingEditorWithoutResending() {
+        val start = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+            <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>湖边</div></div>"""
+        val image = "https://example.org/pictures/trees.png"
+        val response = """<div class=k_flr id=pid44><div class=k_flr_no data-no=1></div>
+            <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
+            <div class=k_flr_body>傍晚的树林。<br><img src='$image'></div></div>"""
+        forum.customPage = { _, _ -> start }
+        val reader = open()
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
+        ui.onNodeWithText("正文").performTextInput("傍晚的树林。\n[img]$image[/img]")
+        ui.onNodeWithText("发送").performClick()
+        ui.waitUntil(20_000) { reader.composer.state.value?.draft?.pending == true }
+        assertEquals(3, forum.readRequests.size)
+        assertEquals(1, reader.library.data.value.attempts.size)
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+        ui.onNodeWithText("发送").assertDoesNotExist()
+        forum.customPage = { _, _ -> start + response }
+        ui.onNodeWithText("重新核对回复").performScrollTo().performClick()
+        ui.waitUntil(12_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(44) }
+        ui.onNodeWithText("傍晚的树林。").assertIsDisplayed()
+        assertEquals(4, forum.readRequests.size)
+        assertEquals(1, forum.submissions.get())
+        assertNull(reader.composer.state.value)
+        assertTrue(reader.library.data.value.attempts.isEmpty())
+    }
+
     @Test fun confirmedMailUpdatesTrackingAndRefreshesTheSameOutboxOnlyWhenVisible() {
         val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
         forum.mailboxFixture = { action ->
@@ -130,7 +267,7 @@ class CommunityDeviceTest {
                 "sendbox" -> if (forum.submissions.get() == 1) app.kf.site.sentBox else app.kf.site.emptySentBox
                 "readsnd" -> app.kf.site.viewerMenu + """<div class=k_msg_read><div class=k_msg_read_tit>星空</div>
                     <div class=k_msg_read_body>周末一起出发</div></div>"""
-                null -> "已处理"
+                null -> app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功！</div></div>"
                 else -> null
             }
         }
@@ -140,19 +277,16 @@ class CommunityDeviceTest {
         val outbox = checkNotNull(reader.navigation.value.panel)
         ui.onNodeWithText("跟踪").performClick(); panel(reader, Section.Tracking)
         val tracking = checkNotNull(reader.navigation.value.panel)
-        ui.onNodeWithContentDescription("写私信").performClick(); editor(reader)
-        ui.runOnIdle {
-            val draft = checkNotNull(reader.composer.state.value).draft
-            reader.composer.edit(draft.copy(title = "星空", body = "周末一起出发", recipient = "小川", saveCopy = true))
-            reader.composer.send(accepted = true)
-        }
+        writeMessage(reader, copy = true, result = "副本已保存到发件箱")
         ui.waitUntil(12_000) { tracking.state.value.version == 2 }
-        assertEquals(1, outbox.state.value.version)
-        ui.runOnIdle { reader.composer.close() }
+        assertEquals(2, outbox.state.value.version)
+        assertNull(reader.composer.state.value)
+        assertEquals(listOf(true), forum.copyChoices.toList())
         ui.onNodeWithText("发件箱").performClick()
         ui.waitUntil(12_000) { outbox.state.value.version == 2 }
         assertSame(outbox, reader.navigation.value.panel)
         ui.onNodeWithText("星空").assertIsDisplayed()
+        assertEquals(3, requests.count { it == "sendbox" }, "open, preflight and verification only")
         ui.runOnIdle { reader.composer.open(Target(Operation.DeleteMail, message = 14, box = Section.Outbox)) }
         editor(reader)
         ui.runOnIdle { reader.composer.send(accepted = true) }
@@ -176,7 +310,7 @@ class CommunityDeviceTest {
             ui.onNodeWithText("我的").assertIsSelected()
         }
         ui.onNodeWithText("草稿箱").performClick()
-        ui.onNodeWithText("没有保存的草稿或待核对操作").assertIsDisplayed()
+        ui.onNodeWithText("还没有草稿").assertIsDisplayed()
         ui.onNodeWithContentDescription("返回").performClick()
         ui.onNodeWithText("设置").performClick()
         ui.onNodeWithText("阅读预览").assertIsDisplayed()
@@ -394,7 +528,10 @@ class CommunityDeviceTest {
         ui.runOnIdle { forum.model.onConnected(); reader.composer.close() }
         ui.onNodeWithText("贡献转账").performClick()
         ui.waitUntil(8_000) { reader.composer.state.value?.draft?.pending == true }
-        ui.onNodeWithText("结束检查").assertExists()
+        ui.onNodeWithText("查看交易记录").assertExists()
+        ui.onNodeWithText("结束检查").assertDoesNotExist()
+        assertTrue(reader.library.data.value.drafts.isEmpty())
+        assertEquals(1, reader.library.data.value.attempts.size)
         assertEquals(1, forum.submissions.get())
     }
 

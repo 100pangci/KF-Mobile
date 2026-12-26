@@ -12,6 +12,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.io.IOException
+import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
@@ -197,12 +198,13 @@ class ComposerTest {
             editor.edit(note.copy(body = "新草稿")); editor.send()
             assertEquals(Problem.Storage, editor.ready().issue)
             assertEquals(note, store.records.drafts.single())
-            assertEquals(1, engine.requestHistory.size)
+            assertEquals(listOf("write", "scout"), engine.requestHistory.map { it.url.parameters["action"] })
+            assertTrue(engine.requestHistory.all { it.method == HttpMethod.Get })
             assertEquals(0, store.invalidations)
         }
     }
 
-    @Test fun timeoutAndDoubleTapLeaveOneDurableLockUntilExplicitReview() = runTest {
+    @Test fun timeoutAndDoubleTapLeaveOneDurableLockEvenWhenWritingAnotherMessage() = runTest {
         val store = Store()
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -219,23 +221,26 @@ class ComposerTest {
             val editor = backgroundScope.editor(store, client)
             editor.open(target); editor.ready(); editor.edit(note); editor.send(); editor.send()
             entered.await()
-            assertEquals(note.copy(pending = true), store.records.drafts.single())
+            assertEquals(note, store.records.attempts.single().creation)
+            assertTrue(store.records.drafts.isEmpty())
             editor.close(); editor.edit(note.copy(body = "重复")); editor.flush()
             assertTrue(editor.state.value!!.sending)
             release.complete(Unit)
             assertEquals(Receipt.Unknown, editor.ready().receipt)
-            assertEquals(1, store.invalidations)
+            assertEquals(0, store.invalidations)
             editor.close()
             val restored = backgroundScope.editor(store, client)
             restored.open(target); val lock = restored.ready().draft
             assertTrue(lock.pending)
             restored.send(); restored.prepare(); restored.close(); restored.remove(lock.copy(pending = false))
-            assertTrue(store.records.drafts.single().pending)
+            assertEquals(note, store.records.attempts.single().creation)
             assertEquals(1, posted)
-            restored.open(target); restored.ready(); restored.reviewed()
-            assertEquals(note, restored.ready().draft)
+            restored.open(target); restored.ready(); restored.newCreation()
+            assertTrue(restored.ready().draft.body.isEmpty())
+            restored.edit(note); restored.send()
             assertEquals(1, posted)
-            restored.close(); restored.remove(note)
+            restored.close(); restored.remove(note); restored.state.first { it == null }
+            assertEquals(note, store.records.attempts.single().creation)
             assertTrue(store.records.drafts.isEmpty())
         }
     }
@@ -256,7 +261,8 @@ class ComposerTest {
             editor.send(); assertEquals(1, posted)
             editor.prepare(); editor.ready(); editor.send(); expired.await()
             assertEquals(2, posted)
-            assertEquals(note.copy(pending = true), store.records.drafts.single())
+            assertEquals(note, store.records.attempts.single().creation)
+            assertTrue(store.records.drafts.isEmpty())
             assertEquals(0, store.invalidations)
         }
     }
@@ -273,8 +279,149 @@ class ComposerTest {
             assertTrue(store.records.drafts.isEmpty()); assertEquals(1, engine.requestHistory.size)
             editor.send(accepted = true)
             assertEquals(Receipt.Unknown, editor.ready().receipt)
-            assertEquals(listOf(Draft(transfer, pending = true)), store.records.drafts)
+            assertTrue(store.records.drafts.isEmpty())
+            assertNull(store.records.attempts.single().creation)
+            assertEquals(transfer, store.records.attempts.single().target)
             assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
+        }
+    }
+
+    @Test fun legacyLocksDoNotDisplaceEditableTextOrUnlockMissingPurchaseData() {
+        val buy = Target(Operation.Buy, topic = TopicRef(2, "abc"))
+        val old = AccountData(1, drafts = listOf(note, note.copy(pending = true, files = 2), Draft(buy, pending = true),
+            Draft(Target(Operation.Search), pending = true), Draft(Target(Operation.Profile))))
+        val data = old.migrateDrafts()
+        assertEquals(data, data.migrateDrafts())
+        assertEquals(listOf(note), data.drafts)
+        assertEquals(2, data.attempts.size)
+        assertEquals(2, data.attempts.first().creation?.files)
+        assertTrue(data.attempts.last().blocks(Draft(buy.copy(floor = 2, post = PostId.Reply(42)))))
+        assertFalse(data.attempts.last().covers(buy.copy(topic = TopicRef(5, "abc"))))
+        assertNull(data.attempts.last().price)
+    }
+
+    @Test fun acceptedMessageWithDiskFailureNeverTurnsIntoARetry() = runTest {
+        val store = Store()
+        var sent = 0
+        val engine = MockEngine { req ->
+            if (req.method == HttpMethod.Get) respond(mailExample) else {
+                sent++; store.full = true
+                respond(viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功</div></div>")
+            }
+        }
+        api(engine).use { client ->
+            val editor = backgroundScope.editor(store, client)
+            editor.open(target); editor.ready(); editor.edit(note); editor.send()
+            editor.state.first { it == null }
+            assertTrue(editor.message.value.orEmpty().contains("受理"))
+            assertTrue(editor.message.value.orEmpty().contains("本机操作记录未更新"))
+            assertTrue(store.records.drafts.isEmpty())
+            store.full = false
+            editor.open(target); assertTrue(editor.ready().draft.pending); editor.send()
+            assertEquals(1, sent)
+        }
+    }
+
+    @Test fun paidReceiptSurvivesFailedReadRestartAndDoubleTapWithoutRepaying() = runTest {
+        val target = Target(Operation.Buy, topic = TopicRef(2, "abc"), post = PostId.Original, floor = 0)
+        val store = Store()
+        var payments = 0
+        var reads = 0
+        var available = false
+        val engine = MockEngine { req -> when (req.url.encodedPath) {
+            "/hack.php" -> respond(bankExample)
+            "/read.php" -> {
+                reads++ // MockEngine omits throwing handlers from requestHistory.
+                when {
+                    payments == 0 -> respond(buyExample)
+                    available -> respond(buyExample.substringBefore("<input type=button") + "</legend>路线已解锁</fieldset></div></div>")
+                    else -> throw IOException("simulated interruption")
+                }
+            }
+            "/job.php" -> {
+                payments++
+                assertEquals(10, store.records.attempts.single().price)
+                respond(viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>购买成功！</div></div>")
+            }
+            else -> fail()
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val editor = backgroundScope.editor(store, api)
+            editor.open(target); editor.ready(); editor.send(true); editor.send(true)
+            assertEquals(Receipt.Paid, editor.ready().receipt)
+            assertEquals(3, reads)
+            assertTrue(store.records.attempts.single().paid)
+            assertTrue(store.records.drafts.isEmpty())
+            editor.close()
+            val next = backgroundScope.editor(store, api)
+            next.open(target); assertEquals(Receipt.Paid, next.ready().receipt)
+            assertEquals(4, reads)
+            next.send(true)
+            available = true
+            next.checkPurchase(); next.checkPurchase()
+            next.state.first { it == null }
+            assertEquals(1, payments)
+            assertTrue(store.records.attempts.isEmpty())
+            assertEquals(5, reads)
+        }
+    }
+
+    @Test fun replyRecoverySurvivesRestartAndOnlyReadsOnAnExplicitCheck() = runTest {
+        val topic = TopicRef(2, "abc")
+        val target = Target(Operation.Reply, 1, topic)
+        val draft = Draft(target, body = "傍晚的树林。\n[img]https://example.org/tree.png[/img]", category = "2")
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val head = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>"
+        val old = head + "<div class=k_flr id=pid40><div class=k_flr_body>旧楼</div></div>"
+        val row = """<div class=k_flr id=pid41><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>傍晚的树林。<br><img src='https://example.org/tree.png'></div></div>"""
+        val store = Store()
+        var writes = 0
+        var reads = 0
+        var available = false
+        val engine = MockEngine { request -> when {
+            request.method == HttpMethod.Post -> {
+                assertEquals(draft, store.records.attempts.single().creation)
+                writes++
+                respond("<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;sf=abc#a'>")
+            }
+            request.url.encodedPath == "/post.php" -> respond(form)
+            request.url.encodedPath == "/read.php" -> {
+                reads++
+                if (writes > 0 && !available) throw IOException("offline")
+                respond(if (available) old + row else old)
+            }
+            else -> fail()
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { client ->
+            client.bindOwner(71)
+            val editor = backgroundScope.editor(store, client)
+            editor.open(target); editor.ready(); editor.edit(draft); editor.send()
+            assertEquals(Receipt.Unknown, editor.ready().receipt)
+            assertTrue(store.records.drafts.isEmpty())
+            val saved = store.records.attempts.single()
+            assertEquals(PostId.Reply(40), saved.replyCheck?.last)
+            editor.close()
+            store.records = Json.decodeFromString<AccountData>(Json.encodeToString(store.records))
+            val next = backgroundScope.editor(store, client)
+            next.open(target); assertEquals(saved, next.ready().attempt)
+            assertEquals(2, reads)
+            next.checkReply(); next.checkReply(); next.send()
+            assertEquals(Problem.Offline, next.ready().issue)
+            assertEquals(3, reads)
+            assertEquals(saved, store.records.attempts.single())
+            client.bindOwner(72)
+            next.checkReply(); assertEquals(Problem.UnknownOwner, next.ready().issue)
+            assertEquals(3, reads)
+            client.bindOwner(71)
+            available = true
+            next.checkReply(); next.checkReply(); next.send()
+            next.state.first { it == null }
+            assertEquals(4, reads)
+            assertEquals(1, writes)
+            assertTrue(store.records.attempts.isEmpty())
+            assertTrue(store.records.drafts.isEmpty())
         }
     }
 }

@@ -155,7 +155,15 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
     }
     if (!history && !editing && !filtering && reader.viewer != null) {
         if (sync.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (sync.problem != null) Text("同步未完成，已保留上次的收藏。", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
+        if (sync.changing.size > 1) Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("已处理 ${sync.processed} / ${sync.changing.size}", Modifier.weight(1f))
+            TextButton(reader.favoriteSync::stop, enabled = !sync.stopping) { Text(if (sync.stopping) "正在停止…" else "停止剩余操作") }
+        }
+        if (sync.problem != null) Text(when {
+            sync.problem == app.kf.domain.Problem.Busy -> "论坛限频，已停止。稍后同步确认已处理的项目。"
+            sync.processed > 0 -> "已处理 ${sync.processed} 项。请先同步确认，再处理剩余项目。"
+            else -> "同步未完成，已保留上次的收藏。"
+        }, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             TabLabel("全部", sync.category == null) { reader.favoriteSync.refresh() }
             for ((label, route) in sync.tabs) if (route.id != null) TabLabel(label, sync.category == route.id) { reader.favoriteSync.refresh(route.id) }
@@ -192,28 +200,30 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
             val id = topic.ref.id
             val click = if (selected == null) Modifier.clickable { reader.resume(topic) }
                 else Modifier.toggleable(id in selected, role = Role.Checkbox) { selection = if (it) selected + id else selected - id }
-            Column(Modifier.fillMaxWidth().then(click).padding(horizontal = 18.dp, vertical = 12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (selected != null) Checkbox(id in selected, null, Modifier.padding(end = 12.dp))
+            val confirmed = id in data.confirmedBookmarks
+            Row(Modifier.fillMaxWidth().then(click).padding(start = 18.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (selected != null) Checkbox(id in selected, null, Modifier.padding(end = 12.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(topic.title, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (!history && !confirmed) Text("仅本机 · 未合并", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                    Text(progress(topic, data, cached), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    val pages = remember(cached, id) { cached.numbers(id) }
+                    if (pages.any { it != (data.positions[id]?.page ?: 1) }) Text("离线页  ${pages.pageRanges()}",
+                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(progress(topic, data, cached), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                val pages = remember(cached, id) { cached.numbers(id) }
-                if (pages.any { it != (data.positions[id]?.page ?: 1) }) Text("离线页  ${pages.pageRanges()}",
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                if (!editing) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    FlowRow(Modifier.weight(1f)) {
-                        TextButton({ reader.resume(topic) }) { Glyph(Symbol.Read, size = 17); Spacer(Modifier.width(6.dp)); Text(if (id in data.positions) "继续阅读" else "打开主题") }
-                        if (id in data.positions) TextButton({ reader.open(topic) }) { Text("从头阅读") }
-                    }
-                    if (!history && id in data.confirmedBookmarks) IconButton({ reader.composer.open(Target(Operation.Move, topic = topic.ref)) }, enabled = !sync.busy) {
-                        Glyph(Symbol.Folder, "移动分类", size = 19)
-                    }
-                    IconButton({ if (history) remove = setOf(id) else reader.toggle(topic) }, enabled = history || reader.viewer != null && !sync.busy) {
-                        if (history) Glyph(Symbol.Close, "删除这条历史", size = 19)
-                        else if (id !in data.confirmedBookmarks) Glyph(Symbol.Save, "合并到论坛", size = 19)
-                        else Glyph(Symbol.Saved, "取消收藏", tint = colors.primary)
+                if (!editing) Box {
+                    var menu by remember { mutableStateOf(false) }
+                    IconButton({ menu = true }) { Glyph(Symbol.Menu, "管理${topic.title}", 20, colors.onSurfaceVariant) }
+                    DropdownMenu(menu, { menu = false }) {
+                        if (id in data.positions) DropdownMenuItem({ Text("从头阅读") }, { menu = false; reader.open(topic) })
+                        if (!history && confirmed) DropdownMenuItem({ Text("移动分类") }, {
+                            menu = false; reader.composer.open(Target(Operation.Move, topic = topic.ref))
+                        }, enabled = !sync.busy && reader.viewer != null)
+                        DropdownMenuItem({ Text(if (history) "删除这条历史" else if (confirmed) "取消收藏" else "合并到论坛") }, {
+                            menu = false
+                            if (history) remove = setOf(id) else reader.favoriteSync.change(listOf(topic), !confirmed)
+                        }, enabled = history || reader.viewer != null && !sync.busy)
                     }
                 }
             }

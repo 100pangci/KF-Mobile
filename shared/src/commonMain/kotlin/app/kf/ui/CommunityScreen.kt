@@ -64,9 +64,12 @@ internal fun AccountScreen(reader: Reader, settings: () -> Unit) {
                 Shortcut(Symbol.Edit, "草稿箱") { reader.show(Section.Drafts) }
                 Shortcut(Symbol.Settings, "设置", settings)
             }
-            val pending = data.drafts.count { it.pending }
-            if (pending > 0) MenuRow("$pending 项操作待核对", "已锁定，可在草稿箱查看", icon = Symbol.Warning) {
-                reader.show(Section.Drafts)
+        }
+        if (data.attempts.isNotEmpty()) {
+            item { SectionTitle("最近未完成的操作") }
+            items(data.attempts, key = { it.id }) { attempt ->
+                MenuRow(attempt.target.operation.label, if (attempt.paid) "已付款，点此加载正文" else "结果暂时不明，已防止重复提交",
+                    icon = Symbol.Warning) { reader.composer.recover(attempt) }
             }
         }
         val groups = listOf("论坛" to listOf(Section.Shared to Symbol.Share,
@@ -134,7 +137,7 @@ internal fun CommunityBar(reader: Reader, frame: CommunityFrame) {
             Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1)
         if (state.loading) TextButton(frame::cancel) { Text("取消") }
         else if (query != null) {
-            IconButton({ frame.remote(query) }, enabled = state.wait == 0) { Glyph(Symbol.Refresh, "重新搜索") }
+            if (state.issue != Problem.SearchFee) IconButton({ frame.remote(query) }, enabled = state.wait == 0) { Glyph(Symbol.Refresh, "重新搜索") }
         } else if (frame.route.section !in setOf(Section.Message, Section.Drafts, Section.Results, Section.Local)) {
             IconButton(frame::load) { Glyph(Symbol.Refresh, "刷新") }
         }
@@ -157,6 +160,16 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
     }
     val next = page?.searchNext
     val query = state.remote
+    if (query != null && page != null && page.rows.isNotEmpty()) {
+        val scope = when {
+            query.member != null -> "用户主题"
+            query.board != null -> "版内"
+            else -> "全站"
+        }
+        Text(listOfNotNull(scope, query.author.takeIf { it.isNotBlank() }?.let { "作者 · $it" }, "已加载 ${page.rows.size} 条").joinToString("  ·  "),
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 9.dp), style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     if (next?.continuous == true && query != null && state.issue == null && !state.loading && !state.pagingPaused) {
         LaunchedEffect(next, list, state.limit) {
             snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collectLatest { last ->
@@ -201,7 +214,7 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
             if (page.recipient != null || page.searchableMember != null) item {
                 FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (page.recipient != null) FilledTonalButton({ reader.composer.open(Target(Operation.Mail, member = page.recipient)) }) {
-                        Glyph(Symbol.Mail, size = 18); Spacer(Modifier.width(7.dp)); Text("写私信")
+                        Glyph(Symbol.Mail, size = 18); Spacer(Modifier.width(7.dp)); Text(if (route.section == Section.Message) "回复私信" else "写私信")
                     }
                     if (page.searchableMember != null) OutlinedButton({ reader.searchForum(ForumQuery(member = page.searchableMember)) }) {
                         Glyph(Symbol.Search, size = 18); Spacer(Modifier.width(7.dp)); Text("用户主题")
@@ -366,6 +379,9 @@ private fun CommunityHeader(section: Section, page: CommunityPage) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (member) { Avatar(page.title, 58); Spacer(Modifier.width(14.dp)) }
+            if (section == Section.Message && page.detail.isNotBlank()) {
+                Avatar(page.detail, 42); Spacer(Modifier.width(12.dp))
+            }
             if (bank || section in setOf(Section.Growth, Section.Progress, Section.Account)) {
                 Glyph(if (bank) Symbol.Bank else Symbol.Trophy, size = 26, tint = if (bank) c.success else c.warning)
                 Spacer(Modifier.width(12.dp))
@@ -407,18 +423,17 @@ private fun DraftScreen(reader: Reader) {
     val data by reader.library.data.collectAsStateWithLifecycle()
     var remove by remember { mutableStateOf<Draft?>(null) }
     LazyColumn {
-        if (data.drafts.isEmpty()) item { EmptyState(Symbol.Edit, "没有保存的草稿或待核对操作") }
+        if (data.drafts.isEmpty()) item { EmptyState(Symbol.Edit, "还没有草稿") }
         items(data.drafts, key = { it.target.key }) { draft ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
-                    MenuRow((if (draft.pending) "待核对 · " else "") + draft.target.operation.label,
+                    MenuRow(draft.target.operation.label,
                         remember(draft) { draft.excerpt() }, icon = when {
-                            draft.pending -> Symbol.Lock
                             draft.target.operation == Operation.Mail -> Symbol.Mail
                             else -> Symbol.Edit
                         }) { reader.composer.open(draft.target) }
                 }
-                if (!draft.pending) IconButton({ remove = draft }) { Glyph(Symbol.Close, "删除草稿") }
+                IconButton({ remove = draft }) { Glyph(Symbol.Close, "删除草稿") }
             }
         }
     }
@@ -448,13 +463,13 @@ private fun SearchBox(reader: Reader, frame: CommunityFrame, state: CommunitySta
         }
         SearchField(value, if (forum) "标题关键词" else if (frame.route.member == null) "搜索本机内容" else "筛选该作者的缓存主题", "清空关键词",
             { value = it.take(120); frame.keyword = value }, Modifier.fillMaxWidth(), ::submit)
-        if (forum) SearchField(author, "用户名（可选）", "清空用户名", { author = it.take(100); frame.author = author },
+        if (forum) SearchField(author, "作者用户名（可选）", "清空用户名", { author = it.take(100); frame.author = author },
             Modifier.padding(top = 8.dp).fillMaxWidth(), ::submit)
         else Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for (choice in SearchArea.entries) TabLabel(choice.label, choice == area) { area = choice; frame.area = choice }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (!forum) "仅查缓存、收藏和历史" else if (frame.route.id == null) "全站主题" else "当前版块", Modifier.weight(1f).padding(end = 12.dp),
+            Text(if (!forum) "仅查缓存、收藏和历史" else "遇到收费提示会停止搜索", Modifier.weight(1f).padding(end = 12.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(::submit, enabled = !state.loading && valid) { Text("搜索") }
         }

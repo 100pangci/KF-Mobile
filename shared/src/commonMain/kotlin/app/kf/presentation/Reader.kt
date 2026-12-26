@@ -61,10 +61,10 @@ internal class Reader(
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
     val favoriteSync = FavoriteSync(scope, library, client, expired, ::warn)
-    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified ->
+    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified, page, mailbox ->
         val current = route.value
         val profile = target.operation == Operation.Profile
-        home.invalidate()
+        if (target.operation.post || profile) home.invalidate()
         if (current.board != null && (current.board.id == target.board || profile)) listing.invalidate()
         val key = verified?.page
         if (key != null && verified.post != null && target.operation != Operation.Edit) {
@@ -72,17 +72,19 @@ internal class Reader(
             listing.pause()
             home.pause()
             current.panel?.cancel()
-            journey.startAt(topic, key, verified.post)
+            journey.startAt(topic, key, verified.post, page)
         } else if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) {
-            if (target.operation == Operation.Buy) reading.invalidate(target.page) else reading.invalidate()
+            if (page != null) reading.accept(page) else if (target.operation != Operation.Buy) reading.invalidate()
         }
         if (target.operation == Operation.Mail || target.operation == Operation.DeleteMail) {
             val affected = if (target.operation == Operation.Mail) setOf(Section.Outbox, Section.Tracking) else setOf(target.box)
             // Keep each mailbox's page and position. A hidden list refreshes on return only.
-            mailboxes.filterKeys { it in affected }.values.forEach { it.invalidateMailbox() }
-            current.panel?.takeIf { it.route.section in affected }?.let {
-                if (it !== mailboxes[it.route.section]) it.invalidateMailbox()
-                it.load()
+            (mailboxes.values + listOfNotNull(current.panel)).distinct().filter { it.route.section in affected }.forEach { frame ->
+                if (mailbox != null && frame.route.section == mailbox.first && frame.route.page == 1) frame.replaceMailbox(mailbox.second)
+                else {
+                    frame.invalidateMailbox()
+                    if (frame === current.panel) frame.load()
+                }
             }
         } else if (target.operation in setOf(Operation.Move, Operation.Folder, Operation.Favorite, Operation.Unfavorite)) {
             favoriteSync.refresh()
@@ -176,7 +178,7 @@ internal class Reader(
         target.operation.activity?.let { show(if (target.operation == Operation.BuyItem) Section.Inventory else it); return }
         when (target.operation) {
             Operation.Favorite, Operation.Unfavorite, Operation.Folder, Operation.Move -> favoriteSync.refresh()
-            Operation.Mail -> show(Section.Outbox)
+            Operation.Mail -> show(if (draft.saveCopy) Section.Outbox else Section.Tracking)
             Operation.DeleteMail -> show(CommunityRoute(target.box ?: Section.Inbox, page = target.page))
             Operation.Profile -> viewer?.let { show(CommunityRoute(Section.Member, app.kf.domain.MemberRef(it))) }
             Operation.New -> if (route.value.board?.id == target.board && route.value.panel == null && route.value.topic == null &&

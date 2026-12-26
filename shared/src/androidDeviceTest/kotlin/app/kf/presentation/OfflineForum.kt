@@ -44,6 +44,8 @@ internal class OfflineForum : AutoCloseable {
     val resultPages = java.util.concurrent.atomic.AtomicInteger()
     val saved = java.util.concurrent.CopyOnWriteArraySet<Long>()
     val bookmarkWrites = java.util.concurrent.atomic.AtomicInteger()
+    val inventoryReads = java.util.concurrent.atomic.AtomicInteger()
+    val copyChoices = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
     val purchases = java.util.concurrent.atomic.AtomicInteger()
     private fun savedPage() = buildString {
         append(app.kf.site.viewerMenu)
@@ -79,11 +81,16 @@ internal class OfflineForum : AutoCloseable {
                     bookmarkWrites.incrementAndGet()
                     return@MockEngine respond("操作完成")
                 }
+                inventoryReads.incrementAndGet()
                 return@MockEngine respond(savedPage())
             }
             if (community && request.url.encodedPath != "/login.php" && request.method == HttpMethod.Post) {
                 submissions.incrementAndGet()
-                if (request.url.encodedPath == "/message.php") mailboxFixture?.invoke(null)?.let { return@MockEngine respond(it) }
+                if (request.url.encodedPath == "/message.php") {
+                    val fields = parseQueryString((request.body as io.ktor.client.request.forms.FormDataContent).bytes().decodeToString())
+                    if (fields["action"] == "write") copyChoices += fields["ifsave"] != null
+                    mailboxFixture?.invoke(null)?.let { return@MockEngine respond(it) }
+                }
                 if (request.url.encodedPath == "/search.php") return@MockEngine respond(fixtureResults(1))
                 return@MockEngine respond("结果待核对")
             }

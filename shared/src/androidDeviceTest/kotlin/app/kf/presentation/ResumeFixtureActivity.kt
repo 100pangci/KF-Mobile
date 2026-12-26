@@ -46,6 +46,7 @@ class ResumeFixtureActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         holder.offline = intent.getBooleanExtra("offlineExample", false)
+        holder.gallery = intent.hasExtra("sampleScreen") || intent.getBooleanExtra("communityExamples", false)
         if (savedInstanceState == null && intent.getBooleanExtra("communityExamples", false)) holder.showExamples()
         if (savedInstanceState == null) intent.getStringExtra("sampleScreen")?.let { holder.showScreen(it) }
         setContent { CompositionLocalProvider(LocalMediaClient provides holder.images.client) {
@@ -69,12 +70,13 @@ class ResumeFixtureActivity : ComponentActivity() {
 class FixtureModel(app: Application) : AndroidViewModel(app) {
     internal val images = OfflineImages()
     @Volatile var offline = false
+    @Volatile var gallery = false
     private val network = app.getSystemService(ConnectivityManager::class.java)!!
     private val files = AndroidFiles(app)
     private val returning = files.hasSessionData()
     val model = ForumModel(viewModelScope, files) { session, persist ->
         val engine = MockEngine { request ->
-            if (offline || network.activeNetwork == null) throw IOException("Offline fixture")
+            if (offline || !gallery && network.activeNetwork == null) throw IOException("Offline fixture")
             if (request.url.encodedPath == "/search.php") return@MockEngine respond(fixtureResults(if (request.method == HttpMethod.Post) 1 else 2))
             if (request.method == HttpMethod.Post && request.url.encodedPath != "/login.php") return@MockEngine respond("结果待核对")
             when (request.url.encodedPath) {

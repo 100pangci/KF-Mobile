@@ -154,8 +154,29 @@ class VerificationTest {
         val hidden = resultExample.replace("<div class=pages>", "<div class=rightboxa><div class=pages>")
         fun parse(html: String) = searchResults(verifiedDocument(html, 71), 1, null) { n, _ -> SearchCursor(n) }
         assertNull(parse(hidden)?.searchNext)
+        assertNull(parse(resultExample.replace("class=pages", "class=pages hidden"))?.searchNext)
+        assertNull(parse("<blockquote>$resultExample</blockquote>"))
         assertFailsWith<ForumFailure> { parse(resultExample.removePrefix(viewerMenu)) }
         assertNull(parse(resultExample.replace("read.php", "job.php")))
+    }
+
+    @Test fun homeFormCanOnlyBeConsumedOnceByTheSameSessionAndScope() = runTest {
+        val engine = MockEngine { req -> when (req.url.encodedPath) {
+            "/index.php" -> respond(searchExample + Samples.Home)
+            "/search.php" -> { assertEquals(HttpMethod.Post, req.method); respond(resultExample) }
+            else -> fail()
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            api.fetch(PageKey.Home)
+            api.search(ForumQuery("星空"))
+            api.search(ForumQuery("摄影"))
+            assertEquals(listOf("/index.php", "/search.php", "/index.php", "/search.php"), engine.requestHistory.map { it.url.encodedPath })
+            api.fetch(PageKey.Home)
+            api.bindOwner(72)
+            assertEquals(Problem.Expired, assertFailsWith<ForumFailure> { api.search(ForumQuery("摄影")) }.problem)
+            assertEquals(2, engine.requestHistory.count { it.method == HttpMethod.Post })
+        }
     }
 
     @Test fun forumTableEmptyMessageCooldownAndChargeChangesAreDistinct() = runTest {
@@ -186,6 +207,10 @@ class VerificationTest {
             searchResults(verifiedDocument(paidNext, 71), 1, null) { _, _ -> fail() }
         }.problem)
         val charged = MockEngine { respond(searchExample.replace("</form>", "每次搜索扣除 3 KFB</form>")) }
+        for (html in listOf(searchExample.replace("<form ", "<form data-cost=1 "),
+            searchExample + "<div class=k_search_tip>搜索消耗 1 KFB</div>")) {
+            assertEquals(Problem.SearchFee, assertFailsWith<ForumFailure> { WriteForms.prepare(Target(Operation.Search), html, 71) }.problem)
+        }
         client(charged).use { api -> assertEquals(Problem.SearchFee, assertFailsWith<ForumFailure> { api.search(ForumQuery("night")) }.problem) }
         assertEquals(1, charged.requestHistory.size)
     }

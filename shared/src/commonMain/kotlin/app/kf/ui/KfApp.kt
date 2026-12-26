@@ -22,6 +22,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,6 +96,10 @@ private fun ReaderShell(
         onDispose { if (boardKey != null) holder.removeState(boardKey) }
     }
     val snackbar = remember { SnackbarHostState() }
+    val feedback by reader.composer.message.collectAsStateWithLifecycle()
+    LaunchedEffect(feedback) {
+        feedback?.let { snackbar.showSnackbar(it); reader.composer.dismissMessage() }
+    }
     val reselect = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     LaunchedEffect(notice) {
         notice?.let { snackbar.showSnackbar(it.message); reader.dismiss() }
@@ -247,6 +253,9 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             else IconButton(nav.panel::load) { Glyph(Symbol.Refresh, "刷新", 21) }
             IconButton({ reader.composer.open(Target(Operation.Mail)) }) { Glyph(Symbol.Write, "写私信", 22, colors.primary) }
         } else if (root) {
+            if (nav.tab == Tab.Account && reader.viewer != null) IconButton({ reader.composer.open(Target(Operation.Mail)) }) {
+                Glyph(Symbol.Write, "写私信", 22, colors.primary)
+            }
             if (nav.tab == Tab.Feed) IconButton({ reader.openLibrary() }) { Glyph(Symbol.Save, "收藏", 22) }
             IconButton({ reader.show(Section.Local) }, Modifier.size(48.dp)) { Glyph(Symbol.Search, "搜索", 22) }
         }
@@ -264,9 +273,13 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
             }
             val haptic = LocalHapticFeedback.current
             val scale by animateFloatAsState(if (saved) 1.09f else 1f)
-            IconButton({ reader.toggle(nav.topic); haptic.performHapticFeedback(HapticFeedbackType.ContextClick) }, Modifier.size(48.dp), enabled = reader.viewer != null && !sync.busy) {
+            IconButton({ reader.favoriteSync.change(listOf(nav.topic), !saved); haptic.performHapticFeedback(HapticFeedbackType.ContextClick) },
+                Modifier.size(48.dp), enabled = reader.viewer != null && sync.changing.isEmpty()) {
                 Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
-                    if (saved) Glyph(Symbol.Saved, "取消收藏", 22, colors.primary) else Glyph(Symbol.Save, "加入收藏", 22)
+                    if (nav.topic.ref.id in sync.changing) CircularProgressIndicator(Modifier.size(22.dp).semantics {
+                        contentDescription = "正在更新收藏"
+                    }, strokeWidth = 2.dp)
+                    else if (saved) Glyph(Symbol.Saved, "取消收藏", 22, colors.primary) else Glyph(Symbol.Save, "加入收藏", 22)
                 }
             }
             key(nav.step) { ReadingActions(reader, nav.topic, save) }
