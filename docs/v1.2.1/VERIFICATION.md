@@ -2,6 +2,8 @@
 
 ## 第三轮复现与升级方法
 
+在 `CommunityDeviceTest` 运行 `pastedTopicOpensOnlyTheSpecifiedThreadWithoutPostingASearch` 和 `delayedReplyFromSearchAlsoFollowsTheSameReadingSession`。第一项验证重复编号不发请求、粘贴不触发搜索、打开正确主题并按解析标题记录历史。第二项从搜索页进入主题，点一次发送后停止手势，验证编辑器收起、新楼晚到时定位、一次提交和四次正文读取。`BodyParserTest` 另检查错域名、重复参数、错误路径、缺失定位参数、楼层与页码等反例。
+
 额外回归运行 `./gradlew :shared:testAndroidHostTest --tests '*ComposerTest' --tests '*OperationRecoveryTest' --tests '*FavoriteSyncTest'`。`7785a1e` 复现锁定购买面板和重复收藏写入，`7189280` 复现同周期旧表单、未发草稿被锁和后台存储故障停滞，`d94eada` 复现重复进入收藏操作多取清单。购买和收藏均覆盖重建后的读写次数。持续存储故障用例检查初次失败后最多两次本机重试、零网络请求、最后一次只读机会仍保留。
 
 设备用例 `delayedUnlockNeedsNoFurtherGestureAndNeverRepeatsPayment` 和 `delayedFavoriteUpdatesInPlaceWithoutAnyFurtherGesture` 在付款或收藏后不再点击。模拟站点延后提供正文或收藏清单，检查原阅读会话、界面变化、一次写入及读取数。`samePeriodDespiteTicketRotationCannotBeClaimedAgain` 另检查返回同周期页面时无需打开禁用表单。设备运行结果以对应提交的报告为准。
@@ -10,7 +12,7 @@
 
 R3-009 的两组失败基线为 `3598d49` 和 `7663ba7`。运行 `./gradlew :shared:testAndroidHostTest --tests '*ComposerTest' --tests '*OperationRecoveryTest' --tests '*RichReplyTest'` 可复查编辑器退出、同主题锚点、回执和新楼先后出现、无唯一楼及阅读位置变化。设备用例 `conflictingReceiptReturnsToTheTopicWithoutASecondGesture` 从快捷回复点一次发送，随后不再操作界面。先检查原阅读页面仍可用，再由模拟站点展示新楼，检查客户端自动定位、只提交一次。页面与回执均为虚构，不能用于推断 204 收到的响应。
 
-本地仅用 MuMu 0 号（API 32），五个隔离 Android 用户分别存放虚构样本，另一个空白用户用于候选包。系统共享应用二进制，按顺序准备旧数据，末次统一覆盖。全程保留原用户数据，未启动其旧会话。原签名 188 已安装，系统不允许降级。更早的测试副本仅调整了清单版本号到 188，保留旧 DEX 和资源，经对齐和同一临时证书重签。由此验证旧代码读写的加密数据迁移，无法验证旧版原始版本号的 Package Manager 升级行为。188 组用原签名文件。设备测试与迁移在本地网络隔离下执行，CI 的独立 API 36 冒烟另计。
+构建 204 的五组迁移仅用 MuMu 0 号（API 32），五个隔离 Android 用户分别存放虚构样本，另一个空白用户用于候选包。系统共享应用二进制，按顺序准备旧数据，末次统一覆盖。迁移期间保留原用户数据，未启动其旧会话。原签名 188 已安装，系统不允许降级。更早的测试副本仅调整了清单版本号到 188，保留旧 DEX 和资源，经对齐和同一临时证书重签。由此验证旧代码读写的加密数据迁移，无法验证旧版原始版本号的 Package Manager 升级行为。188 组用原签名文件。204 的设备测试与迁移在本地网络隔离下执行，CI 的独立 API 36 冒烟另计。220 的覆盖安装和首屏观察使用当前用户 0，未拦截网络，未复验五条数据路线。
 
 |旧版|原测试包 SHA-256|兼容副本 SHA-256|
 |---|---|---|
