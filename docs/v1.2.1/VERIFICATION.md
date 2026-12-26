@@ -4,6 +4,8 @@
 
 失败基线为 `809edf2`。运行 `./gradlew :shared:testAndroidHostTest --tests '*roundThree*'` 可对照五项初始失败。故障注入在 MockEngine 入口统计抛异常的 POST。`CommunityDeviceTest` 经界面触发操作，使用虚构页面和模拟传输。优化包的实际覆盖结果与证据限制见[第三轮记录](ROUND3.md)。
 
+R3-009 的两组失败基线为 `3598d49` 和 `7663ba7`。运行 `./gradlew :shared:testAndroidHostTest --tests '*ComposerTest' --tests '*OperationRecoveryTest' --tests '*RichReplyTest'` 可复查编辑器退出、同主题锚点、回执和新楼先后出现、无唯一楼及阅读位置变化。设备用例 `conflictingReceiptReturnsToTheTopicWithoutASecondGesture` 从快捷回复点一次发送，随后不再操作界面。先检查原阅读页面仍可用，再由模拟站点展示新楼，检查客户端自动定位、只提交一次。页面与回执均为虚构，不能用于推断 204 收到的响应。
+
 本地仅用 MuMu 0 号（API 32），五个隔离 Android 用户分别存放虚构样本，另一个空白用户用于候选包。系统共享应用二进制，按顺序准备旧数据，末次统一覆盖。全程保留原用户数据，未启动其旧会话。原签名 188 已安装，系统不允许降级。更早的测试副本仅调整了清单版本号到 188，保留旧 DEX 和资源，经对齐和同一临时证书重签。由此验证旧代码读写的加密数据迁移，无法验证旧版原始版本号的 Package Manager 升级行为。188 组用原签名文件。设备测试与迁移在本地网络隔离下执行，CI 的独立 API 36 冒烟另计。
 
 |旧版|原测试包 SHA-256|兼容副本 SHA-256|
