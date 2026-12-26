@@ -9,6 +9,23 @@ SOURCE = ROOT / 'shared/src/commonMain/kotlin/app/kf'
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_offline_redaction_preserves_exact_clauses_without_reconstructing_masks(self):
+        from tools.receipt_shape import inspect
+        sample = ('<head><meta http-equiv=refresh content="2;url=kf_growup.php"></head>'
+                  '<body><center><div>提示信息<br><span>领取成功，请明天再来</span><br>'
+                  '<a href="kf_growup.php">如果您的浏览器没有自动跳转,请点击这里</a></div></center></body>')
+        self.assertEqual('claim-full', inspect(sample.encode())['clause'])
+        for suffix in ('??', '……', '再来，失败', '再来' + ' ' * 151 + '其他', '私密内容'):
+            result = inspect(sample.replace('再来', suffix).encode())
+            self.assertEqual('unknown', result['clause'])
+            self.assertNotIn('私密内容', str(result))
+        self.assertEqual('invalid', inspect(b'\xff')['encoding'])
+        self.assertEqual('replacement', inspect('�'.encode())['encoding'])
+        self.assertTrue(inspect(sample.replace('<span>', '<span hidden>').encode())['blocked'])
+        self.assertEqual('unknown', inspect(sample.replace('kf_growup', 'other', 1).encode())['destination'])
+        self.assertEqual('counter', inspect(b'<b>123</b>')['shape'])
+        self.assertEqual('equip-fragment', inspect('装备完毕<br>请刷新'.encode())['shape'])
+
     def test_result_checks_are_not_user_tasks(self):
         for source in (SOURCE / 'ui').glob('*.kt'):
             text = source.read_text(encoding='utf-8')
