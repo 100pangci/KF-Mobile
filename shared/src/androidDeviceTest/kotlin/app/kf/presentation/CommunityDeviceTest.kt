@@ -18,6 +18,122 @@ import org.junit.Rule
 import kotlin.test.*
 
 class CommunityDeviceTest {
+    @Test fun twoLostUploadsCannotBothClaimTheOnlyVisibleImage() {
+        val first = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+            <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山路</div></div>"""
+        val reply = """<div class=k_flr id=pid43><div class=k_flr_no data-no=1></div>
+            <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
+            <div class=k_flr_body>山间的日落<img src='attachment/2026/43.png' data-aid='73'></div></div>"""
+        forum.loseReply = true
+        forum.customPage = { _, _ -> if (forum.submissions.get() < 2) first else first + reply }
+        val reader = open { _, receive -> receive(Upload("png", fixturePng(if (forum.submissions.get() == 0) "/dusk.png" else "/day.png"))) }
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        ui.onNodeWithContentDescription("快捷回复").performClick()
+        repeat(2) { i ->
+            if (i > 0) ui.onNodeWithText("另写一篇").performScrollTo().performClick()
+            editor(reader)
+            ui.onNodeWithText("正文").performTextInput("山间的日落")
+            if (i == 0) ui.onNodeWithContentDescription("完整编辑").performClick()
+            ui.onNodeWithText("添加附件").performScrollTo().performClick()
+            ui.onNodeWithText("发送").assertIsEnabled().performClick()
+            ui.waitUntil(20_000) { reader.composer.state.value?.receipt == Receipt.Unknown }
+            assertEquals(i + 1, forum.submissions.get())
+            assertNull(reader.journey.session?.destination?.position?.post)
+        }
+        val data = runBlocking { app.kf.data.AccountRecords(forum.files, forum.files.accountSlot(71)).read() }
+        assertEquals(2, data.attempts.size)
+        assertTrue(data.operations.all { it.evidenceId == null && it.state == ResultState.Checking })
+        assertEquals(5, forum.readRequests.size)
+    }
+
+    @Test fun movingFromDefaultUpdatesOnlyTheVisibleFilterAndKeepsBothBookmarks() {
+        forum.favoriteFixture = { category ->
+            val moved = forum.submissions.get() == 1
+            val ids = listOf(2, 3).filter { category == null || (category == "5") == (it == 2 && moved) }
+            val rows = ids.joinToString("") { """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$it&sf=abc'>山峰$it</a></td>
+                <td><input type=checkbox name='delid[]' value=$it></td></tr>""" }
+            app.kf.site.viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${ids.size} 篇</div><div class=k_fav_cate>
+                <a class=k_fav_catea href='profile.php?action=favor&type=0'>默认</a><a class=k_fav_catea href='profile.php?action=favor&type=5'>摄影</a></div>
+                <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>$rows</table>
+                <input type=radio name=job value=change><select name=type><option value=0>默认</option><option value=5>摄影</option></select></form></div>"""
+        }
+        val reader = open()
+        ui.runOnIdle { reader.openLibrary() }
+        ui.waitUntil(12_000) { reader.favoriteSync.state.value.refreshed }
+        ui.onNodeWithText("默认").performClick()
+        ui.waitUntil(12_000) { reader.favoriteSync.state.value.category == 0L && !reader.favoriteSync.state.value.busy }
+        ui.onNodeWithContentDescription("管理山峰2").performClick()
+        ui.onNodeWithText("移动分类").performClick(); editor(reader)
+        ui.onAllNodesWithText("摄影").onLast().performScrollTo().performClick()
+        ui.onNodeWithText("提交").performClick()
+        ui.waitUntil(20_000) { reader.composer.state.value == null }
+        assertEquals(0L, reader.favoriteSync.state.value.category)
+        assertEquals(setOf(3L), reader.favoriteSync.state.value.subset)
+        assertEquals(setOf(2L,3L), reader.library.data.value.confirmedBookmarks)
+        ui.onNodeWithText("山峰2").assertDoesNotExist()
+        ui.onNodeWithText("山峰3").assertIsDisplayed()
+        assertEquals(ResultState.Satisfied, reader.library.data.value.operations.single().state)
+        assertEquals(7, forum.inventoryReads.get())
+        assertEquals(1, forum.submissions.get())
+    }
+
+    @Test fun samePeriodDespiteTicketRotationCannotBeClaimedAgain() {
+        val page = app.kf.site.growthExample.replace("每日奖励", "每日奖励（领取周期：2026-12-26）")
+        forum.growthFixture = page
+        val reader = open()
+        fun enter() {
+            ui.runOnIdle { reader.show(CommunityRoute(Section.Growth)) }
+            panel(reader, Section.Growth)
+            ui.onNodeWithText("领取神秘奖励").performClick(); editor(reader)
+        }
+        enter()
+        ui.onNodeWithText("提交").performClick(); ui.onNodeWithText("确认提交").performClick()
+        ui.waitUntil(15_000) { reader.composer.state.value == null }
+        forum.growthFixture = page.replace("safeid=example", "safeid=rotated")
+        ui.runOnIdle { reader.back() }
+        enter()
+        ui.onNodeWithText("提交").assertIsNotEnabled()
+        assertEquals(1, forum.claims.get())
+    }
+
+    @Test fun quickReplyThenEditFromTheFloorKeepsBothResultsAcrossRecreation() {
+        val start = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+            <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山路</div></div>"""
+        val original = "山顶原来的文字"
+        val revised = "山顶修正的文字"
+        forum.customPage = { _, _ ->
+            val count = forum.submissions.get()
+            if (count == 0) start else start + """<div class=k_flr id=pid33><div class=k_flr_no data-no=2></div>
+                <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
+                <div class=k_floormenu><a href='post.php?action=modify&fid=1&tid=2&pid=33&article=2'>修改</a></div>
+                <div class=k_flr_body>${if (count == 1) original else revised}</div></div>"""
+        }
+        val reader = open()
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
+        ui.onNodeWithText("正文").performTextInput(original)
+        ui.onNodeWithText("发送").performClick()
+        ui.waitUntil(20_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(33) && !reader.reading.state.value.busy }
+        ui.onNodeWithText(original).assertIsDisplayed()
+        ui.onAllNodesWithContentDescription("楼层操作").onLast().performClick()
+        ui.onNodeWithText("编辑帖子").performScrollTo().performClick(); editor(reader)
+        ui.onNode(hasSetTextAction() and hasText(original)).performScrollTo().performTextReplacement(revised)
+        ui.onNodeWithText("提交").assertIsEnabled().performClick()
+        ui.waitUntil(20_000) { reader.composer.state.value == null && reader.library.data.value.historyOfActions.size == 2 }
+        ui.onNodeWithText(revised).assertIsDisplayed()
+        val restored = runBlocking { withTimeout(15_000) { assertIs<AppState.Active>(forum.recreate()).reader.also { it.library.awaitWrites() } } }
+        val saved = restored.library.data.value
+        assertTrue(saved.attempts.isEmpty())
+        assertEquals(listOf(ResultState.Satisfied, ResultState.Completed), saved.historyOfActions.map { it.state })
+        assertEquals(listOf("2/33"), saved.historyOfActions.mapNotNull { it.evidenceId })
+        assertEquals(2, forum.submissions.get())
+        assertEquals(listOf(1,1,1,1), forum.readRequests.toList())
+    }
+
     @get:Rule val ui = createComposeRule()
     private val forum = OfflineForum().apply { community = true }
     private val images = OfflineImages()
