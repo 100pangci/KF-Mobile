@@ -2,6 +2,10 @@
 
 ## 第三轮复现与升级方法
 
+额外回归运行 `./gradlew :shared:testAndroidHostTest --tests '*ComposerTest' --tests '*OperationRecoveryTest' --tests '*FavoriteSyncTest'`。`7785a1e` 复现锁定购买面板和重复收藏写入，`7189280` 复现同周期旧表单、未发草稿被锁和后台存储故障停滞，`d94eada` 复现重复进入收藏操作多取清单。购买和收藏均覆盖重建后的读写次数。持续存储故障用例检查初次失败后最多两次本机重试、零网络请求、最后一次只读机会仍保留。
+
+设备用例 `delayedUnlockNeedsNoFurtherGestureAndNeverRepeatsPayment` 和 `delayedFavoriteUpdatesInPlaceWithoutAnyFurtherGesture` 在付款或收藏后不再点击。模拟站点延后提供正文或收藏清单，检查原阅读会话、界面变化、一次写入及读取数。`samePeriodDespiteTicketRotationCannotBeClaimedAgain` 另检查返回同周期页面时无需打开禁用表单。设备运行结果以对应提交的报告为准。
+
 失败基线为 `809edf2`。运行 `./gradlew :shared:testAndroidHostTest --tests '*roundThree*'` 可对照五项初始失败。故障注入在 MockEngine 入口统计抛异常的 POST。`CommunityDeviceTest` 经界面触发操作，使用虚构页面和模拟传输。优化包的实际覆盖结果与证据限制见[第三轮记录](ROUND3.md)。
 
 R3-009 的两组失败基线为 `3598d49` 和 `7663ba7`。运行 `./gradlew :shared:testAndroidHostTest --tests '*ComposerTest' --tests '*OperationRecoveryTest' --tests '*RichReplyTest'` 可复查编辑器退出、同主题锚点、回执和新楼先后出现、无唯一楼及阅读位置变化。设备用例 `conflictingReceiptReturnsToTheTopicWithoutASecondGesture` 从快捷回复点一次发送，随后不再操作界面。先检查原阅读页面仍可用，再由模拟站点展示新楼，检查客户端自动定位、只提交一次。页面与回执均为虚构，不能用于推断 204 收到的响应。
