@@ -281,6 +281,35 @@ class CommunityDeviceTest {
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 
+    @Test fun pastedTopicOpensOnlyTheSpecifiedThreadWithoutPostingASearch() {
+        forum.customPage = { tid, _ ->
+            app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+                <div class=k_head_acts><a href='post.php?action=reply&tid=$tid&fid=1'>回复</a></div>
+                <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>指定主题 $tid</div></div>"""
+        }
+        val reader = open()
+        ui.onNodeWithContentDescription("搜索").performClick()
+        val input = ui.onAllNodes(hasSetTextAction())[0]
+        val url = "https://bbs.99gal.com/read.php?tid=73&sf=aBc"
+        input.performTextInput(url + "&tid=42")
+        input.performImeAction()
+        ui.onNodeWithText("打开主题").assertIsNotEnabled()
+        input.performTextReplacement(url)
+        ui.onNodeWithText("主题 73").assertExists()
+        assertTrue(forum.readRequests.isEmpty())
+        assertEquals(0, forum.submissions.get())
+        ui.onNodeWithText("打开主题").performClick()
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        ui.onNodeWithText("指定主题 73").assertIsDisplayed()
+        ui.onNodeWithContentDescription("快捷回复").assertExists()
+        assertEquals(TopicRef(73, "aBc"), reader.navigation.value.topic?.ref)
+        ui.onNodeWithContentDescription("返回").performClick()
+        ui.onNodeWithText("主题 73").assertExists()
+        assertEquals(listOf(1), forum.readRequests.toList())
+        assertEquals(0, forum.submissions.get())
+        assertTrue(reader.library.data.value.searches.isEmpty())
+    }
+
     @Test fun keyboardSearchAndPagingHaveNoDialogOrDraftAndReturnWithoutReplaying() {
         val reader = open()
         ui.onNodeWithContentDescription("搜索").performClick()
@@ -431,7 +460,11 @@ class CommunityDeviceTest {
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 
-    @Test fun delayedExternalImageReplyIsLocatedWithoutAnotherGestureOrResending() {
+    @Test fun delayedExternalImageReplyIsLocatedWithoutAnotherGestureOrResending() = delayedImageReply(false)
+
+    @Test fun delayedReplyFromSearchAlsoFollowsTheSameReadingSession() = delayedImageReply(true)
+
+    private fun delayedImageReply(fromSearch: Boolean) {
         val start = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
             <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>湖边</div></div>"""
@@ -441,6 +474,7 @@ class CommunityDeviceTest {
             <div class=k_flr_body>傍晚的树林。<br><img src='$image'></div></div>"""
         forum.customPage = { _, _ -> start }
         val reader = open()
+        if (fromSearch) ui.onNodeWithContentDescription("搜索").performClick()
         ui.runOnIdle { reader.open(forum.topic) }
         ui.waitUntil(12_000) { reader.reading.state.value.value != null }
         ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
