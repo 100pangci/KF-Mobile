@@ -233,6 +233,16 @@ internal class Library(
         unsettled.clear()
     }
 
+    suspend fun checkpointMove(row: Attempt, progress: CategoryProgress): Attempt = lock.withLock {
+        require(row.target.operation == Operation.Move && row.checkingNow)
+        val saved = row.copy(partition = progress)
+        profile.value = store.update { data ->
+            if (row !in data.attempts) throw app.kf.domain.ForumFailure(Problem.Changed)
+            data.replaceRecord(row, saved)
+        }
+        saved
+    }
+
     suspend fun resolve(results: List<app.kf.site.Resolution>) = lock.withLock {
         profile.value = store.update { original ->
             var data = original.migrateDrafts()
@@ -251,7 +261,7 @@ internal class Library(
                 if (current.copy(archived = row.archived) != row || !supplement && current.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable)) continue
                 val stopped = state == ResultState.Unverifiable || state == ResultState.Refresh
                 data = data.replaceRecord(current, current.copy(state = state, reason = reason, checkedAt = nowMillis(), evidenceId = proof,
-                    archived = current.archived || stopped, checksStopped = stopped, checkingNow = false,
+                    archived = current.archived || stopped, checksStopped = stopped, checkingNow = false, partition = null,
                     creation = row.creation.takeIf { stopped || row.origin != "1.2.1" || state == ResultState.Partial }))
             }
             data

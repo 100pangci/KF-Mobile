@@ -39,6 +39,7 @@ internal class Prepared internal constructor(
     var verifiedFavorites: CommunityPage? = null
     var moveInventory: CommunityPage? = null
     var moveBefore: String? = null
+    var moveBinding: String? = null
     var verifiedMailbox: Pair<Section, CommunityPage>? = null
     fun points(editable: Map<String, String> = defaults.extras.points): Map<String, String> {
         checkForm(defaults.draft.target.operation == Allocate && editable.keys == defaults.pointLabels.keys)

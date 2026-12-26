@@ -372,8 +372,12 @@ internal class ForumClient(
             if (page.categoryPage != id || page.categoryChoices != all.categoryChoices) throw ForumFailure(Problem.FormChanged)
             return page
         }
-        val from = all.categoryChoices.keys.single { it != to }
-        if (category(to).rows.isNotEmpty() || category(from).topicIds != setOf(topic)) throw ForumFailure(Problem.FormChanged)
+        val from = if (to != 0L) 0L else all.categoryChoices.keys.single { it != to }
+        if (category(to).rows.isNotEmpty()) throw ForumFailure(Problem.FormChanged)
+        if (category(from).topicIds != setOf(topic)) {
+            if (all.categoryChoices.size > 2) return null
+            throw ForumFailure(Problem.FormChanged)
+        }
         return binding
     }
 
@@ -536,7 +540,11 @@ internal class ForumClient(
                     }
                     val fresh = fetchForm(draft.target, uid)
                     prepared.replaceWith(fresh).also {
-                        if (op == Operation.Move) prepared.moveBefore = beforeMove(fresh, draft, uid, prepared.attemptId.orEmpty())
+                        if (op == Operation.Move) {
+                            val salt = prepared.attemptId.orEmpty()
+                            prepared.moveBefore = beforeMove(fresh, draft, uid, salt)
+                            prepared.moveBinding = fresh.moveInventory?.inventoryBinding(uid, salt, requireNotNull(draft.target.topic).id, draft.category.toLong())
+                        }
                     }
                 } catch (e: ForumFailure) {
                     if (e.problem == Problem.Expired) throw e
@@ -698,6 +706,8 @@ internal class ForumClient(
                     Operation.Move -> {
                         if (!present || category == null || favorites.categoryPage != category) return false
                         val all = communityPage(CommunityRoute(Section.Favorites))
+                        if (prepared.moveBinding != null && prepared.moveBinding != all.inventoryBinding(uid,
+                                prepared.attemptId.orEmpty(), target.topic?.id ?: return false, category)) return false
                         if (all.tabs.singleOrNull { it.second.id == category }?.first != prepared.defaults.categories[draft.category]) return false
                         val prior = prepared.moveBefore
                         if (prior != null && prior != all.singleMoveBinding(uid, prepared.attemptId.orEmpty(), target.topic?.id ?: return false, category)) return false

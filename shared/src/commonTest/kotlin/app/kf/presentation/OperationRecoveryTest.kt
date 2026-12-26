@@ -186,7 +186,7 @@ class OperationRecoveryTest {
     }
 
     @Test fun roundFourCompletePartitionSurvivesMoreThanThreeCategories() = runTest(timeout = 20.seconds) {
-        for (count in listOf(4, 6)) {
+        for (count in listOf(3, 4, 6, 7)) {
             val row = Attempt("move", Target(Operation.Move, topic = topic), origin = "1.2.1",
                 digest = moveDigest("move", 1, "类1"), state = ResultState.Checking)
             val store = Store(AccountData(1, attempts = listOf(row)))
@@ -206,9 +206,78 @@ class OperationRecoveryTest {
                     assertEquals(ResultState.Satisfied, done.operations.single().state)
                     assertTrue(engine.requestHistory.size <= 12)
                     assertEquals((0 until count).toSet(), engine.requestHistory.mapNotNull { it.url.parameters["type"]?.toInt() }.toSet())
+                    assertEquals(count - 1, engine.requestHistory.count { it.url.parameters["type"]?.let { id -> id != "1" } == true })
                 } finally { worker.cancel() }
             }
         }
+    }
+
+    @Test fun roundFourCategoryCheckpointAcrossRestartRejectsInconsistentSnapshots() = runTest {
+        fun page(type: Long?, count: Int = 6, members: List<Int> = listOf(2, 3), edit: (String) -> String = { it }) =
+            CommunityPages.parse(CommunityRoute(Section.Favorites, id = type), edit(favoritePage(count, type, members)), 71)
+        val all = page(null)
+        val binding = requireNotNull(all.inventoryBinding(71, "move", 2, 1))
+        var progress: CategoryProgress? = null
+        val calls = mutableListOf<Long>()
+        assertNull(all.continuePartition(binding, 1, page(1), false, null, { progress = it }) { id ->
+            calls += id
+            page(id).takeUnless { id == 3L }
+        })
+        val saved = Json.decodeFromString<CategoryProgress>(Json.encodeToString(requireNotNull(progress)))
+        assertEquals(2, saved.siblings)
+        assertEquals(listOf(0L, 2L, 3L), calls)
+        for (bad in listOf(all.inventoryBinding(72, "move", 2, 1), all.inventoryBinding(71, "another", 2, 1),
+            page(null, 5).inventoryBinding(71, "move", 2, 1), page(null, members = listOf(2)).inventoryBinding(71, "move", 2, 1),
+            page(null) { it.replace("类3", "改名") }.inventoryBinding(71, "move", 2, 1))) {
+            assertEquals(false, all.continuePartition(requireNotNull(bad), 1, page(1), false, saved, { fail() }) { fail() })
+        }
+        val invalid = listOf(page(3, 5), page(3) { it.replace("类3", "类2") }, page(3) { it.replace("类3", "改名") },
+            page(3) { it.replace("<form", "<div class=pages></div><form") }, page(3) { favoritePage(6, null) },
+            page(3) { favoritePage(6, 2) })
+        for (bad in invalid) assertEquals(false, all.continuePartition(binding, 1, page(1), false, saved, { fail() }) { bad })
+        for (count in listOf(1, 8)) assertEquals(false, page(null, count).continuePartition(binding, 1, page(1, count), false, null, { fail() }) { fail() })
+        assertEquals(false, all.continuePartition(binding, 1, page(1) { favoritePage(6, null) }, false, saved, { fail() }) { fail() })
+        assertEquals(true, all.continuePartition(binding, 1, page(1), false, saved, {}) { id -> calls += id; page(id) })
+        assertEquals(listOf(3L, 4L, 5L), calls.takeLast(3))
+    }
+
+    @Test fun roundFourThrottledCategoryResumesAfterRestartWithoutRepeatingCompletedSiblings() = runTest(timeout = 20.seconds) {
+        val row = Attempt("move", Target(Operation.Move, topic = topic), origin = "1.2.1",
+            digest = moveDigest("move", 1, "类1"), state = ResultState.Checking)
+        val store = Store(AccountData(1, attempts = listOf(row)))
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val calls = mutableListOf<Long?>()
+        var limits = ReadLimits()
+        repeat(2) { pass ->
+            val worker = CoroutineScope(backgroundScope.coroutineContext + Job())
+            val library = Library(worker, store) { fail() }
+            val engine = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                val id = req.url.parameters["type"]?.toLong()
+                calls += id
+                if (pass == 0 && id == 2L) respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "90"))
+                else respond(favoritePage(4, id))
+            }
+            ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71); api.limits.value = limits
+                OperationRecovery(worker, library, api, ForumRepository(worker, store, { fail() }), { false }, { fail() }) {}
+                if (pass == 0) {
+                    library.data.first { it.attempts.singleOrNull()?.let { a -> a.checks == 1 && !a.checkingNow } == true }
+                    assertEquals(1, store.records.attempts.single().partition?.siblings)
+                    limits = api.limits.value
+                    assertTrue(limits.until > api.now)
+                } else {
+                    advanceTimeBy(89_000)
+                    assertTrue(engine.requestHistory.isEmpty())
+                    val final = library.data.first { it.historyOfActions.isNotEmpty() }.historyOfActions.single()
+                    assertEquals(ResultState.Satisfied, final.state)
+                    assertEquals(2, final.checks)
+                }
+                worker.cancel()
+                store.records = Json.decodeFromString(Json.encodeToString(store.records))
+            }
+        }
+        assertEquals(listOf(null, 1L, 0L, 2L, null, 1L, 2L, 3L), calls)
     }
 
     @Test fun maskedAndUnboundRoundTwoFragmentsRemainUnknown() {

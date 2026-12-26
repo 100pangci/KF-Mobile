@@ -47,7 +47,8 @@ internal data class Attempt(val id: String, val target: Target, val creation: Dr
                             val mailCheck: MailCheck? = null, val checksStopped: Boolean = false,
                             val faces: FaceProof? = null, val allocationOwner: Long? = null,
                             val checkingNow: Boolean = false, val superseded: Boolean = false,
-                            val moveBefore: String? = null, val editOrder: Long = 0) {
+                            val moveBefore: String? = null, val editOrder: Long = 0,
+                            val moveInventory: String? = null, val partition: CategoryProgress? = null) {
     fun covers(other: Target): Boolean {
         if (target.operation != other.operation) return false
         if (target.operation == Operation.Buy) return target.topic != null && target.topic.id == other.topic?.id &&
@@ -77,6 +78,10 @@ internal data class Attempt(val id: String, val target: Target, val creation: Dr
 
     override fun toString() = "Attempt(${target.operation})"
 }
+
+/** Only IDs already observed in the authenticated inventory. No saved address is ever requested. */
+@Serializable
+internal data class CategoryProgress(val binding: String, val siblings: Int, val seen: Set<Long>)
 
 /** Separate from all evictable page data. A newer schema must never be rewritten as an empty profile. */
 @Serializable

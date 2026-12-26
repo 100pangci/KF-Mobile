@@ -10,6 +10,8 @@ import app.kf.site.matchReply
 import app.kf.site.Resolution
 import app.kf.site.ReadPermit
 import app.kf.site.verifyCategory
+import app.kf.site.continuePartition
+import app.kf.site.inventoryBinding
 import app.kf.site.topicIds
 import app.kf.site.singleMoveBinding
 import app.kf.site.faceIds
@@ -94,16 +96,31 @@ internal class OperationRecovery(
             return page
         }
         for ((category, batch) in groups) {
+            var row = batch.singleOrNull() ?: continue
+            val topic = row.target.topic?.id ?: continue
+            val inventory = all.inventoryBinding(uid ?: return, row.id, topic, category)
+            suspend fun conflict() = library.resolve(listOf(Resolution(row, ResultState.Unverifiable,
+                "收藏清单或分类证据不一致，无法确认移动结果")))
+            if (row.moveInventory != null && inventory != row.moveInventory) { conflict(); continue }
             val page = read(category) ?: return
-            val prior = batch.singleOrNull()?.moveBefore
-            if (prior != null && prior != all.singleMoveBinding(uid ?: return, batch.single().id,
-                    batch.single().target.topic?.id ?: continue, category)) continue
-            if (!all.verifyCategory(category, page, prior != null, ::read) || uid != api.viewer) continue
-            val matching = round.started.filter { row -> batch.any { it.id == row.id } && row.target.topic?.id in page.topicIds }
-            if (matching.isNotEmpty()) {
-                library.resolve(matching.map { Resolution(it, ResultState.Satisfied, "目标分类中已有该主题") })
-                matching.forEach { onMove(it.target.topic!!.id, category, all) }
+            val prior = row.moveBefore
+            if (prior != null && prior != all.singleMoveBinding(uid, row.id, topic, category)) continue
+            if (topic !in page.topicIds) {
+                if (row.partition != null) conflict()
+                continue
             }
+            val verified = if (row.partition != null || all.categoryChoices.size > 3 && (page.activeCategory == null || prior != null)) {
+                if (inventory == null || all.categoryChoices.size !in 4..7) { conflict(); continue }
+                all.continuePartition(inventory, category, page, prior != null, row.partition,
+                    { progress -> row = library.checkpointMove(row, progress) }, ::read)
+            } else all.verifyCategory(category, page, prior != null, ::read)
+            if (uid != api.viewer) return
+            if (verified != true) {
+                if (verified == false && row.partition != null) conflict()
+                continue
+            }
+            library.resolve(listOf(Resolution(row, ResultState.Satisfied, "目标分类中已有该主题")))
+            if (library.data.value.historyOfActions.any { it.id == row.id && it.state == ResultState.Satisfied }) onMove(topic, category, all)
         }
     }
 
