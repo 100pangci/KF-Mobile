@@ -3,6 +3,7 @@ package app.kf.site
 import app.kf.data.Attempt
 import app.kf.data.ResultState
 import app.kf.data.evidenceId
+import app.kf.data.ownsProof
 import app.kf.domain.*
 
 /** Never take a request URL from a saved action or a redirect. Only ordinary read.php pages qualify. */
@@ -50,7 +51,7 @@ internal fun Attempt.faceMap(cache: Pair<String, Map<Int, String>>? = null): Map
 }
 
 internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Long, html: String,
-                          cache: Pair<String, Map<Int, String>>? = null): List<Resolution> {
+                          cache: Pair<String, Map<Int, String>>? = null, contenders: List<Attempt> = rows): List<Resolution> {
     val key = page.source ?: return emptyList()
     val candidates = rows.mapNotNull { row ->
         if (row.readKey()?.cacheKey != key.cacheKey) return@mapNotNull null
@@ -66,14 +67,40 @@ internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Lon
             if (row.checksStopped || draft.files > 0 || page.matchEdit(draft, uid, row.faceMap(cache)) == null) return@mapNotNull null
             return@mapNotNull Resolution(row, ResultState.Satisfied, "本人原楼当前正文符合编辑内容")
         }
-        matchReply(row, listOf(page), uid, cache)
+        matchReply(row, listOf(page), uid, cache, contenders)
     }
     val counts = candidates.groupingBy { it.proof }.eachCount()
     return candidates.filter { it.proof == null || counts[it.proof] == 1 }
 }
 
+// A saved byte digest can tell two local intents apart, but says nothing about a remote thumbnail.
+// Exclude competing claims per candidate, before counting unique posts, even for archived rows.
+private fun MatchedPost.belongsTo(row: Attempt, check: ReplyCheck, contenders: List<Attempt>,
+                                  cache: Pair<String, Map<Int, String>>?): Boolean {
+    val pid = post.id as? PostId.Reply ?: return false
+    val proof = link.evidenceId() ?: return false
+    if (row.evidenceId != null && row.evidenceId != proof) return false
+    val bound = check.expected == pid || check.issued.isNotEmpty() && body.bound
+    for (other in contenders) {
+        if (other.id == row.id || other.target.operation !in setOf(Operation.Reply, Operation.Quote) ||
+            other.target.topic?.id != check.page.topic.id || other.state in setOf(ResultState.NotSent, ResultState.Rejected, ResultState.Prepared)) continue
+        if (other.ownsProof(proof)) return false
+        if (other.evidenceId != null) continue
+        val prior = other.replyCheck
+        if (prior != null && (prior.viewer != check.viewer || prior.expected != null && prior.expected != pid ||
+                ((prior.last as? PostId.Reply)?.id ?: 0) >= pid.id)) continue
+        if (prior?.expected == pid) return false
+        val draft = other.creation
+        val comparable = if (draft != null && prior != null) post.matchBody(draft, other.faceMap(cache), prior.extensions, prior.issued) else null
+        if (comparable?.bound == true && !prior?.issued.isNullOrEmpty()) return false
+        if (!bound && (comparable != null || draft != null && (prior == null || other.faces == null) &&
+                draft.submittedBody().trim() == row.creation?.submittedBody()?.trim())) return false
+    }
+    return true
+}
+
 internal fun matchReply(row: Attempt, pages: List<ForumPage.Reading>, uid: Long,
-                        cache: Pair<String, Map<Int, String>>? = null): Resolution? {
+                        cache: Pair<String, Map<Int, String>>? = null, contenders: List<Attempt> = emptyList()): Resolution? {
     val check = row.replyCheck ?: return null
     val draft = row.creation?.takeIf { it.target == row.target } ?: return null
     val first = pages.firstOrNull() ?: return null
@@ -88,9 +115,12 @@ internal fun matchReply(row: Attempt, pages: List<ForumPage.Reading>, uid: Long,
     if (check.expected == null && (first.posts.count { it.id == check.last } != 1 || pages.last().next != null ||
             pages.any { page -> page.links.any { it.page > key.page + pages.lastIndex } })) return null
     val high = (check.last as? PostId.Reply)?.id ?: 0L
-    val match = pages.uniquePost(draft, uid, check.expected, high, row.faceMap(cache), check.extensions, check.issued) ?: return null
+    val match = pages.uniquePost(draft, uid, check.expected, high, row.faceMap(cache), check.extensions, check.issued) {
+        it.belongsTo(row, check, contenders, cache)
+    } ?: return null
     if (check.requireNext && match.page === first) return null
     val partial = match.partial(draft.files, row.packet)
+    if (row.state == ResultState.Partial && partial != null && row.evidenceId != null) return null
     return Resolution(row, if (partial == null) ResultState.Completed else ResultState.Partial,
         partial ?: "原楼边界之后找到唯一匹配的本人回复", match.link.evidenceId(), match)
 }

@@ -1,6 +1,7 @@
 package app.kf.site
 
 import app.kf.data.Evidence
+import app.kf.data.Attempt
 import app.kf.data.evidence
 import app.kf.domain.ForumFailure
 import app.kf.domain.ForumPage
@@ -85,6 +86,7 @@ internal class ForumClient(
     private val prices = linkedMapOf<Target, Prepared>()
     private var blockedUntil = TimeSource.Monotonic.markNow()
     internal var recoveryRows: () -> List<app.kf.data.Attempt> = { emptyList() }
+    internal var publicationRows: () -> List<Attempt> = { recoveryRows() }
     internal var observedReading: suspend (List<Resolution>) -> Unit = {}
     internal val limits get() = session.limits
     internal val now get() = session.now
@@ -308,7 +310,7 @@ internal class ForumClient(
                 }
                 val uid = verifiedOwner
                 if (result is ForumPage.Reading && uid != null && uid == owner) {
-                    matches = matchReading(recoveryRows(), result, uid, html, icons)
+                    matches = matchReading(recoveryRows(), result, uid, html, icons, publicationRows())
                 } else if (automatic) throw ForumFailure(Problem.Changed)
                 result
             }
@@ -440,14 +442,14 @@ internal class ForumClient(
             extras.uploads.map { it.extension }, prepared.attachmentIds, smileRoot)
     }
 
-    suspend fun checkReply(draft: Draft, check: ReplyCheck, proof: FaceProof? = null): MatchedPost? = withContext(Dispatchers.Default) {
+    suspend fun checkReply(draft: Draft, check: ReplyCheck, proof: FaceProof? = null, id: String? = null): MatchedPost? = withContext(Dispatchers.Default) {
         access.withLock {
             if (owner != check.viewer) throw ForumFailure(Problem.UnknownOwner)
-            findReply(draft, check, proof)
+            findReply(draft, check, proof, id)
         }
     }
 
-    private suspend fun findReply(draft: Draft, check: ReplyCheck, proof: FaceProof?): MatchedPost? {
+    private suspend fun findReply(draft: Draft, check: ReplyCheck, proof: FaceProof?, id: String?): MatchedPost? {
         val target = draft.target
         val key = check.page
         val uid = check.viewer
@@ -473,8 +475,8 @@ internal class ForumClient(
         }
         val faces = proof?.validated(check.smileRoot) ?: check.smileRoot?.let { faceTable(it) { checkAutomatic(uid) } }.orEmpty()
         if (owner != uid) throw ForumFailure(Problem.Expired)
-        val match = pages.uniquePost(draft, uid, check.expected, high, faces, check.extensions, check.issued) ?: return null
-        return match.takeUnless { check.requireNext && it.page === first }
+        val row = Attempt(id.orEmpty(), target, draft, replyCheck = check, faces = proof)
+        return matchReply(row, pages, uid, check.smileRoot?.let { it to faces }, publicationRows())?.reply
     }
 
     suspend fun submit(prepared: Prepared, draft: Draft, extras: Extras,
@@ -619,7 +621,7 @@ internal class ForumClient(
                 val smileRoot = prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", ignoreCase = true) }
                 val match = if (before != null) {
                     val check = prepared.replyCheck ?: return false
-                    findReply(draft, check, prepared.faces)
+                    findReply(draft, check, prepared.faces, prepared.attemptId)
                 } else {
                     val key = returned?.page ?: if (op == Operation.Edit && target.topic != null)
                         PageKey.Read(target.topic, target.page) else return false

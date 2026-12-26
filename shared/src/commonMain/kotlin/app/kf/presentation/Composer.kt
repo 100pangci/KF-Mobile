@@ -40,6 +40,7 @@ internal class Composer(
     private val checked = mutableSetOf<String>()
 
     init {
+        client?.publicationRows = { library.data.value.operations }
         scope.launch {
             library.data.collect { data ->
                 val active = current.value ?: return@collect
@@ -241,7 +242,7 @@ internal class Composer(
         val token = ++generation
         loading = scope.launch {
             try {
-                val reply = if (purchase) null else client.checkReply(requireNotNull(attempt.creation), requireNotNull(attempt.replyCheck), attempt.faces)
+                val reply = if (purchase) null else client.checkReply(requireNotNull(attempt.creation), requireNotNull(attempt.replyCheck), attempt.faces, attempt.id)
                 val page = if (purchase) client.checkPurchase(target, attempt.price) else reply?.page
                 if (token != generation) return@launch
                 if (page == null) { current.value = idle.copy(replyNotFound = !purchase); return@launch }
@@ -304,6 +305,7 @@ internal class Composer(
         current.value = active.copy(sending = true, issue = null)
         scope.launch {
             val id = Uuid.random().toString()
+            form.attemptId = id
             var attempt = Attempt(id, target, active.draft.takeIf { target.operation.writing },
                 price = form.defaults.price, packet = active.extras.packet.isNotBlank(), origin = "1.2.1",
                 createdAt = nowMillis(), digest = active.draft.intentDigest(active.extras, id))

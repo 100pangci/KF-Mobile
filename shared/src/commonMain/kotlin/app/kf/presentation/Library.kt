@@ -186,10 +186,11 @@ internal class Library(
         profile.value = store.update { original ->
             var data = original.migrateDrafts()
             for ((row, state, reason, proof) in results) {
-                if (proof != null && (results.count { it.proof == proof } != 1 || data.historyOfActions.any { it.ownsProof(proof) })) continue
+                if (proof != null && (results.count { it.proof == proof } != 1 || data.historyOfActions.any { it.id != row.id && it.ownsProof(proof) })) continue
                 val current = data.operations.singleOrNull { it.id == row.id } ?: continue
                 if (current.target.operation == Operation.Edit && current.checksStopped) continue
-                if (current.copy(archived = row.archived) != row || current.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable)) continue
+                val supplement = current.state == ResultState.Partial && proof != null && (current.evidenceId == null || current.evidenceId == proof)
+                if (current.copy(archived = row.archived) != row || !supplement && current.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable)) continue
                 val stopped = state == ResultState.Unverifiable || state == ResultState.Refresh
                 data = data.replaceRecord(current, current.copy(state = state, reason = reason, checkedAt = nowMillis(), evidenceId = proof,
                     archived = current.archived || stopped, checksStopped = stopped,

@@ -53,7 +53,8 @@ internal class OperationRecovery(
 
     init {
         api.recoveryRows = { library.data.value.operations.filter { it.state in setOf(ResultState.Checking,
-            ResultState.Refresh, ResultState.Unverifiable) } }
+            ResultState.Refresh, ResultState.Unverifiable) || it.state == ResultState.Partial && it.replyCheck != null } }
+        api.publicationRows = { library.data.value.operations }
         api.observedReading = { results ->
             if (scope.isActive && uid == api.viewer) resolveReading(results)
         }
@@ -186,7 +187,7 @@ internal class OperationRecovery(
                             } == true }) {
                             val last = api.recoverReading(next, ::reserve)
                             if (uid != api.viewer) return@launch
-                            val matches = api.recoveryRows().mapNotNull { matchReply(it, listOf(page, last), uid, table) }
+                            val matches = api.recoveryRows().mapNotNull { matchReply(it, listOf(page, last), uid, table, api.publicationRows()) }
                             if (matches.isNotEmpty()) {
                                 resolveReading(matches)
                                 if (matches.any { result -> library.data.value.historyOfActions.any { it.id == result.row.id } }) {

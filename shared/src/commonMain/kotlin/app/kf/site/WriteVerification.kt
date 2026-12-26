@@ -122,7 +122,7 @@ private class Semantics {
     }
 }
 
-internal data class BodyMatch(val attachments: Int)
+internal data class BodyMatch(val attachments: Int, val bound: Boolean)
 
 internal fun ForumPage.Reading.matchEdit(draft: Draft, uid: Long, faces: Map<Int, String>,
                                         extensions: List<String> = emptyList(), issued: List<Long> = emptyList()): MatchedPost? {
@@ -142,6 +142,7 @@ internal class MatchedPost(val page: ForumPage.Reading, val post: Post, val body
     fun partial(files: Int, packet: Boolean = false): String? {
         val notes = buildList {
             if (body.attachments != files) add("仅找到 ${body.attachments} / $files 个附件")
+            else if (!body.bound) add("附件数量一致，但缺少本次上传的对应编号")
             if (packet) add("红包是否发放尚不确定")
         }
         return if (notes.isEmpty()) null else "正文已发表，" + notes.joinToString("，") + "。请勿重复发送"
@@ -152,6 +153,7 @@ internal class MatchedPost(val page: ForumPage.Reading, val post: Post, val body
 internal fun List<ForumPage.Reading>.uniquePost(
     draft: Draft, uid: Long, expected: PostId?, after: Long?, faces: Map<Int, String>,
     extensions: List<String> = emptyList(), issued: List<Long> = emptyList(),
+    belongs: (MatchedPost) -> Boolean = { true },
 ): MatchedPost? = flatMap { page ->
     page.posts.mapNotNull { candidate ->
         val id = candidate.id ?: return@mapNotNull null
@@ -159,7 +161,7 @@ internal fun List<ForumPage.Reading>.uniquePost(
             draft.target.operation == Operation.Edit && id != draft.target.post ||
             after != null && (id !is PostId.Reply || id.id <= after)) return@mapNotNull null
         val match = candidate.matchBody(draft, faces, extensions, issued) ?: return@mapNotNull null
-        MatchedPost(page, candidate, match)
+        MatchedPost(page, candidate, match).takeIf(belongs)
     }
 }.singleOrNull()
 
@@ -243,7 +245,8 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
         if (depth == 0 && piece.kind in setOf("text", "image", "face", "code") || depth == 0 && piece.kind == "upload" && issued.isNotEmpty()) independent = true
         position++
     }
-    return BodyMatch(matched.size).takeIf { independent && position == actual.size && depth == 0 }
+    return BodyMatch(matched.size, issued.size == draft.files && matched.size == draft.files)
+        .takeIf { independent && position == actual.size && depth == 0 }
 }
 
 internal fun Post.matchesBody(draft: Draft, faces: Map<Int, String>) = matchBody(draft, faces)?.attachments == draft.files
