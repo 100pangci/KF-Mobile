@@ -21,6 +21,52 @@ import kotlin.test.*
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
+    @Test fun maskedAndUnboundRoundTwoFragmentsRemainUnknown() {
+        val fragments = mapOf(
+            Operation.Claim to "领取成功，请明天??",
+            Operation.Transfer to "??转给{目标}{额}贡献",
+            Operation.Promote to "<span style='color:red'>12</span>",
+            Operation.NameColor to "等级颜色修改??",
+            Operation.Battle to "<table><tr><td>生命值 10 伤害 1</td><td>胜利</td></tr></table>",
+            Operation.Aura to "<span>随机 9，原有 8，??</span>",
+            Operation.Allocate to "属性分配??",
+            Operation.Equip to "装备完毕<br>请刷新",
+            Operation.Buy to "操作完成",
+            Operation.Mail to "操作完成",
+        )
+        for ((op, fragment) in fragments) {
+            for (body in listOf(fragment, viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>$fragment</div></div>",
+                "<script>$fragment</script>", "<blockquote>$fragment</blockquote>", "$fragment 失败")) {
+                assertEquals(Receipt.Unknown, WriteForms.receipt(op, body, 71), op.name)
+            }
+        }
+    }
+
+    @Test fun lostFavoriteInventoriesCannotLoopOrConsumeAnotherMovesLastRead() = runTest {
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val rows = listOf("0", "5").map { id ->
+            val draft = Draft(Target(Operation.Move, topic = topic), category = id)
+            Attempt(id, draft.target, origin = "1.2.1", digest = draft.intentDigest(Extras(), id), checks = 2, state = ResultState.Checking)
+        }
+        val store = Store(AccountData(1, attempts = rows))
+        val library = Library(backgroundScope, store) { fail() }
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals("/profile.php", req.url.encodedPath)
+            assertNull(req.url.parameters["type"])
+            respond("", HttpStatusCode.ServiceUnavailable)
+        }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            val first = library.data.first { it.attempts.any { row -> row.archived } }
+            assertEquals(rows.last(), first.attempts.last())
+            library.data.first { it.attempts.all { row -> row.archived } }
+            assertEquals(2, engine.requestHistory.size)
+            assertTrue(store.records.attempts.all { it.checks == 3 && !it.checkingNow })
+        }
+    }
+
     @Test fun storageRecoverySettlesOnlyOrphansAndPreservesTheDispatchDecision() = runTest {
         for (sent in listOf(false, true)) {
             val row = old.copy(origin = "1.2.1", checks = 2, state = ResultState.Checking)

@@ -39,7 +39,7 @@ private fun Element.ticket(path: String): Url? = attr("href").route(path)?.takeI
 // Deliberately narrow. No reset time is known from R2, so an HTTP date or changed ticket is insufficient.
 private fun Element.rewardPeriod(owner: Long): RewardPeriod? {
     val label = closest("td")?.select(".gro_divlv")?.singleOrNull() ?: return null
-    if (label.invisible() || label.children().isNotEmpty()) return null
+    if (label.invisible() || label.parents().any { it.invisible() } || label.children().isNotEmpty() || label.parent() !== parent()) return null
     val day = Regex("""每日奖励（领取周期：([0-9]{4}-[0-9]{2}-[0-9]{2})）""").matchEntire(label.text())?.groupValues?.get(1) ?: return null
     val (year, month, date) = day.split('-').map(String::toInt)
     if (year < 2000 || month !in 1..12) return null
@@ -54,6 +54,8 @@ private fun Document.rewardLinks() = select(".dcol table a[href]").mapNotNull { 
     val target = when (url.parameters["ok"]) {
         "3" -> Target(Claim, rewardPeriod = ForumParser.owner(this)?.let { link.rewardPeriod(it) }).takeIf {
             url.only("ok", "safeid") && link.text().startsWith("你可以领取") && "KFB" in link.text() &&
+                link.select("*").none { child -> child.invisible() } &&
+                link.closest("td")?.text()?.let { text -> !Regex("已领取|已领过|不可领取|尚未|不能领取|领取失败|明天|冷却|已过期").containsMatchIn(text) } == true &&
                 link.closest(".k_flr,blockquote,aside,.k_msg_read_body") == null && selectFirst(".error,.k_error,.k_msgbox,[role=alert]") == null
         }
         "2" -> Target(NameColor, item = url.number("color")).takeIf {
@@ -68,7 +70,9 @@ internal fun growthPage(doc: Document): CommunityPage {
     val root = doc.select(".dcol").singleOrNull { it.selectFirst(".gro_divlv,.gro_divhui") != null } ?: ForumParser.fail(doc)
     val stats = root.children().firstOrNull { it.tagName() == "div" }?.children() ?: ForumParser.fail(doc)
     val rows = root.select(".gro_divlv,.gro_divhui").map { Entry(it.text()) }.toMutableList()
-    for ((target, link) in doc.rewardLinks()) {
+    val rewards = doc.rewardLinks()
+    for ((target, link) in rewards) {
+        if (target.operation == Claim && rewards.count { it.first.operation == Claim } != 1) continue
         if (target.operation == Claim) rows.add(0, Entry(link.text().removeSuffix("请点击这里").trimEnd(), actions = listOf(target)))
         else {
             val color = link.rewardColor() ?: continue

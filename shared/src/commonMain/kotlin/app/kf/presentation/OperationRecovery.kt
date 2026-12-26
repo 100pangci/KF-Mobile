@@ -84,7 +84,7 @@ internal class OperationRecovery(
             pages[category]?.let { return it }
             if (uid != api.viewer || busy() || remaining == 0 || api.automaticPaused) return null
             val page = api.community(CommunityRoute(Section.Favorites, id = category), automatic = true,
-                reserve = round.permit(groups[category].orEmpty()))
+                reserve = round.permit(emptyList()))
             if (uid != api.viewer) return null
             pages[category] = page
             return page
@@ -182,7 +182,11 @@ internal class OperationRecovery(
                 val favorite = first.target.operation.evidence == Evidence.Membership
                 val tracking = first.target.operation == Operation.Mail
                 val allocation = first.target.operation == Operation.Allocate
+                // At most one move per full inventory. The first GET is necessary even to
+                // reconstruct its category. Charge it once, including a lost inventory response.
+                val move = if (favorite) pending.firstOrNull { it.nextAt <= api.now && it.target.operation == Operation.Move } else null
                 val batch = pending.filter { row -> row.nextAt <= api.now && when {
+                    favorite && row.target.operation == Operation.Move -> row == move
                     favorite -> row.target.operation.evidence == Evidence.Membership
                     tracking -> row.target.operation == Operation.Mail
                     allocation -> row.target.operation == Operation.Allocate
@@ -191,7 +195,7 @@ internal class OperationRecovery(
                 } }.ifEmpty { listOf(first) }
                 val round = Round()
                 val reserved = round.started
-                val permit = round.permit(batch.filterNot { it.target.operation == Operation.Move })
+                val permit = round.permit(batch)
                 try {
                     if (allocation) {
                         val page = api.community(CommunityRoute(Section.Game), automatic = true, reserve = permit)
@@ -206,11 +210,11 @@ internal class OperationRecovery(
                         val page = api.community(CommunityRoute(Section.Tracking), automatic = true, reserve = permit)
                         if (uid == api.viewer) library.resolve(matchTracking(api.recoveryRows(), page, uid))
                     } else if (favorite) {
-                        if (remaining < 2 && batch.any { it.target.operation == Operation.Move }) { remaining = 0; refillAt = api.now + 300_000; continue }
+                        if (remaining < 4 && move != null) { remaining = 0; refillAt = api.now + 300_000; continue }
                         val page = api.community(CommunityRoute(Section.Favorites), automatic = true, reserve = permit)
                         if (uid != api.viewer) return@launch
                         library.syncBookmarks(page.rows.mapNotNull { it.topic }, page.complete)
-                        resolveCategories(reserved + batch.filter { it.target.operation == Operation.Move }, page, round)
+                        resolveCategories(reserved, page, round)
                     } else if (key != null) {
                         val root = batch.firstNotNullOfOrNull { row ->
                             row.replyCheck?.smileRoot?.takeIf { row.faces == null && row.creation?.faceIds()?.isNotEmpty() == true }

@@ -37,6 +37,24 @@ internal val auraExample = gameMenu + """<table class=kf_fw_ig1><tr><td>光环�
     <tr><td><a href='kf_fw_ig_halo.php?do=buy&id=11&safeid=example'>花费[0.1贡献]随机一次战力光环</a></td></tr></table>"""
 
 class ActivityTest {
+    @Test fun conflictingOrHiddenRewardControlsCannotEstablishNewEligibility() {
+        val page = growthExample.replace("每日奖励", "每日奖励（领取周期：2026-12-27）")
+        fun actions(html: String) = CommunityPages.parse(CommunityRoute(Section.Growth), html, 71).rows.flatMap { it.actions }
+            .filter { it.operation == Operation.Claim }
+        val claim = actions(page).single()
+        assertEquals(RewardPeriod(71, "2026-12-27"), claim.rewardPeriod)
+        val link = page.substringAfter("</div><a href=").substringBefore("</a>")
+        for (bad in listOf(page.replaceFirst("<a href='kf_", "<a hidden href='kf_"),
+            page.replace("请点击这里", "请点击这里<span hidden>无效</span>"),
+            page.replace("请点击这里", "请点击这里，已领取"), page.replace("请点击这里</a>", "请点击这里</a><a href=$link</a>"),
+            page.replace("<div class=dcol", "<div class=error>异常</div><div class=dcol"))) {
+            assertTrue(actions(bad).isEmpty())
+            assertFailsWith<ForumFailure> { prepare(claim, bad) }
+        }
+        assertFailsWith<ForumFailure> { prepare(claim, page.replace("uid=71", "uid=72")) }
+        assertFailsWith<ForumFailure> { prepare(claim, page.replace("class=gro_divlv", "hidden class=gro_divlv")) }
+    }
+
     @Test fun colorSelectionBindsTheCellBackgroundAndRejectsAmbiguousSwatches() {
         val option = Target(Operation.NameColor, item = 2)
         val html = growthExample.replace("等级颜色</td></tr><tr><td>", "等级颜色</td></tr><tr><td style='background-color:#009CFF;'>")

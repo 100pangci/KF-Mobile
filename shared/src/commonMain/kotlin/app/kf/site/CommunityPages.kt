@@ -239,15 +239,19 @@ internal object CommunityPages {
         val allItems = selectedTabs.isEmpty() || selected != null && "type" !in selected.parameters
         val intact = route.section == Favorites && total == rows.size &&
             root.selectFirst(".pages,.k_fav_pages") == null && root.select("table.k_fav_tbl").size == 1 &&
-            doc.selectFirst(".error,.k_error,.k_msgbox,[role=alert]") == null &&
+            doc.selectFirst(".error,.k_error,.k_msgbox,[role=alert],.k_flr_body,.k_msg_read_body") == null &&
+            !root.invisible() && root.parents().none { it.invisible() } &&
             rows.distinctBy { it.topic?.ref?.id }.size == rows.size && root.select(rowSelector).size == rows.size &&
             root.select(rowSelector).zip(rows).all { (row, entry) ->
-                row.select("input[name]").singleOrNull { it.attr("name") == "delid[]" }?.attr("value") == entry.topic?.ref?.id?.toString()
+                row.select(titleSelector).size == 1 && !row.invisible() && row.parents().none { it.invisible() } &&
+                    row.closest("table.k_fav_tbl") != null && row.select("input[name]").singleOrNull { it.attr("name") == "delid[]" }
+                        ?.takeUnless { it.hasAttr("disabled") }?.attr("value") == entry.topic?.ref?.id?.toString()
             }
         val tabs = tabs(doc, route)
         val links = tabs.mapNotNull { (label, tab) -> tab.id?.let { it to label } }
+        val anchors = root.select(".k_fav_cate a[href]")
         val distinct = links.map { it.first }.distinct().size == links.size && links.map { it.second }.distinct().size == links.size &&
-            root.select(".k_fav_cate a[href]").size == tabs.size
+            anchors.size == tabs.size && anchors.all { !it.invisible() && it.parents().none { p -> p.invisible() } && it.text().isNotBlank() }
         val options = root.select("form select[name=type]").singleOrNull { !it.hasAttr("disabled") }
             ?.select("option[value]")?.filterNot { it.hasAttr("disabled") }?.mapNotNull { option ->
                 option.attr("value").toLongOrNull()?.takeIf { it >= 0 }?.let { it to option.text() }
