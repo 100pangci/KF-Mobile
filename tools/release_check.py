@@ -105,7 +105,9 @@ def smoke(args):
         return run('adb', '-s', args.serial, *cmd)
 
     def find(label, tap=False):
-        for _ in range(6):
+        # A cold, freshly provisioned AVD may return several empty hierarchies in quick succession.
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
             xml = adb('exec-out', 'uiautomator', 'dump', '/dev/tty')
             if '</hierarchy>' not in xml:
                 time.sleep(1)
@@ -117,6 +119,7 @@ def smoke(args):
                         x, y, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
                         adb('shell', 'input', 'tap', str((x + right) // 2), str((y + bottom) // 2))
                     return
+            time.sleep(0.5)
         raise ValueError('Offline fixture did not show ' + label)
 
     if adb('shell', 'getprop', 'ro.kernel.qemu') != '1' or 'package:' + PACKAGE in adb('shell', 'pm', 'list', 'packages').splitlines():
@@ -150,7 +153,10 @@ def smoke(args):
             if 'Success' not in adb('install', '-r', signed):
                 raise ValueError('Installation failed')
             if label == 'seed':
-                adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/app.kf.bench.BenchActivity')
+                started = adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/app.kf.bench.BenchActivity')
+                if 'Status: ok' not in started:
+                    raise ValueError('Offline fixture failed to start')
+                find('社区动态')
                 find('山间游记 1', tap=True)
                 find('旅途记录 1 · 段落 0')
                 find('收藏到本机', tap=True)
