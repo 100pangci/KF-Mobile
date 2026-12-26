@@ -16,6 +16,36 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
+    @Test fun roundFourPendingMoveCannotBeDispatchedAgainFromAFreshEditor() = runTest {
+        val target = Target(Operation.Move, topic = TopicRef(2, "abc"))
+        for (legacy in listOf(false, true)) {
+            val move = Draft(target, category = "5")
+            val old = Attempt("pending", target, origin = "1.2.1", state = ResultState.Unverifiable, archived = true,
+                digest = if (legacy) move.intentDigest(Extras(), "pending") else moveDigest("pending", 5, "摄影"))
+            val store = Store().apply { records = AccountData(1, attempts = listOf(old)) }
+            val html = viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 1 篇</div><div class=k_fav_cate>
+                <a href='profile.php?action=favor&type=5'>摄影</a></div>
+                <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>
+                <tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=2&sf=abc'>星空</a></td>
+                <td><input name='delid[]' value=2></td></tr></table>
+                <input type=radio name=job value=change><select name=type><option value=5>摄影</option></select></form></div>"""
+            val engine = MockEngine { respond(html) }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val composer = backgroundScope.editor(store, api)
+                composer.open(target)
+                assertEquals("摄影", composer.ready().defaults?.categories?.get("5"))
+                composer.edit(move)
+                composer.send(); composer.send()
+                composer.state.first { it?.sending != true }
+                assertEquals(0, engine.requestHistory.count { it.method == HttpMethod.Post })
+                assertEquals(1, engine.requestHistory.size)
+                assertEquals(HttpMethod.Get, engine.requestHistory.single().method)
+                assertEquals(listOf(old), store.records.operations)
+            }
+        }
+    }
+
     @Test fun roundFourFinalCheckReportsOnceWithoutOverwritingAnotherNotice() = runTest {
         val store = Store()
         val a = Attempt("a", target, note, origin = "1.2.1", state = ResultState.Checking, submittedAt = 1,
