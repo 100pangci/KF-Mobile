@@ -46,6 +46,7 @@ class ForumModel internal constructor(
     private val current = MutableStateFlow<AppState>(AppState.Starting)
     internal val state = current.asStateFlow()
     private var account: Account? = null
+    private var disconnected = false
     private var interrupted: SessionCleanup? = null
 
     init {
@@ -191,6 +192,7 @@ class ForumModel internal constructor(
 
     private fun activate(next: Account, warning: Problem? = null) {
         account = next
+        next.client.disconnected.value = disconnected
         val reader = Reader(next.active, next.repository, next.records, next.namespace, next.client) {
             if (account === next) logout(Problem.Expired)
         }
@@ -199,7 +201,13 @@ class ForumModel internal constructor(
     }
 
     fun onConnected() {
+        disconnected = false
         (current.value as? AppState.Active)?.reader?.recoverOfflinePages()
+    }
+
+    fun onDisconnected() {
+        disconnected = true
+        account?.client?.disconnected?.value = true
     }
 
     fun onBackground() {

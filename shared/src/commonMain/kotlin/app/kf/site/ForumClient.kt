@@ -98,6 +98,9 @@ internal class ForumClient(
     internal val cooldown get() = limits.value.delayAt(now)
     internal var limitsUnavailable = false
     internal val automaticPaused get() = limitsUnavailable || limits.value.challenge || cooldown > 0
+    // Connectivity is a platform observation. A failed HTTP exchange alone cannot establish it.
+    internal val disconnected = kotlinx.coroutines.flow.MutableStateFlow(false)
+    internal val transportRetryAt = kotlinx.coroutines.flow.MutableStateFlow(0L)
 
     private suspend fun checkAutomatic(uid: Long?) {
         currentCoroutineContext().ensureActive()
@@ -249,6 +252,7 @@ internal class ForumClient(
                 }
             } else route.address()
             val result = request(address, reserve = reserve, automatic = automatic) { CommunityPages.parse(route, it, uid) }
+            if (uid == owner && !automaticPaused) transportRetryAt.value = 0
             saveSession()
             result
         }
@@ -321,6 +325,7 @@ internal class ForumClient(
                 } else if (automatic) throw ForumFailure(Problem.Changed)
                 result
             }
+            if (verifiedOwner != null && verifiedOwner == owner && !automaticPaused) transportRetryAt.value = 0
             saveSession()
             if (key is PageKey.Read && page is ForumPage.Reading && !page.title.isNullOrBlank() && verifiedOwner != null && verifiedOwner == owner) {
                 for (post in page.posts) {
@@ -753,9 +758,16 @@ internal class ForumClient(
         else session.markDispatch()
         if (automatic || reserve != null) checkAutomatic(issuingOwner)
         if (reserve != null) {
+            if (disconnected.value) throw ForumFailure(Problem.Offline)
             reserve.reserve()
             // A durable reservation may suspend across sign-out, cancellation or a new restriction.
             checkAutomatic(issuingOwner)
+            if (disconnected.value) throw ForumFailure(Problem.Offline)
+        }
+        suspend fun transportFailure(): Nothing {
+            currentCoroutineContext().ensureActive()
+            if (reserve != null && issuingOwner == owner) transportRetryAt.value = now + 30_000
+            throw ForumFailure(Problem.Offline)
         }
         val response = try {
             measure(RequestPhase.Network) {
@@ -774,8 +786,7 @@ internal class ForumClient(
                 }
             }
         } catch (e: IOException) {
-            currentCoroutineContext().ensureActive()
-            throw ForumFailure(Problem.Offline)
+            transportFailure()
         }
         if (issuingOwner != owner) throw ForumFailure(Problem.UnknownOwner)
         val retry = response.headers[HttpHeaders.RetryAfter]
@@ -800,8 +811,7 @@ internal class ForumClient(
         }
         // A rejected page must not mutate even the in-memory credentials used by the next request.
         val html = try { measure(RequestPhase.Network) { response.bodyAsText() } } catch (e: IOException) {
-            currentCoroutineContext().ensureActive()
-            throw ForumFailure(Problem.Offline)
+            transportFailure()
         }
         val result = try { measure(RequestPhase.Parse) { parse(html) } } catch (e: ForumFailure) {
             if (e.problem == Problem.Verification) restrict(limits.value.copy(challenge = true))

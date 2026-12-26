@@ -22,8 +22,57 @@ import kotlin.time.Duration.Companion.seconds
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
-    @Test fun roundFourSameWifiResetRecoversWithoutAConnectivityEvent() = runTest(timeout = 12.seconds) {
+    @Test fun roundFourLostNetworkAndRepeatedResetsCannotResetTheBudget() = runTest(timeout = 15.seconds) {
         val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val row = old.copy(origin = "1.2.1", state = ResultState.Checking)
+        val store = Store(AccountData(1, attempts = listOf(row)))
+        val library = Library(backgroundScope, store) { fail() }
+        val calls = mutableListOf<Long>()
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals("/read.php", req.url.encodedPath)
+            calls += testScheduler.currentTime
+            throw kotlinx.io.IOException("reset")
+        }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            api.disconnected.value = true
+            val worker = OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            advanceTimeBy(120_000)
+            assertTrue(calls.isEmpty())
+            repeat(10) { worker.connected() }
+            library.data.first { it.attempts.singleOrNull()?.let { a -> a.checks == 1 && !a.checkingNow } == true }
+            assertTrue(api.transportRetryAt.value > api.now)
+            repeat(10) { worker.connected() }
+            val done = library.data.first { it.attempts.singleOrNull()?.archived == true }.attempts.single()
+            repeat(10) { worker.connected() }
+            advanceTimeBy(600_000)
+            assertEquals(3, calls.size)
+            assertTrue(calls[1] - calls[0] >= 30_000 && calls[2] - calls[1] >= 300_000)
+            assertEquals(ResultState.Unverifiable, done.state)
+            assertTrue(done.blocks(reply))
+        }
+    }
+
+    @Test fun roundFourAuthenticatedReadLiftsOnlyTheTransportPause() = runTest {
+        val engine = MockEngine { respond(viewerMenu + Samples.Home) }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            api.transportRetryAt.value = api.now + 30_000
+            api.limits.value = ReadLimits(challenge = true)
+            api.fetch(PageKey.Home)
+            assertTrue(api.limits.value.challenge)
+            assertTrue(api.transportRetryAt.value > api.now)
+            api.limits.value = ReadLimits()
+            api.fetch(PageKey.Home)
+            assertEquals(0, api.transportRetryAt.value)
+            assertEquals(List(2) { HttpMethod.Get }, engine.requestHistory.map { it.method })
+        }
+    }
+
+    @Test fun roundFourSameWifiResetRecoversWithoutAConnectivityEvent() = runTest(timeout = 12.seconds) {
+        val base = nowMillis() + 20_000
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(base + testScheduler.currentTime) }
         val row = old.copy(origin = "1.2.1", state = ResultState.Checking)
         val store = Store(AccountData(1, attempts = listOf(row)))
         val library = Library(backgroundScope, store) { fail() }

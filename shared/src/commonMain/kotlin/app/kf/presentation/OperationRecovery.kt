@@ -14,6 +14,8 @@ import app.kf.site.topicIds
 import app.kf.site.singleMoveBinding
 import app.kf.site.faceIds
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -26,8 +28,7 @@ internal class OperationRecovery(
     private val refresh: (ForumPage.Reading) -> Unit,
 ) {
     private val uid = api.viewer
-    private var task: Job? = null
-    private var offline = false
+    private val wakeups = Channel<Unit>(Channel.CONFLATED)
     private var storageBlocked = false
     private var storageRetries = 0
     private var remaining = 4
@@ -123,6 +124,13 @@ internal class OperationRecovery(
             library.data.map { it.operations.filter { row -> row.eligible() } }.distinctUntilChanged().collect { wake() }
         }
         scope.launch { api.limits.collect { if (!it.challenge) wake() } }
+        // Single consumer. A signal arriving while the previous batch exits stays queued.
+        scope.launch {
+            for (signal in wakeups) {
+                delay(2_000)
+                drain()
+            }
+        }
     }
 
     private suspend fun resolveReading(results: List<Resolution>) {
@@ -149,7 +157,9 @@ internal class OperationRecovery(
         (target.operation.evidence !in setOf(Evidence.Unlock, Evidence.Publication) || readKey() != null)
 
     fun connected() {
-        offline = false
+        if (uid != api.viewer) return
+        api.disconnected.value = false
+        api.transportRetryAt.value = 0
         wake()
     }
 
@@ -167,16 +177,18 @@ internal class OperationRecovery(
     }
 
     private fun wake() {
-        if (uid == null || offline || storageBlocked && storageRetries >= 2 || task?.isActive == true) return
-        task = scope.launch {
-            delay(2_000)
-            while (isActive && uid == api.viewer && !offline) {
+        if (uid != null) wakeups.trySend(Unit)
+    }
+
+    private suspend fun drain() {
+        if (uid != null) {
+            while (currentCoroutineContext().isActive && uid == api.viewer) {
                 if (storageBlocked) {
                     // Recover local reservations first. A failed read that reached the transport
                     // still counts, and a local retry never grants a new network budget.
-                    if (storageRetries >= 2) return@launch
+                    if (storageRetries >= 2) return
                     delay(if (storageRetries++ == 0) 5_000 else 30_000)
-                    if (uid != api.viewer) return@launch
+                    if (uid != api.viewer) return
                     try {
                         library.resumeChecks()
                         storageBlocked = false
@@ -184,9 +196,15 @@ internal class OperationRecovery(
                     continue
                 }
                 val pending = library.data.value.operations.filter { it.eligible() }.sortedBy { it.nextAt }
-                if (pending.isEmpty() || api.limitsUnavailable || api.limits.value.challenge) return@launch
+                if (pending.isEmpty() || api.limitsUnavailable || api.limits.value.challenge || api.disconnected.value) return
                 val cooldown = api.cooldown
                 if (cooldown > 0) { delay(cooldown); continue }
+                val retryAt = api.transportRetryAt.value
+                val transportDelay = retryAt - api.now
+                if (transportDelay > 0) {
+                    withTimeoutOrNull(transportDelay) { api.transportRetryAt.first { it != retryAt } }
+                    continue
+                }
                 if (busy()) { delay(2_000); continue }
                 val invalid = pending.filterNot { it.valid() }
                 if (invalid.isNotEmpty()) {
@@ -226,7 +244,7 @@ internal class OperationRecovery(
                     if (allocation) {
                         val page = api.community(CommunityRoute(Section.Game), automatic = true, reserve = permit)
                         currentCoroutineContext().ensureActive()
-                        if (uid != api.viewer) return@launch
+                        if (uid != api.viewer) return
                         page.allocation?.let { points ->
                             val matching = reserved.filter { it.digest == allocationDigest(it.id, uid, points) }
                             if (matching.isNotEmpty()) library.resolve(matching.map { Resolution(it, ResultState.Satisfied,
@@ -238,7 +256,7 @@ internal class OperationRecovery(
                     } else if (favorite) {
                         if (remaining < 4 && move != null) { remaining = 0; refillAt = api.now + 300_000; continue }
                         val page = api.community(CommunityRoute(Section.Favorites), automatic = true, reserve = permit)
-                        if (uid != api.viewer) return@launch
+                        if (uid != api.viewer) return
                         library.syncBookmarks(page.rows.mapNotNull { it.topic }, page.complete)
                         resolveCategories(reserved, page, round)
                     } else if (key != null) {
@@ -250,7 +268,7 @@ internal class OperationRecovery(
                         if (remaining == 0 || api.automaticPaused) continue
                         val page = api.recoverReading(key, permit)
                         currentCoroutineContext().ensureActive()
-                        if (uid != api.viewer) return@launch
+                        if (uid != api.viewer) return
                         val resolved = library.data.value.historyOfActions.any { saved ->
                             saved.state != ResultState.Refresh && reserved.any { row ->
                                 row.id == saved.id && (!row.awaitingFloor || saved.evidenceId != null)
@@ -266,7 +284,7 @@ internal class OperationRecovery(
                                 check.expected == null && row.target.board == page.controls.replyBoard && page.posts.count { it.id == check.last } == 1
                             } == true }) {
                             val last = api.recoverReading(next, permit)
-                            if (uid != api.viewer) return@launch
+                            if (uid != api.viewer) return
                             val matches = api.recoveryRows().mapNotNull { matchReply(it, listOf(page, last), uid, table, api.publicationRows()) }
                             if (matches.isNotEmpty()) {
                                 resolveReading(matches)
@@ -281,8 +299,8 @@ internal class OperationRecovery(
                     }
                 } catch (e: Exception) {
                     when (e.problem()) {
-                        Problem.Expired -> { expired(); return@launch }
-                        Problem.Offline -> offline = true
+                        Problem.Expired -> { expired(); return }
+                        Problem.Offline -> continue // Retry only after the transport and per-record deadlines.
                         Problem.Storage, Problem.UserData -> storageBlocked = true
                         Problem.Verification, Problem.Busy -> if (api.automaticPaused) continue
                         else -> Unit

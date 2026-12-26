@@ -37,11 +37,15 @@ class MainActivity : ComponentActivity() {
 
         override fun onLost(network: Network) {
             if (validated == network) validated = null
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && connectivity.activeNetwork == null) reader.model.onDisconnected()
+            }
         }
     }
 
     override fun onStart() {
         super.onStart()
+        if (connectivity.activeNetwork == null) reader.model.onDisconnected()
         connectivity.registerDefaultNetworkCallback(connection)
     }
 
