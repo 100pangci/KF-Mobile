@@ -15,6 +15,31 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class FavoriteSyncTest {
+    @Test fun busyInventoryOrMutationStopsBatchWithoutAutomaticFollowUps() = runTest {
+        for (limitOn in listOf("/profile.php", "/read.php", "/kf_tidfavor.php")) {
+            val engine = MockEngine { req ->
+                val path = req.url.encodedPath
+                val body = when (path) {
+                    "/profile.php" -> viewerMenu + "<div class=k_fav><div class=k_fav_sub>收藏主题 0 篇</div><table class=k_fav_tbl></table></div>"
+                    "/read.php" -> viewerMenu + "<div class=k_head_acts><a href='kf_tidfavor.php?action=favor&tid=1&sf=abc'>收藏</a></div>"
+                    "/kf_tidfavor.php" -> "收藏成功"
+                    else -> fail()
+                }
+                if (path == limitOn) respond(body, headers = io.ktor.http.headersOf("Retry-After", "30")) else respond(body)
+            }
+            val store = Store()
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val sync = FavoriteSync(backgroundScope, Library(backgroundScope, store) { fail() }, api, { fail() }, {})
+                sync.change((1L..2L).map { Topic(TopicRef(it, "abc"), "游记") }, true)
+                assertEquals(Problem.Busy, sync.state.first { !it.busy }.problem)
+                assertEquals(limitOn, engine.requestHistory.last().url.encodedPath)
+                assertEquals(1, engine.requestHistory.count { it.url.encodedPath == limitOn })
+                assertEquals(if (limitOn == "/kf_tidfavor.php") 1 else 0, store.data.attempts.size)
+            }
+        }
+    }
+
     @Test fun standaloneBookmarkNoticeAllowsBatchingButTheFinalInventoryDecidesMembership() = runTest {
         val notice = """<head><meta http-equiv=refresh content="3;url=profile.php?action=favor"></head>
             <body><center><div>提示信息<br><span style="color:red">帖子收藏成功</span><br><a href="profile.php?action=favor">如果您的浏览器没有自动跳转,请点击这里</a></div></center></body>"""

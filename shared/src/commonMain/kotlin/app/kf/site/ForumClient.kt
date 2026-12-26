@@ -92,6 +92,12 @@ internal class ForumClient(
     internal var limitsUnavailable = false
     internal val automaticPaused get() = limitsUnavailable || limits.value.challenge || cooldown > 0
 
+    private suspend fun checkAutomatic(uid: Long?) {
+        currentCoroutineContext().ensureActive()
+        if (uid == null || uid != owner) throw ForumFailure(Problem.UnknownOwner)
+        if (automaticPaused) throw ForumFailure(Problem.Busy)
+    }
+
     private suspend fun restrict(next: ReadLimits) {
         if (next == limits.value) return
         limits.value = next
@@ -232,7 +238,7 @@ internal class ForumClient(
                         ?.toString() ?: ForumParser.fail(doc)
                 }
             } else route.address()
-            val result = request(address, reserve = reserve) { CommunityPages.parse(route, it, uid) }
+            val result = request(address, reserve = reserve, automatic = automatic) { CommunityPages.parse(route, it, uid) }
             saveSession()
             result
         }
@@ -344,7 +350,7 @@ internal class ForumClient(
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             val route = CommunityRoute(Section.Favorites)
-            val snapshot = request(route.address()) { html ->
+            val snapshot = request(route.address(), automatic = true) { html ->
                 val page = CommunityPages.parse(route, html, uid)
                 val members = page.rows.mapNotNull { it.topic?.ref?.id }.toSet()
                 val actions = if (!page.complete) emptyMap() else WriteForms.removalForms(html, uid, remove.filter { it.id in members })
@@ -363,6 +369,7 @@ internal class ForumClient(
             access.withLock {
                 val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
                 if (stopped()) return@withLock false
+                checkAutomatic(uid)
                 val form = if (add) {
                     val cached = bookmark?.takeIf { !it.refreshNeeded() && it.defaults.draft.target.topic == topic }
                     if (cached != null) bookmark = null
@@ -375,12 +382,11 @@ internal class ForumClient(
                     throw ForumFailure(Problem.FormChanged)
                 val send = form.consume(draft, Extras())
                 measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
-                currentCoroutineContext().ensureActive()
-                if (owner != uid) throw ForumFailure(Problem.Expired)
+                checkAutomatic(uid)
                 if (stopped()) return@withLock false
                 beforeSend(draft)
                 currentCoroutineContext().ensureActive()
-                request(send.address, send.body, form.source, mutation = true, reserved = true, redirect = { false }) { html ->
+                request(send.address, send.body, form.source, mutation = true, reserved = true, automatic = true, redirect = { false }) { html ->
                     val result = WriteForms.receipt(op, html, uid)
                     if (result is Receipt.Rejected) throw ForumFailure(result.problem)
                     val response = html.trim().trimEnd('。', '！', '!')
@@ -399,17 +405,18 @@ internal class ForumClient(
         }
     }
 
-    private suspend fun readForWrite(key: PageKey.Read, uid: Long): ForumPage.Reading = request(key.address()) { html ->
-        ForumParser.parse(key, html) { seen ->
-            if (seen == null) throw ForumFailure(Problem.Changed)
-            if (seen != uid) throw ForumFailure(Problem.Expired)
-        } as ForumPage.Reading
-    }
+    private suspend fun readForWrite(key: PageKey.Read, uid: Long, automatic: Boolean = false): ForumPage.Reading =
+        request(key.address(), automatic = automatic) { html ->
+            ForumParser.parse(key, html) { seen ->
+                if (seen == null) throw ForumFailure(Problem.Changed)
+                if (seen != uid) throw ForumFailure(Problem.Expired)
+            } as ForumPage.Reading
+        }
 
     private suspend fun tail(topic: TopicRef, uid: Long): ForumPage.Reading {
         val first = readForWrite(PageKey.Read(topic), uid)
         val last = first.last ?: first.links.maxByOrNull { it.page }
-        return if (last != null && last.page > 1) readForWrite(last, uid) else first
+        return if (last != null && last.page > 1) readForWrite(last, uid, automatic = true) else first
     }
 
     /** Only a validated receipt (or a lost response) can supply a read-only recovery target. */
@@ -453,14 +460,15 @@ internal class ForumClient(
             val next = first.next
             if (check.requireNext && next == null) return null
             if (next != null) {
-                val other = readForWrite(next, uid)
+                if (next.topic.id != key.topic.id || next.page != key.page + 1) return null
+                val other = readForWrite(next, uid, automatic = true)
                 if (other.controls.replyBoard != target.board || owner != uid) return null
                 pages.add(other)
             }
             val end = pages.last()
             if (end.next != null || end.links.any { it.page > (end.source?.page ?: 0) }) return null
         }
-        val faces = proof?.validated(check.smileRoot) ?: check.smileRoot?.let { faceTable(it) }.orEmpty()
+        val faces = proof?.validated(check.smileRoot) ?: check.smileRoot?.let { faceTable(it) { checkAutomatic(uid) } }.orEmpty()
         if (owner != uid) throw ForumFailure(Problem.Expired)
         val match = pages.uniquePost(draft, uid, check.expected, high, faces, check.extensions, check.issued) ?: return null
         return match.takeUnless { check.requireNext && it.page === first }
@@ -599,7 +607,7 @@ internal class ForumClient(
                                      before: ForumPage.Reading?, prepared: Prepared): Boolean {
         val target = draft.target
         val op = target.operation
-        suspend fun communityPage(route: CommunityRoute) = request(route.address()) { CommunityPages.parse(route, it, uid) }
+        suspend fun communityPage(route: CommunityRoute) = request(route.address(), automatic = true) { CommunityPages.parse(route, it, uid) }
         return when (op) {
             Operation.New, Operation.Reply, Operation.Quote, Operation.Edit -> {
                 val smileRoot = prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", ignoreCase = true) }
@@ -683,13 +691,16 @@ internal class ForumClient(
 
     private suspend fun <T> request(address: String, body: OutgoingContent? = null, referer: String = ROOT,
                                     mutation: Boolean = false, reserved: Boolean = false, redirect: ((String) -> T?)? = null,
-                                    reserve: (suspend () -> Unit)? = null, parse: (String) -> T): T {
+                                    reserve: (suspend () -> Unit)? = null, automatic: Boolean = false,
+                                    parse: (String) -> T): T {
+        val issuingOwner = owner
         if (!reserved) measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
         else session.markDispatch()
+        if (automatic || reserve != null) checkAutomatic(issuingOwner)
         if (reserve != null) {
-            currentCoroutineContext().ensureActive()
-            if (automaticPaused) throw ForumFailure(Problem.Busy)
             reserve()
+            // A durable reservation may suspend across sign-out, cancellation or a new restriction.
+            checkAutomatic(issuingOwner)
         }
         val response = try {
             measure(RequestPhase.Network) {
@@ -710,6 +721,7 @@ internal class ForumClient(
             currentCoroutineContext().ensureActive()
             throw ForumFailure(Problem.Offline)
         }
+        if (issuingOwner != owner) throw ForumFailure(Problem.UnknownOwner)
         val retry = response.headers[HttpHeaders.RetryAfter]
         val status = response.status.value
         val restricted = status == 429 || status in 500..599 || retry != null

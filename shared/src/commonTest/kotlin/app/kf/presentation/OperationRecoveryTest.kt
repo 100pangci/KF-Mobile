@@ -17,6 +17,48 @@ import kotlin.test.*
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
+    @Test fun retryAfterOnAValidFirstPageStopsTheNextAutomaticRead() = runTest {
+        var sent = 0
+        var reads = 0
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val first = text.substringBefore("<div class=k_flr id=pid41>")
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> { sent++; respond("操作完成") }
+            req.url.encodedPath == "/post.php" -> respond(form)
+            else -> {
+                reads++
+                if (sent == 0) respond(first) else respond(first +
+                    "<div class=pages><a href='read.php?tid=2&sf=abc&page=2'>下一页</a></div>",
+                    headers = headersOf(HttpHeaders.RetryAfter, "60"))
+            }
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            assertEquals(Receipt.Unknown, api.submit(api.prepare(reply.target), reply.copy(category = "2"), Extras()))
+            assertTrue(api.automaticPaused)
+            assertEquals(1, sent)
+            assertEquals(2, reads)
+        }
+    }
+
+    @Test fun aReservationCannotDispatchForAnotherOwnerOrDuringANewChallenge() = runTest {
+        for (switch in listOf(true, false)) {
+            val engine = MockEngine { respond(text) }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                var reservations = 0
+                assertFailsWith<ForumFailure> {
+                    api.recoverReading(PageKey.Read(topic)) {
+                        reservations++
+                        if (switch) api.bindOwner(72) else api.limits.value = ReadLimits(challenge = true)
+                    }
+                }
+                assertEquals(1, reservations)
+                assertTrue(engine.requestHistory.isEmpty())
+            }
+        }
+    }
+
     @Test fun retryDeadlinesRespectHttpDatesBadHeadersAndLocalBackoff() {
         val initial = ReadLimits()
         assertEquals(30_000L, initial.backOff(0, true, "bad").until)
