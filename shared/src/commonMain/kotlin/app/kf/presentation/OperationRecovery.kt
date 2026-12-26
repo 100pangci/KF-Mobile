@@ -7,6 +7,7 @@ import app.kf.site.readKey
 import app.kf.site.matchTracking
 import app.kf.site.matchReply
 import app.kf.site.Resolution
+import app.kf.site.faceIds
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -81,10 +82,11 @@ internal class OperationRecovery(
                 val key = first.readKey()
                 val favorite = first.target.operation in setOf(Operation.Favorite, Operation.Unfavorite)
                 val tracking = first.target.operation == Operation.Mail
-                val batch = pending.filter { row -> when {
+                val batch = pending.filter { row -> row.nextAt <= api.now && when {
                     favorite -> row.target.operation in setOf(Operation.Favorite, Operation.Unfavorite)
                     tracking -> row.target.operation == Operation.Mail
-                    else -> key != null && row.readKey()?.cacheKey == key.cacheKey
+                    else -> key != null && row.readKey()?.cacheKey == key.cacheKey &&
+                        (row.faces != null || row.replyCheck?.smileRoot == first.replyCheck?.smileRoot)
                 } }.ifEmpty { listOf(first) }
                 try {
                     var reserved = emptyList<Attempt>()
@@ -102,6 +104,12 @@ internal class OperationRecovery(
                         if (uid != api.viewer) return@launch
                         library.syncBookmarks(page.rows.mapNotNull { it.topic }, page.complete)
                     } else if (key != null) {
+                        val root = batch.firstNotNullOfOrNull { row ->
+                            row.replyCheck?.smileRoot?.takeIf { row.faces == null && row.creation?.faceIds()?.isNotEmpty() == true }
+                        }
+                        if (root != null && remaining < 2) { remaining = 0; refillAt = api.now + 300_000; continue }
+                        val table = root?.let { api.recoverFaces(it, uid, ::reserve) }
+                        if (remaining == 0 || api.automaticPaused) continue
                         val page = api.recoverReading(key, ::reserve)
                         currentCoroutineContext().ensureActive()
                         if (uid != api.viewer) return@launch
@@ -116,8 +124,16 @@ internal class OperationRecovery(
                             } == true }) {
                             val last = api.recoverReading(next, ::reserve)
                             if (uid != api.viewer) return@launch
-                            val matches = api.recoveryRows().mapNotNull { matchReply(it, listOf(page, last), uid) }
-                            if (matches.isNotEmpty()) library.resolve(matches)
+                            val matches = api.recoveryRows().mapNotNull { matchReply(it, listOf(page, last), uid, table) }
+                            if (matches.isNotEmpty()) {
+                                library.resolve(matches)
+                                if (matches.any { result -> library.data.value.historyOfActions.any { it.id == result.row.id } }) {
+                                    repository.store(key, page)
+                                    repository.store(next, last)
+                                    refresh(page)
+                                    refresh(last)
+                                }
+                            }
                         }
                     }
                 } catch (e: Exception) {

@@ -42,7 +42,13 @@ internal fun matchTracking(rows: List<Attempt>, page: CommunityPage, uid: Long):
     Resolution(row, ResultState.Accepted, "新增跟踪记录，不能证明送达或已读", "tracking/$id")
 }.groupBy { it.proof }.values.mapNotNull { it.singleOrNull() }
 
-internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Long, html: String): List<Resolution> {
+internal fun Attempt.faceMap(cache: Pair<String, Map<Int, String>>? = null): Map<Int, String> {
+    val root = replyCheck?.smileRoot ?: faces?.root ?: return emptyMap()
+    return faces?.validated(root) ?: cache?.takeIf { it.first == root }?.second.orEmpty()
+}
+
+internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Long, html: String,
+                          cache: Pair<String, Map<Int, String>>? = null): List<Resolution> {
     val key = page.source ?: return emptyList()
     val candidates = rows.mapNotNull { row ->
         if (row.readKey()?.cacheKey != key.cacheKey) return@mapNotNull null
@@ -58,16 +64,17 @@ internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Lon
             if (target.member?.uid != uid) return@mapNotNull null
             val post = target.post ?: return@mapNotNull null
             if (post == PostId.Original && page.title != draft.title) return@mapNotNull null
-            if (listOf(page).uniquePost(draft, uid, post, null) == null || draft.files > 0) return@mapNotNull null
+            if (listOf(page).uniquePost(draft, uid, post, null, row.faceMap(cache)) == null || draft.files > 0 || draft.originals.isNotEmpty()) return@mapNotNull null
             return@mapNotNull Resolution(row, ResultState.Satisfied, "本人原楼当前正文符合编辑内容")
         }
-        matchReply(row, listOf(page), uid)
+        matchReply(row, listOf(page), uid, cache)
     }
     val counts = candidates.groupingBy { it.proof }.eachCount()
     return candidates.filter { it.proof == null || counts[it.proof] == 1 }
 }
 
-internal fun matchReply(row: Attempt, pages: List<ForumPage.Reading>, uid: Long): Resolution? {
+internal fun matchReply(row: Attempt, pages: List<ForumPage.Reading>, uid: Long,
+                        cache: Pair<String, Map<Int, String>>? = null): Resolution? {
     val check = row.replyCheck ?: return null
     val draft = row.creation?.takeIf { it.target == row.target } ?: return null
     val first = pages.firstOrNull() ?: return null
@@ -82,7 +89,7 @@ internal fun matchReply(row: Attempt, pages: List<ForumPage.Reading>, uid: Long)
     if (check.expected == null && (first.posts.count { it.id == check.last } != 1 || pages.last().next != null ||
             pages.any { page -> page.links.any { it.page > key.page + pages.lastIndex } })) return null
     val high = (check.last as? PostId.Reply)?.id ?: 0L
-    val match = pages.uniquePost(draft, uid, check.expected, high, extensions = check.extensions, issued = check.issued) ?: return null
+    val match = pages.uniquePost(draft, uid, check.expected, high, row.faceMap(cache), check.extensions, check.issued) ?: return null
     if (check.requireNext && match.page === first) return null
     val partial = match.partial(draft.files, row.packet)
     return Resolution(row, if (partial == null) ResultState.Completed else ResultState.Partial,

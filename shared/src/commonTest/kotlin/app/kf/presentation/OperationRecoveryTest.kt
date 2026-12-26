@@ -155,6 +155,77 @@ class OperationRecoveryTest {
         }
     }
 
+    @Test fun lostFaceReplySurvivesRestartAndCrossesTheTailOnlyOnce() = runTest {
+        val root = "0000000000"
+        val script = "face[10]=['em/em01.gif',''];\nface[11]=['em/em02.gif',''];\nface[12]=['em/em03.gif',''];"
+        val table = parseEmoticons(root, script)
+        val draft = reply.copy(body = "远山和树。\n[s:10][s:10][s:11]", category = "2")
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+            .replace("</form>", "<div class=ped_facebox><div id=smiliebox></div></div></form>") +
+            "<script src='data/bbscache/face.js'></script><script>var imgpath = '$root';</script>"
+        val before = text.substringBefore("<div class=k_flr id=pid41>")
+        val store = Store(AccountData(1))
+        var sent = 0
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> { sent++; throw kotlinx.io.IOException("lost") }
+            req.url.encodedPath == "/post.php" -> respond(form)
+            req.url.encodedPath.endsWith("face.js") -> respond(script)
+            sent == 0 -> respond(before)
+            else -> throw kotlinx.io.IOException("offline")
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            val composer = Composer(backgroundScope, library, ForumRepository(backgroundScope, store, { fail() }), api, { fail() }, { fail() })
+            composer.open(draft.target)
+            composer.state.first { it?.defaults != null }
+            composer.emoticons()
+            composer.edit(draft)
+            composer.send()
+            composer.state.first { it?.receipt == Receipt.Unknown }
+            assertEquals(1, sent)
+            assertEquals(1, engine.requestHistory.count { it.url.encodedPath.endsWith("face.js") })
+        }
+        val row = Json.decodeFromString<Attempt>(Json.encodeToString(store.records.attempts.single())).copy(nextAt = 0)
+        assertEquals(setOf(10,11), row.faces?.used?.keys)
+        val icons = listOf(10,10,11).joinToString("") { "<img src='${table.getValue(it)}'>" }
+        val after = text.replace("<img src='https://example.org/a.png'>", icons)
+        fun match(value: Attempt, html: String) = matchReading(listOf(value), ForumParser.parse(PageKey.Read(topic), html) as ForumPage.Reading, 71, html)
+        assertEquals(1, match(row, after).size)
+        assertTrue(match(row, after.replace(root, "1111111111")).isEmpty())
+        assertTrue(match(row, after.replaceFirst("em01", "em02")).isEmpty())
+        assertTrue(match(row, after.replace("pid41><a", "pid41><a").replace("uid=71'>甲", "uid=72'>甲")).isEmpty())
+        assertTrue(match(row, after + after.substringAfter(before).replace("pid41", "pid42")).isEmpty())
+        assertTrue(match(row.copy(faces = null), after).isEmpty())
+        val editTarget = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(41))
+        val edit = row.copy(target = editTarget, creation = draft.copy(target = editTarget), replyCheck = null)
+        assertEquals(ResultState.Satisfied, match(edit, after).single().state)
+        assertTrue(edit.copy(faces = null).missingFaces())
+        for (legacy in listOf(false, true)) {
+            val persisted = if (legacy) row.copy(faces = null, origin = "1.2.0") else row
+            val restored = Store(AccountData(1, attempts = listOf(persisted)))
+            val reads = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                when {
+                    req.url.encodedPath.endsWith("face.js") -> { assertTrue(legacy); respond(script) }
+                    req.url.encodedPath != "/read.php" -> fail("unexpected read")
+                    req.url.parameters["page"] == "2" -> respond(after.replace("pid40", "pid42"))
+                    else -> respond(before + "<div class=pages><a href='read.php?tid=2&sf=abc&page=2'>下一页</a></div>")
+                }
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(reads)).use { api ->
+                api.bindOwner(71)
+                val library = Library(backgroundScope, restored) { fail() }
+                OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, restored, { fail() }), { false }, { fail() }) {}
+                library.data.first { it.historyOfActions.isNotEmpty() }
+                assertEquals("2/41", restored.records.historyOfActions.single().evidenceId)
+                assertEquals(if (legacy) 3 else 2, reads.requestHistory.size)
+                assertEquals(1, restored.records.historyOfActions.single().checks)
+            }
+        }
+        assertEquals(1, sent)
+    }
+
     @Test fun differentBytesCanEnterTheSecondTransaction() = runTest {
         val draft = reply.copy(body = "补图", files = 1)
         val store = Store(AccountData(1))

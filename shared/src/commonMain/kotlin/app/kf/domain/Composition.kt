@@ -55,6 +55,11 @@ internal data class Draft(
 }
 
 @Serializable
+internal data class FaceProof(val root: String, val used: Map<Int, String>) {
+    override fun toString() = "FaceProof"
+}
+
+@Serializable
 internal data class ReplyCheck(
     val viewer: Long, val page: PageKey.Read, val last: PostId,
     val expected: PostId.Reply? = null, val requireNext: Boolean = false,

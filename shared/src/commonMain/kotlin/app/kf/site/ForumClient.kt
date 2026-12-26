@@ -20,6 +20,7 @@ import app.kf.domain.PostId
 import app.kf.domain.PostLink
 import app.kf.domain.SearchCursor
 import app.kf.domain.ForumQuery
+import app.kf.domain.FaceProof
 import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.seconds
 import app.kf.domain.amountAtMost
@@ -177,9 +178,19 @@ internal class ForumClient(
         }
     }
 
-    private suspend fun faceTable(folder: String): Map<Int, String> =
-        icons?.takeIf { it.first == folder }?.second ?: request(ROOT + FACE_INDEX) { parseEmoticons(folder, it) }
+    private suspend fun faceTable(folder: String, reserve: (suspend () -> Unit)? = null): Map<Int, String> {
+        if (!folder.matches(Regex("[0-9]{10}"))) throw ForumFailure(Problem.Changed)
+        return icons?.takeIf { it.first == folder }?.second ?: request(ROOT + FACE_INDEX, reserve = reserve) { parseEmoticons(folder, it) }
             .also { icons = folder to it }
+    }
+
+    internal suspend fun recoverFaces(folder: String, uid: Long, reserve: suspend () -> Unit) = withContext(Dispatchers.Default) {
+        access.withLock {
+            if (uid != owner) throw ForumFailure(Problem.UnknownOwner)
+            if (automaticPaused) throw ForumFailure(Problem.Busy)
+            folder to faceTable(folder, reserve)
+        }
+    }
 
     /** Resolve the site's page locator without handing redirects (or credentials) to the engine. */
     suspend fun resolveReply(topic: TopicRef, post: PostId.Reply): PageKey.Read = withContext(Dispatchers.Default) {
@@ -281,7 +292,7 @@ internal class ForumClient(
                 }
                 val uid = verifiedOwner
                 if (result is ForumPage.Reading && uid != null && uid == owner) {
-                    matches = matchReading(recoveryRows(), result, uid, html)
+                    matches = matchReading(recoveryRows(), result, uid, html, icons)
                 } else if (automatic) throw ForumFailure(Problem.Changed)
                 result
             }
@@ -410,14 +421,14 @@ internal class ForumClient(
             extras.uploads.map { it.extension }, prepared.attachmentIds, smileRoot)
     }
 
-    suspend fun checkReply(draft: Draft, check: ReplyCheck): MatchedPost? = withContext(Dispatchers.Default) {
+    suspend fun checkReply(draft: Draft, check: ReplyCheck, proof: FaceProof? = null): MatchedPost? = withContext(Dispatchers.Default) {
         access.withLock {
             if (owner != check.viewer) throw ForumFailure(Problem.UnknownOwner)
-            findReply(draft, check)
+            findReply(draft, check, proof)
         }
     }
 
-    private suspend fun findReply(draft: Draft, check: ReplyCheck): MatchedPost? {
+    private suspend fun findReply(draft: Draft, check: ReplyCheck, proof: FaceProof?): MatchedPost? {
         val target = draft.target
         val key = check.page
         val uid = check.viewer
@@ -440,7 +451,7 @@ internal class ForumClient(
             val end = pages.last()
             if (end.next != null || end.links.any { it.page > (end.source?.page ?: 0) }) return null
         }
-        val faces = check.smileRoot?.let { faceTable(it) }.orEmpty()
+        val faces = proof?.validated(check.smileRoot) ?: check.smileRoot?.let { faceTable(it) }.orEmpty()
         if (owner != uid) throw ForumFailure(Problem.Expired)
         val match = pages.uniquePost(draft, uid, check.expected, high, faces, check.extensions, check.issued) ?: return null
         return match.takeUnless { check.requireNext && it.page === first }
@@ -499,6 +510,14 @@ internal class ForumClient(
                 return@withLock Receipt.Rejected(e.problem, "无法核实原主题，回复尚未发送。")
             } else null
             val send = form.consume(draft, extras)
+            if (op.post && draft.body.contains("[s:", true)) form.defaults.smileRoot?.let { root ->
+                val ids = draft.faceIds()
+                if (ids.isNotEmpty()) {
+                    val table = faceTable(root)
+                    if (!table.keys.containsAll(ids)) return@withLock Receipt.Rejected(Problem.Changed, "未能核实表情编号，尚未发送。")
+                    prepared.faces = FaceProof(root, table.filterKeys { it in ids })
+                }
+            }
             measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
             currentCoroutineContext().ensureActive()
             if (owner != uid) throw ForumFailure(Problem.Expired)
@@ -577,13 +596,13 @@ internal class ForumClient(
                 val smileRoot = prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", ignoreCase = true) }
                 val match = if (before != null) {
                     val check = prepared.replyCheck ?: return false
-                    findReply(draft, check)
+                    findReply(draft, check, prepared.faces)
                 } else {
                     val key = returned?.page ?: if (op == Operation.Edit && target.topic != null)
                         PageKey.Read(target.topic, target.page) else return false
                     val page = readForWrite(key, uid)
                     if (target.board == null || page.controls.replyBoard != target.board) return false
-                    val faces = smileRoot?.let { faceTable(it) }.orEmpty()
+                    val faces = prepared.faces?.validated(smileRoot).orEmpty()
                     listOf(page).uniquePost(draft, uid, returned?.post, null, faces, extras.uploads.map { it.extension }, prepared.attachmentIds)
                 } ?: return false
                 if (op == Operation.New || op == Operation.Edit && match.post.id == PostId.Original) {

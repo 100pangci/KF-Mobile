@@ -59,18 +59,22 @@ internal fun Draft.intentDigest(extras: Extras, salt: String): String? {
     return (salt + fields.joinToString { "${it.length}:$it" }).encodeUtf8().sha256().hex()
 }
 
-internal fun Attempt.canRead() = when (target.operation) {
+internal fun Attempt.missingFaces() = target.operation.post && creation?.body?.contains("[s:", true) == true &&
+    faces == null && replyCheck?.smileRoot?.matches(Regex("[0-9]{10}")) != true
+
+internal fun Attempt.canRead() = !missingFaces() && when (target.operation) {
     Operation.Mail -> mailCheck != null && creation?.target == target && !creation.saveCopy
     Operation.Reply, Operation.Quote -> replyCheck != null && creation?.target == target && target.topic?.id == replyCheck.page.topic.id &&
         replyCheck.page.page > 0 && target.board != null
     Operation.Edit -> target.topic != null && target.post != null && target.member != null && target.board != null &&
-        target.page > 0 && creation?.target == target && creation.files == 0
+        target.page > 0 && creation?.target == target && creation.files == 0 && creation.originals.isEmpty()
     Operation.Buy -> target.topic != null && target.post != null && target.floor != null && target.page > 0
     Operation.Favorite, Operation.Unfavorite -> target.topic != null
     else -> false
 }
 
 internal fun Attempt.missingReason() = when {
+    missingFaces() -> "缺少原表情包映射，无法比较图文。创作和重复发送保护已保留"
     target.operation.money -> "没有可唯一关联的流水凭据，不能判断是否扣款"
     target.operation == Operation.Mail -> "缺少唯一发送凭据，同名消息不能证明送达"
     target.operation == Operation.Buy && !canRead() -> "原主题或楼层不完整，不能判断是否付款"

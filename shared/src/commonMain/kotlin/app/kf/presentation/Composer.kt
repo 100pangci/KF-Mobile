@@ -223,7 +223,7 @@ internal class Composer(
         val token = ++generation
         loading = scope.launch {
             try {
-                val reply = if (purchase) null else client.checkReply(requireNotNull(attempt.creation), requireNotNull(attempt.replyCheck))
+                val reply = if (purchase) null else client.checkReply(requireNotNull(attempt.creation), requireNotNull(attempt.replyCheck), attempt.faces)
                 val page = if (purchase) client.checkPurchase(target, attempt.price) else reply?.page
                 if (token != generation) return@launch
                 if (page == null) { current.value = idle.copy(replyNotFound = !purchase); return@launch }
@@ -302,7 +302,7 @@ internal class Composer(
                 api.submit(form, active.draft, extras, received = { result ->
                     try { record(result) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
                 }) {
-                    attempt = attempt.copy(submittedAt = nowMillis(), replyCheck = form.replyCheck, mailCheck = form.mailCheck)
+                    attempt = attempt.copy(submittedAt = nowMillis(), replyCheck = form.replyCheck, mailCheck = form.mailCheck, faces = form.faces)
                     library.begin(attempt, active.draft, extras, newIntent)
                 }
             } catch (e: Exception) {
