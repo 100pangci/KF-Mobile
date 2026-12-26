@@ -359,11 +359,13 @@ internal object WriteForms {
             val row = f.select(".k_fav_r").singleOrNull { it.selectFirst(".k_fav_title a")?.attr("href")?.route("read.php")?.number("tid") == tid }
                 ?: changed()
             checkForm(tid != null && row.field("delid[]").attr("value") == tid.toString() && f.selectFirst("input[name=job][value=$job]") != null)
-            return Prepared(EditorDefaults(blank, if (op == Move) f.choices("type") else emptyMap(),
-                notice = row.selectFirst(".k_fav_title a")?.text() ?: changed()), source, source,
-                mapOf("job" to job, "delid[]" to tid.toString())).also {
-                if (op == Move) it.moveInventory = CommunityPages.parse(CommunityRoute(Section.Favorites), html, uid)
+            val inventory = if (op == Move) CommunityPages.parse(CommunityRoute(Section.Favorites), html, uid) else null
+            val choices = if (inventory == null) emptyMap() else f.choices("type").mapValues { (id, label) ->
+                if (id == "0" && label.isEmpty()) inventory.categoryChoices[0L] ?: changed() else label
             }
+            return Prepared(EditorDefaults(blank, choices,
+                notice = row.selectFirst(".k_fav_title a")?.text() ?: changed()), source, source,
+                mapOf("job" to job, "delid[]" to tid.toString())).also { it.moveInventory = inventory }
         }
         if (op == DeleteMail) {
             val f = doc.form("message.php") { it.selectFirst("input[name=action][value=del]") != null }

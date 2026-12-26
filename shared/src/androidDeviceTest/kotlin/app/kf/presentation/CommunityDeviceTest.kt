@@ -18,6 +18,42 @@ import org.junit.Rule
 import kotlin.test.*
 
 class CommunityDeviceTest {
+    @Test fun twoSameSubjectMessagesKeepBothBodiesWhenOnlyOneTrackingRowArrives() {
+        val actions = java.util.concurrent.CopyOnWriteArrayList<String>()
+        forum.mailboxFixture = { action ->
+            actions += action ?: "submit"
+            when (action) {
+                "write" -> app.kf.site.mailExample.replace("value=小川", "")
+                "scout" -> if (forum.submissions.get() == 2) app.kf.site.trackingRow else app.kf.site.emptyTracking
+                null -> "未知"
+                else -> error("Unexpected mailbox read")
+            }
+        }
+        val reader = open()
+        ui.onNodeWithText("我的").performClick()
+        val bodies = listOf("周末去山谷", "周末去湖边")
+        for (body in bodies) {
+            ui.onNodeWithContentDescription("写私信").performClick(); editor(reader)
+            ui.onNodeWithText("收件人").performTextReplacement("小川")
+            ui.onNodeWithText("标题").performTextInput("星空")
+            ui.onNodeWithText("正文").performTextInput(body)
+            ui.onNodeWithText("发送").performClick()
+            ui.waitUntil(15_000) { reader.composer.state.value == null }
+            ui.onNodeWithText("我的社区").assertIsDisplayed()
+            ui.onNodeWithContentDescription("写私信").assertIsEnabled()
+        }
+        ui.waitUntil(27_000) { reader.library.data.value.attempts.any { it.checks > 0 && !it.checkingNow } }
+        val data = runBlocking { app.kf.data.AccountRecords(forum.files, forum.files.accountSlot(71)).read() }
+        assertEquals(bodies.toSet(), data.attempts.map { it.creation?.body }.toSet())
+        assertTrue(data.attempts.all { it.evidenceId == null && it.blocks(it.creation!!) })
+        assertTrue(data.historyOfActions.isEmpty())
+        assertEquals(2, actions.count { it == "submit" })
+        assertEquals(2, actions.count { it == "write" })
+        assertTrue(actions.count { it == "scout" } in 5..6)
+        assertEquals(0, forum.detailReads.get())
+        ui.onNodeWithText("我的社区").assertIsDisplayed()
+    }
+
     @Test fun conflictingReceiptReturnsToTheTopicWithoutASecondGesture() {
         val start = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
@@ -67,6 +103,7 @@ class CommunityDeviceTest {
         val reader = open()
         ui.onNodeWithText("消息").performClick(); panel(reader, Section.Inbox)
         writeMessage(reader, copy = false, result = "暂时无法确认私信是否受理")
+        ui.waitUntil(15_000) { ui.onNodeWithText("暂时无法确认私信是否受理，内容已保留").isDisplayed() }
         ui.onNodeWithText("暂时无法确认私信是否受理，内容已保留").assertIsDisplayed()
         ui.onNodeWithText("周六观星的集合时间").assertIsDisplayed()
         ui.onNodeWithContentDescription("写私信").assertIsEnabled()
@@ -125,14 +162,16 @@ class CommunityDeviceTest {
             val rows = ids.joinToString("") { """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$it&sf=abc'>山峰$it</a></td>
                 <td><input type=checkbox name='delid[]' value=$it></td></tr>""" }
             app.kf.site.viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${ids.size} 篇</div><div class=k_fav_cate>
-                <a class=k_fav_catea href='profile.php?action=favor&type=0'>默认</a><a class=k_fav_catea href='profile.php?action=favor&type=5'>摄影</a></div>
+                <a class=k_fav_catea href='profile.php?action=favor'>全部收藏</a>
+                <a class=k_fav_catea href='profile.php?action=favor&type=0'>默认分类</a><a class=k_fav_catea href='profile.php?action=favor&type=5'>摄影</a>
+                <a class=k_fav_catedel href='profile.php?action=favor&job=deltype&type=5' onclick='return false'>删除</a></div>
                 <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>$rows</table>
-                <input type=radio name=job value=change><select name=type><option value=0>默认</option><option value=5>摄影</option></select></form></div>"""
+                <input type=radio name=job value=change><select name=type><option value=0></option><option value=5>摄影</option></select></form></div>"""
         }
         val reader = open()
         ui.runOnIdle { reader.openLibrary() }
         ui.waitUntil(12_000) { reader.favoriteSync.state.value.refreshed }
-        ui.onNodeWithText("默认").performClick()
+        ui.onNodeWithText("默认分类").performClick()
         ui.waitUntil(12_000) { reader.favoriteSync.state.value.category == 0L && !reader.favoriteSync.state.value.busy }
         ui.onNodeWithContentDescription("管理山峰2").performClick()
         ui.onNodeWithText("移动分类").performClick(); editor(reader)
@@ -496,7 +535,9 @@ class CommunityDeviceTest {
 
     @Test fun delayedReplyFromSearchAlsoFollowsTheSameReadingSession() = delayedImageReply(true)
 
-    private fun delayedImageReply(fromSearch: Boolean) {
+    @Test fun sameWifiResetDuringRecoveryFindsTheFloorWithoutAnotherGesture() = delayedImageReply(false, reset = true)
+
+    private fun delayedImageReply(fromSearch: Boolean, reset: Boolean = false) {
         val start = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
             <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>湖边</div></div>"""
@@ -521,16 +562,19 @@ class CommunityDeviceTest {
         assertEquals(1, reader.library.data.value.attempts.size)
         assertTrue(reader.library.data.value.drafts.isEmpty())
         ui.onNodeWithText("发送").assertDoesNotExist()
-        forum.customPage = { _, _ -> start + response }
+        forum.customPage = { _, _ ->
+            if (reset && forum.readRequests.size == 4) throw kotlinx.io.IOException("reset")
+            start + response
+        }
         ui.onNodeWithText("重新核对回复").assertDoesNotExist()
         ui.onNodeWithText("待核对", substring = true).assertDoesNotExist()
-        ui.waitUntil(25_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(44) }
+        ui.waitUntil(if (reset) 65_000 else 25_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(44) }
         ui.onNodeWithText("傍晚的树林。").assertIsDisplayed()
-        assertEquals(4, forum.readRequests.size)
+        assertEquals(if (reset) 5 else 4, forum.readRequests.size)
         assertEquals(1, forum.submissions.get())
         assertNull(reader.composer.state.value)
         assertTrue(reader.library.data.value.attempts.isEmpty())
-        assertEquals(1, reader.library.data.value.historyOfActions.single().checks)
+        assertEquals(if (reset) 2 else 1, reader.library.data.value.historyOfActions.single().checks)
     }
 
     @Test fun delayedUnlockNeedsNoFurtherGestureAndNeverRepeatsPayment() {

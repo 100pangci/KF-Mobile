@@ -249,12 +249,25 @@ internal object CommunityPages {
             }
         val tabs = tabs(doc, route)
         val links = tabs.mapNotNull { (label, tab) -> tab.id?.let { it to label } }
-        val anchors = root.select(".k_fav_cate a[href]")
+        // The site places a separate destructive link beside each custom filter. It must
+        // never become a route. Only omit its known shape for an existing positive tab.
+        val anchors = root.select(".k_fav_cate a[href]").filterNot { a ->
+            if (!a.hasClass("k_fav_catedel") || a.text() != "删除" || !a.hasAttr("onclick")) return@filterNot false
+            val url = a.attr("href").route("profile.php") ?: return@filterNot false
+            url.only("action", "job", "type") && url.parameters["action"] == "favor" && url.parameters["job"] == "deltype" &&
+                links.any { it.first > 0 && it.first == url.number("type") }
+        }
         val distinct = links.map { it.first }.distinct().size == links.size && links.map { it.second }.distinct().size == links.size &&
-            anchors.size == tabs.size && anchors.all { !it.invisible() && it.parents().none { p -> p.invisible() } && it.text().isNotBlank() }
+            anchors.size == tabs.size && anchors.all { !it.hasAttr("onclick") && !it.hasClass("k_fav_catedel") &&
+                !it.invisible() && it.parents().none { p -> p.invisible() } && it.text().isNotBlank() }
         val options = root.select("form select[name=type]").singleOrNull { !it.hasAttr("disabled") }
             ?.select("option[value]")?.filterNot { it.hasAttr("disabled") }?.mapNotNull { option ->
-                option.attr("value").toLongOrNull()?.takeIf { it >= 0 }?.let { it to option.text() }
+                val id = option.attr("value").toLongOrNull()?.takeIf { it >= 0 && it.toString() == option.attr("value") }
+                    ?: return@mapNotNull null
+                val label = option.text()
+                // R4-007/009. The forum's value=0 has neither text nor a label attribute.
+                id to if (id == 0L && label.isEmpty() && !option.hasAttr("label") && option.children().isEmpty() &&
+                    links.singleOrNull { it.first == 0L }?.second == "默认分类") "默认分类" else label
             }.orEmpty()
         val choices = links.toMap().takeIf { distinct && options.size == links.size && options.toMap() == it }.orEmpty()
         val category = route.id?.takeIf { id -> intact && distinct && (selectedTabs.isEmpty() || active == id) && links.any { it.first == id } }
