@@ -14,6 +14,70 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class OperationRecoveryTest {
+    @Test fun freshDirectResultsNeverClaimToBeHistorical() = runTest {
+        val store = Store(AccountData(1))
+        val library = Library(backgroundScope, store) { fail() }
+        val direct = Operation.entries.filter { it.evidence == Evidence.DirectOnly }
+        assertEquals(15, direct.size)
+        for (op in direct) {
+            val row = Attempt(op.name, Target(op), origin = "1.2.1", submittedAt = nowMillis())
+            library.begin(row, Draft(row.target))
+            library.finish(row, WriteForms.receipt(op, "操作完成", 71))
+        }
+        assertEquals(15, store.records.attempts.size)
+        assertTrue(store.records.attempts.none { "历史" in it.state.label })
+    }
+
+    @Test fun sameClientRecoversAfterServiceUnavailable() = runTest {
+        var now = kotlin.time.Instant.fromEpochMilliseconds(0)
+        val clock = object : kotlin.time.Clock { override fun now() = now }
+        val engine = MockEngine { respond("", io.ktor.http.HttpStatusCode.ServiceUnavailable) }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            assertFailsWith<ForumFailure> { api.fetch(PageKey.Home) }
+            assertTrue(api.automaticPaused)
+            now = kotlin.time.Instant.fromEpochMilliseconds(300_000)
+            assertFalse(api.automaticPaused)
+            assertEquals(1, engine.requestHistory.size)
+        }
+    }
+
+    @Test fun cachedFaceMappingIsUsedWhenTheTopicReopens() = runTest {
+        val root = "0000000000"
+        val mapping = "face[10]=['em/em01.gif',''];"
+        val icon = parseEmoticons(root, mapping).getValue(10)
+        val draft = reply.copy(body = "远山和树。\n[s:10]")
+        val row = old.copy(creation = draft, replyCheck = old.replyCheck!!.copy(smileRoot = root))
+        val engine = MockEngine { if (it.url.encodedPath.endsWith("face.js")) respond(mapping) else respond(text.replace("https://example.org/a.png", icon)) }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            api.emoticons(root)
+            api.recoveryRows = { listOf(row) }
+            var matches = emptyList<Resolution>()
+            api.observedReading = { matches = it }
+            api.fetch(PageKey.Read(topic))
+            assertEquals(listOf("2/41"), matches.map { it.proof })
+            assertEquals(2, engine.requestHistory.size)
+        }
+    }
+
+    @Test fun differentBytesCanEnterTheSecondTransaction() = runTest {
+        val draft = reply.copy(body = "补图", files = 1)
+        val store = Store(AccountData(1))
+        val library = Library(backgroundScope, store) { fail() }
+        suspend fun begin(id: String, value: Byte) {
+            val extras = Extras(uploads = listOf(Upload("png", byteArrayOf(value))))
+            val row = Attempt(id, draft.target, draft, origin = "1.2.1", digest = draft.intentDigest(extras, id))
+            library.begin(row, draft, extras)
+            library.finish(row, Receipt.Unknown)
+        }
+        begin("one", 1)
+        assertTrue(store.records.attempts.single().archived)
+        assertFailsWith<ForumFailure> { begin("same", 1) }
+        begin("two", 2)
+        assertEquals(2, store.records.attempts.size)
+    }
+
     private val topic = TopicRef(2, "abc")
     private val reply = Draft(Target(Operation.Reply, 1, topic), body = "远山和树。\n[img]https://example.org/a.png[/img]")
     private val old = Attempt("29", reply.target, reply, replyCheck = ReplyCheck(71, PageKey.Read(topic), PostId.Reply(40)))
