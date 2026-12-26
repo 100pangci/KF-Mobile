@@ -384,7 +384,9 @@ internal class ForumClient(
                     val result = WriteForms.receipt(op, html, uid)
                     if (result is Receipt.Rejected) throw ForumFailure(result.problem)
                     val response = html.trim().trimEnd('。', '！', '!')
-                    if (add) response == "收藏成功" else response in setOf("取消收藏成功", "移除收藏成功")
+                    if (add) response == "收藏成功" || html.contains("</center>", ignoreCase = true) &&
+                        com.fleeksoft.ksoup.Ksoup.parse(html).standaloneNotice("profile.php?action=favor", "3") == "帖子收藏成功"
+                    else response in setOf("取消收藏成功", "移除收藏成功")
                 }
             }
         }

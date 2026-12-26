@@ -15,6 +15,38 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class FavoriteSyncTest {
+    @Test fun standaloneBookmarkNoticeAllowsBatchingButTheFinalInventoryDecidesMembership() = runTest {
+        val notice = """<head><meta http-equiv=refresh content="3;url=profile.php?action=favor"></head>
+            <body><center><div>提示信息<br><span style="color:red">帖子收藏成功</span><br><a href="profile.php?action=favor">如果您的浏览器没有自动跳转,请点击这里</a></div></center></body>"""
+        for (reply in listOf(notice, notice.replace("帖子收藏成功", "操作完成"), notice.replaceFirst("favor", "modify"),
+            notice.replace("3;url", "1;url"), notice.replace("<span", "<span hidden"), "$notice 失败")) {
+            val topics = (1L..2L).map { Topic(TopicRef(it, "abc"), "游记") }
+            val store = Store()
+            var lists = 0
+            val actions = mutableListOf<Long>()
+            val engine = MockEngine { req ->
+                val id = req.url.parameters["tid"]
+                when (req.url.encodedPath) {
+                    "/profile.php" -> {
+                        lists++
+                        respond(viewerMenu + "<div class=k_fav><div class=k_fav_sub>收藏主题 0 篇</div><table class=k_fav_tbl></table></div>")
+                    }
+                    "/read.php" -> respond(viewerMenu + "<div class=k_head_acts><a href='kf_tidfavor.php?action=favor&tid=$id&sf=abc'>收藏</a></div>")
+                    "/kf_tidfavor.php" -> { actions += checkNotNull(id).toLong(); respond(reply) }
+                    else -> fail()
+                }
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val sync = FavoriteSync(backgroundScope, Library(backgroundScope, store) { fail() }, api, { fail() }, {})
+                sync.change(topics, true)
+                assertEquals(Problem.Changed, sync.state.first { !it.busy }.problem)
+                assertEquals(if (reply == notice) listOf(1L, 2L) else listOf(1L), actions)
+                assertEquals(2, lists)
+                assertTrue(store.data.confirmedBookmarks.isEmpty())
+            }
+        }
+    }
     @Test fun queuedRemovalStopsWhenTheInFlightInventoryIsRateLimited() = runTest {
         val topic = Topic(TopicRef(1, "abc"), "夜景")
         val store = Store().apply { data = data.syncBookmarks(listOf(topic), true) }
