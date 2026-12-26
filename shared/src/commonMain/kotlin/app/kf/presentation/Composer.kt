@@ -225,7 +225,7 @@ internal class Composer(
                 durable = result
                 return value
             }
-            val outcome = try {
+            var outcome = try {
                 val extras = active.extras.copy(accepted = accepted)
                 api.submit(form, active.draft, extras, received = { result ->
                     try { record(result) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
@@ -251,13 +251,17 @@ internal class Composer(
                 }
                 if (form.dispatched) Receipt.Unknown else Receipt.Rejected(issue)
             }
-            val complete = outcome == Receipt.Confirmed || outcome == Receipt.Accepted || outcome == Receipt.Moderated
-            val pending = outcome == Receipt.Unknown || outcome == Receipt.Paid
+            var pending = outcome == Receipt.Unknown || outcome == Receipt.Paid
             var outstanding = if (pending) attempt.copy(paid = outcome == Receipt.Paid) else null
             var saved = false
             try {
                 if (form.dispatched && (durable != outcome || form.verifiedPost != null)) {
                     val row = record(outcome)
+                    if (form.trackingProof != null && row.evidenceId != form.trackingProof) {
+                        form.verifiedMailbox = null
+                        outcome = if (row.state == ResultState.Accepted) Receipt.Accepted else Receipt.Unknown
+                        pending = outcome == Receipt.Unknown
+                    }
                     if (pending) outstanding = row
                 } else if (pending) {
                     outstanding = library.data.value.operations.firstOrNull { it.id == id }
@@ -269,6 +273,12 @@ internal class Composer(
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 localIssues += if (outcome is Receipt.Rejected && target.operation.writing) "本机草稿未恢复" else "本机操作记录未更新"
+                if (form.trackingProof != null) {
+                    form.verifiedMailbox = null
+                    outcome = durable ?: Receipt.Unknown
+                    pending = outcome == Receipt.Unknown
+                    outstanding = library.data.value.operations.singleOrNull { it.id == id }
+                }
                 if (form.dispatched && (e as? ForumFailure)?.problem != Problem.Changed) scope.launch {
                     delay(5_000)
                     try { record(outcome) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
@@ -303,7 +313,7 @@ internal class Composer(
             current.value = active.copy(receipt = outcome,
                 extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,
                 saved = saved, saveIssue = outcome is Receipt.Rejected && target.operation.writing && !saved)
-            if (complete) {
+            if (outcome == Receipt.Confirmed || outcome == Receipt.Accepted || outcome == Receipt.Moderated) {
                 changed = false
                 if (target.operation == Operation.Move) form.verifiedFavorites?.let { all ->
                     try {

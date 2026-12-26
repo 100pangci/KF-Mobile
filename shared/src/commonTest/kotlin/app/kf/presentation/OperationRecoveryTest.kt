@@ -930,11 +930,44 @@ class OperationRecoveryTest {
         val legacy = listOf("06", "20").map { Attempt(it, mail.target, mail) }
         val recent = Attempt("24", mail.target, mail.copy(body = "新消息"), mailCheck = MailCheck(71, listOf(10), true))
         val page = CommunityPages.parse(CommunityRoute(Section.Tracking), trackingRow, 71)
-        val result = matchTracking(legacy + recent, page, 71).single()
+        assertTrue(matchTracking(legacy + recent, page, 71).isEmpty())
+        val result = matchTracking(listOf(recent), page, 71).single()
         assertEquals("24", result.row.id)
         assertEquals(ResultState.Accepted, result.state)
         assertTrue(matchTracking(legacy + recent, page, 72).isEmpty())
         assertTrue(matchTracking(listOf(recent, recent.copy(id = "another")), page, 71).isEmpty())
+    }
+
+    @Test fun roundFourTrackingRechecksContendersAndOccupiedIdsInsideTheTransaction() = runTest {
+        val a = Draft(Target(Operation.Mail), "星空", "第一封", recipient = "小川")
+        val b = a.copy(body = "第二封")
+        val first = Attempt("a", a.target, a, origin = "1.2.1", state = ResultState.Checking, mailCheck = MailCheck(71, listOf(10), true))
+        val second = first.copy(id = "b", creation = b)
+        val page = CommunityPages.parse(CommunityRoute(Section.Tracking), trackingRow, 71)
+        val result = matchTracking(listOf(first), page, 71).single()
+        for (ids in listOf(listOf(14L), listOf(15L), listOf(15L, 14L), listOf(14L, 15L), listOf(14L, 14L))) {
+            val source = trackingRow.substringAfter("<table class=k_msg_tbl>").substringBefore("</table>")
+            val html = trackingRow.replace(source, ids.joinToString("") { source.replace("14", it.toString()) })
+            val list = CommunityPages.parse(CommunityRoute(Section.Tracking), html, 71)
+            assertTrue(matchTracking(listOf(first, second), list, 71).isEmpty())
+        }
+        for (other in listOf(second.copy(archived = true), second.copy(mailCheck = null),
+            second.copy(state = ResultState.Accepted, creation = null, digest = b.intentDigest(Extras(), second.id)),
+            second.copy(state = ResultState.Accepted, creation = null, evidenceId = "tracking/14"))) {
+            val store = Store(Json.decodeFromString(Json.encodeToString(AccountData(1, attempts = listOf(first), historyOfActions = listOf(other)))))
+            val library = Library(backgroundScope, store) { fail() }
+            library.resolve(listOf(result))
+            assertEquals(first, store.records.attempts.single())
+            store.records = store.records.copy(attempts = listOf(first.copy(state = ResultState.Unknown)))
+            val actual = library.finish(first, Receipt.Accepted, evidence = "tracking/14")
+            assertEquals(ResultState.Checking, actual.state)
+            assertTrue(actual.blocks(a))
+            assertNull(actual.evidenceId)
+        }
+        for (excluded in listOf(second.copy(state = ResultState.Rejected), second.copy(mailCheck = MailCheck(72, emptyList(), true)),
+            second.copy(creation = b.copy(recipient = "其他人")), second.copy(mailCheck = MailCheck(71, listOf(14), true)))) {
+            assertEquals(first, matchTracking(listOf(first, excluded), page, 71).single().row)
+        }
     }
 
     @Test fun interruptedLifecyclePreservesPreparedDraftAndGuardsPossibleSend() {

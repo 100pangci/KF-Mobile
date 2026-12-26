@@ -252,7 +252,7 @@ internal class OperationRecovery(
                         }
                     } else if (tracking) {
                         val page = api.community(CommunityRoute(Section.Tracking), automatic = true, reserve = permit)
-                        if (uid == api.viewer) library.resolve(matchTracking(api.recoveryRows(), page, uid))
+                        if (uid == api.viewer) library.resolve(matchTracking(api.recoveryRows(), page, uid, api.publicationRows()))
                     } else if (favorite) {
                         if (remaining < 4 && move != null) { remaining = 0; refillAt = api.now + 300_000; continue }
                         val page = api.community(CommunityRoute(Section.Favorites), automatic = true, reserve = permit)

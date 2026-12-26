@@ -713,11 +713,13 @@ internal class ForumClient(
                 if (sentBefore == null || draft.recipient.isBlank() || draft.body.isBlank()) return false
                 val after = outgoing(uid, draft.saveCopy, automatic = true)
                 if (!draft.saveCopy) {
-                    val mid = prepared.mailCheck?.newTrackingId(draft, after) ?: return false
-                    prepared.trackingProof = "tracking/$mid"
+                    val current = Attempt(prepared.attemptId.orEmpty(), target, draft, mailCheck = prepared.mailCheck)
+                    val result = matchTracking(listOf(current), after, uid, publicationRows()).singleOrNull() ?: return false
+                    prepared.trackingProof = result.proof
                     prepared.verifiedMailbox = Section.Tracking to after
                     return true
                 }
+                if (!sentBefore.complete || !after.complete) return false
                 val previous = sentBefore.rows.mapNotNull { it.target?.id }
                 val high = previous.maxOrNull() ?: 0L
                 val newCopy = after.rows.singleOrNull { entry ->
@@ -725,8 +727,11 @@ internal class ForumClient(
                         entry.correspondent == draft.recipient && (target.member == null || target.member.uid == entry.member?.uid)
                 }?.target ?: return false
                 if (newCopy.section != Section.Message || newCopy.selector != "readsnd") return false
+                val proof = "outbox/${newCopy.id}"
+                if (publicationRows().any { it.evidenceId == proof }) return false
                 val copy = communityPage(newCopy)
                 if (copy.title != draft.title || copy.rows.singleOrNull()?.title?.trim() != draft.body.trim()) return false
+                prepared.trackingProof = proof
                 prepared.verifiedMailbox = Section.Outbox to after
                 true
             }

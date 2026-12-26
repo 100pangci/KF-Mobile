@@ -8,6 +8,7 @@ import app.kf.domain.Board
 import app.kf.domain.Problem
 import app.kf.domain.Topic
 import app.kf.domain.Draft
+import app.kf.site.canOwnTracking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -240,6 +241,8 @@ internal class Library(
             for ((row, state, reason, proof, reply) in results) {
                 if (proof != null && (results.count { it.proof == proof } != 1 || data.historyOfActions.any { it.id != row.id && it.ownsProof(proof) })) continue
                 val current = data.operations.singleOrNull { it.id == row.id } ?: continue
+                if (current.target.operation == Operation.Mail && state == ResultState.Accepted &&
+                    (proof == null || !current.canOwnTracking(proof, data.operations))) continue
                 if (current.superseded) continue
                 val supplement = proof != null && (current.state == ResultState.Partial && (current.evidenceId == null || current.evidenceId == proof) ||
                     current.awaitingFloor && state == ResultState.Completed && proof == reply?.link?.evidenceId())
@@ -310,6 +313,14 @@ internal class Library(
             }
             if (current.target != attempt.target || !upgrade && current.state != ResultState.Unknown &&
                 !(outcome == Receipt.Confirmed && current.state in setOf(ResultState.Checking, ResultState.Unverifiable))) return@update data
+            if (proof != null && current.target.operation == Operation.Mail &&
+                (proof.startsWith("tracking/") && !current.canOwnTracking(proof, data.operations) ||
+                    data.operations.any { it.id != current.id && it.ownsProof(proof) })) {
+                if (current.state == ResultState.Accepted) return@update data
+                return@update data.replaceRecord(current, current.copy(
+                    state = if (current.canRead()) ResultState.Checking else ResultState.Unverifiable,
+                    archived = !current.canRead(), nextAt = resolved.nextAt, reason = "同名发送记录无法唯一归属"))
+            }
             if (proof != null && data.historyOfActions.any { it.ownsProof(proof) && it.id != current.id })
                 throw app.kf.domain.ForumFailure(Problem.Changed)
             val paid = current.paid || resolved.paid

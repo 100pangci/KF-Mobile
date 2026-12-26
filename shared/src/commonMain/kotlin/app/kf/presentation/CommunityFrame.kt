@@ -107,7 +107,7 @@ internal class CommunityFrame(
                 val owner = api.viewer ?: throw ForumFailure(Problem.UnknownOwner)
                 api.community(route).also { page ->
                     if (route.section == Section.Tracking && route.page == 1 && owner == api.viewer) {
-                        val results = app.kf.site.matchTracking(api.recoveryRows(), page, owner)
+                        val results = app.kf.site.matchTracking(api.recoveryRows(), page, owner, api.publicationRows())
                         if (results.isNotEmpty()) library.resolve(results)
                     }
                 }

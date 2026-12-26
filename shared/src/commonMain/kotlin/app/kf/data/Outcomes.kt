@@ -52,6 +52,8 @@ internal fun Draft.intentDigest(extras: Extras, salt: String): String? {
     }
     val amount = extras.amount.trimEnd('0').trimEnd('.').takeIf { '.' in extras.amount } ?: extras.amount
     val fields = when (target.operation) {
+        // A direct acceptance can precede its tracking row. Retain the comparison key without the message.
+        Operation.Mail -> listOf(recipient.trim().lowercase(), title.trim())
         Operation.Transfer -> listOf(recipient.trim().lowercase(), amount)
         Operation.Withdraw -> listOf(extras.accountType, amount)
         Operation.Folder -> listOf(title.trim())

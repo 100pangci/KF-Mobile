@@ -3,6 +3,7 @@ package app.kf.site
 import app.kf.data.Attempt
 import app.kf.data.ResultState
 import app.kf.data.evidenceId
+import app.kf.data.intentDigest
 import app.kf.data.ownsProof
 import app.kf.domain.*
 
@@ -26,6 +27,8 @@ internal data class Resolution(val row: Attempt, val state: ResultState, val rea
 internal fun MailCheck.newTrackingId(draft: Draft, after: CommunityPage): Long? {
     if (draft.saveCopy || draft.target.operation != Operation.Mail || draft.recipient.isBlank() || draft.body.isBlank() ||
         previous.any { it <= 0 } || previous.zipWithNext().any { it.first <= it.second }) return null
+    val ids = after.rows.mapNotNull { it.target?.id }
+    if (ids.size != after.rows.size || ids.any { it <= 0 } || ids.zipWithNext().any { it.first <= it.second }) return null
     val high = previous.maxOrNull() ?: 0L
     val entry = after.rows.singleOrNull { row ->
         row.target?.id != null && row.target.id > high && row.title == draft.title && row.correspondent == draft.recipient &&
@@ -39,9 +42,33 @@ internal fun MailCheck.newTrackingId(draft: Draft, after: CommunityPage): Long? 
     return entry.id
 }
 
-internal fun matchTracking(rows: List<Attempt>, page: CommunityPage, uid: Long): List<Resolution> = rows.mapNotNull { row ->
+// Unlike a sent copy, tracking has no body. Even an archived or directly accepted message
+// can still explain a new row. A missing baseline cannot exclude a competing intent.
+internal fun Attempt.canOwnTracking(proof: String, contenders: List<Attempt>): Boolean {
+    val draft = creation ?: return false
+    val check = mailCheck ?: return false
+    val id = proof.removePrefix("tracking/").toLongOrNull() ?: return false
+    if (proof != "tracking/$id" || id <= (check.previous.maxOrNull() ?: 0) || draft.saveCopy ||
+        target.operation != Operation.Mail || draft.target != target || evidenceId != null) return false
+    return contenders.none { other ->
+        if (other.id == this.id || other.target.operation != Operation.Mail ||
+            other.state in setOf(ResultState.NotSent, ResultState.Prepared, ResultState.Rejected)) return@none false
+        val prior = other.mailCheck
+        if (prior != null && prior.viewer != check.viewer) return@none false
+        if (other.evidenceId?.startsWith("tracking/") == true) return@none other.evidenceId == proof
+        if (other.target.member != null && target.member != null && other.target.member.uid != target.member.uid) return@none false
+        if (prior != null && prior.previous.all { it > 0 } && prior.previous.zipWithNext().all { it.first > it.second } &&
+            (prior.previous.firstOrNull() ?: 0) >= id) return@none false
+        val scope = other.creation?.intentDigest(Extras(), other.id) ?: other.digest
+        scope == null || scope == draft.intentDigest(Extras(), other.id)
+    }
+}
+
+internal fun matchTracking(rows: List<Attempt>, page: CommunityPage, uid: Long, contenders: List<Attempt> = rows): List<Resolution> = rows.mapNotNull { row ->
+    if (row.state !in setOf(ResultState.Checking, ResultState.Unverifiable, ResultState.Unknown)) return@mapNotNull null
     val check = row.mailCheck?.takeIf { it.viewer == uid && row.creation?.target == row.target } ?: return@mapNotNull null
     val id = check.newTrackingId(row.creation ?: return@mapNotNull null, page) ?: return@mapNotNull null
+    if (!row.canOwnTracking("tracking/$id", contenders)) return@mapNotNull null
     Resolution(row, ResultState.Accepted, "新增跟踪记录，不能证明送达或已读", "tracking/$id")
 }.groupBy { it.proof }.values.mapNotNull { it.singleOrNull() }
 
