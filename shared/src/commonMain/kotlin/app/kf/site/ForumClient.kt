@@ -667,6 +667,7 @@ internal class ForumClient(
                     Operation.Move -> {
                         if (!present || category == null || favorites.categoryPage != category) return false
                         val all = communityPage(CommunityRoute(Section.Favorites))
+                        if (all.tabs.singleOrNull { it.second.id == category }?.first != prepared.defaults.categories[draft.category]) return false
                         if (!all.verifyCategory(category, favorites) { id -> communityPage(CommunityRoute(Section.Favorites, id = id)) }) return false
                         prepared.verifiedFavorites = all
                         true

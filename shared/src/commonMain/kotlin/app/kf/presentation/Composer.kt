@@ -333,6 +333,11 @@ internal class Composer(
                         val owner = api.viewer ?: throw ForumFailure(Problem.UnknownOwner)
                         attempt = attempt.copy(allocationOwner = owner, digest = allocationDigest(id, owner, form.points(extras.points)))
                     }
+                    if (target.operation == Operation.Move) {
+                        val category = active.draft.category
+                        val label = form.defaults.categories[category] ?: throw ForumFailure(Problem.FormChanged)
+                        attempt = attempt.copy(digest = moveDigest(id, category.toLong(), label))
+                    }
                     library.begin(attempt, active.draft, extras, newIntent)
                 }
             } catch (e: Exception) {

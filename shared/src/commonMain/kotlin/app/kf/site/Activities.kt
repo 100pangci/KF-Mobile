@@ -55,7 +55,7 @@ private fun Document.rewardLinks() = select(".dcol table a[href]").mapNotNull { 
         "3" -> Target(Claim, rewardPeriod = ForumParser.owner(this)?.let { link.rewardPeriod(it) }).takeIf {
             url.only("ok", "safeid") && link.text().startsWith("你可以领取") && "KFB" in link.text() &&
                 link.select("*").none { child -> child.invisible() } &&
-                link.closest("td")?.text()?.let { text -> !Regex("已领取|已领过|不可领取|尚未|不能领取|领取失败|明天|冷却|已过期").containsMatchIn(text) } == true &&
+                link.closest("td")?.text()?.let { text -> !Regex("已领取|已领过|不可领取|尚未|不能领取|领取失败|明天再|冷却|已过期").containsMatchIn(text) } == true &&
                 link.closest(".k_flr,blockquote,aside,.k_msg_read_body") == null && selectFirst(".error,.k_error,.k_msgbox,[role=alert]") == null
         }
         "2" -> Target(NameColor, item = url.number("color")).takeIf {

@@ -68,6 +68,9 @@ internal fun allocationDigest(salt: String, owner: Long, points: Map<String, Str
     return "points-v1:" + ("$salt/$owner/" + keys.joinToString("/") { points.getValue(it) }).encodeUtf8().sha256().hex()
 }
 
+internal fun moveDigest(salt: String, category: Long, label: String) =
+    "move-v2:" + ("$salt/$category/${label.length}:$label").encodeUtf8().sha256().hex()
+
 internal fun Attempt.missingFaces() = target.operation.post && creation?.body?.contains("[s:", true) == true &&
     faces == null && replyCheck?.smileRoot?.matches(Regex("[0-9]{10}")) != true
 
@@ -79,8 +82,8 @@ internal fun Attempt.canRead() = !missingFaces() && when (target.operation) {
         target.page > 0 && creation?.target == target && creation.files == 0
     Operation.Buy -> target.topic != null && target.post != null && target.floor != null && target.page > 0
     Operation.Favorite, Operation.Unfavorite -> target.topic != null
-    Operation.Folder, Operation.Move -> origin == "1.2.1" && digest?.matches(Regex("[0-9a-f]{64}")) == true &&
-        (target.operation == Operation.Folder || target.topic != null)
+    Operation.Folder -> origin == "1.2.1" && digest?.matches(Regex("[0-9a-f]{64}")) == true
+    Operation.Move -> origin == "1.2.1" && target.topic != null && digest?.matches(Regex("(?:move-v2:)?[0-9a-f]{64}")) == true
     Operation.Allocate -> target == Target(Operation.Allocate) && allocationOwner != null && allocationOwner > 0 &&
         digest?.matches(Regex("points-v1:[a-f0-9]{64}")) == true
     else -> false

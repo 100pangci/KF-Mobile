@@ -198,9 +198,10 @@ class OperationRecoveryTest {
     }
 
     @Test fun roundThreeUnmarkedFavoriteCategoriesNeedDisjointCompleteMembership() = runTest {
-        for (destination in listOf(5L, 0L)) {
+        for (destination in listOf(5L, 0L)) for (renamed in listOf(false, true)) {
             val draft = Draft(Target(Operation.Move, topic = topic), category = destination.toString())
-            val row = Attempt("move", draft.target, origin = "1.2.1", digest = draft.intentDigest(Extras(), "move"), state = ResultState.Checking)
+            val label = if (renamed) "旧分类" else if (destination == 0L) "默认" else "摄影"
+            val row = Attempt("move", draft.target, origin = "1.2.1", digest = moveDigest("move", destination, label), state = ResultState.Checking)
             val store = Store(AccountData(1, attempts = listOf(row)))
             val library = Library(backgroundScope, store) { fail() }
             val engine = MockEngine { req ->
@@ -220,9 +221,10 @@ class OperationRecoveryTest {
                 api.bindOwner(71)
                 OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
                 val result = library.data.first { it.operations.singleOrNull()?.let { r -> !r.checkingNow && r.checks > 0 } == true }
-                assertEquals(ResultState.Satisfied, result.operations.single().state)
+                assertEquals(if (renamed) ResultState.Unverifiable else ResultState.Satisfied, result.operations.single().state)
                 assertEquals(setOf(2L, 3L), result.confirmedBookmarks)
-                assertEquals(listOf(null, destination, 5L - destination), engine.requestHistory.map { it.url.parameters["type"]?.toLong() })
+                val expected = if (renamed) listOf(null) else listOf(null, destination, 5L - destination)
+                assertEquals(expected, engine.requestHistory.map { it.url.parameters["type"]?.toLong() })
             }
         }
     }

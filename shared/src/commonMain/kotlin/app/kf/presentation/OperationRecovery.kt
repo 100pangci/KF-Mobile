@@ -72,8 +72,9 @@ internal class OperationRecovery(
         if (folders.isNotEmpty()) library.resolve(folders)
         val moves = moving.mapNotNull { row ->
             if (all.rows.none { it.topic?.ref?.id == row.target.topic?.id }) return@mapNotNull null
-            val category = all.tabs.singleOrNull { (_, route) -> route.id != null &&
-                Draft(row.target, category = route.id.toString()).intentDigest(Extras(), row.id) == row.digest }?.second?.id
+            val category = all.tabs.singleOrNull { (label, route) -> route.id != null &&
+                (moveDigest(row.id, route.id, label) == row.digest ||
+                    Draft(row.target, category = route.id.toString()).intentDigest(Extras(), row.id) == row.digest) }?.second?.id
             category?.let { it to row }
         }
         val unavailable = moving.filterNot { row -> moves.any { it.second == row } }
