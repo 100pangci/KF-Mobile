@@ -44,7 +44,10 @@ internal class Library(
             store.update { it.migrateDrafts().recoverInterrupted() } else data
     } }
 
-    fun reload() = write { store.read().migrateDrafts() }
+    fun reload() = write {
+        if (unsettled.isNotEmpty()) settleChecks()
+        store.read().migrateDrafts()
+    }
 
     fun toggle(topic: Topic) = write {
         store.set(topic, saved.value.none { it.ref.id == topic.ref.id })
@@ -144,7 +147,7 @@ internal class Library(
         val prepared = attempt.copy(state = ResultState.Prepared, submittedAt = null)
         profile.value = store.update { original ->
             val data = original.migrateDrafts()
-            if (data.claimBlocked(draft.target) || data.attempts.any { it.blocks(draft, extras) } || data.historyOfActions.any { it.state == ResultState.Refresh && it.covers(draft.target) } ||
+            if (data.claimBlocked(draft.target) || data.duplicate(draft, extras) != null || data.historyOfActions.any { it.state == ResultState.Refresh && it.covers(draft.target) } ||
                 !acknowledged && data.riskFor(draft, extras)) throw app.kf.domain.ForumFailure(Problem.UserData)
             val drafts = if (draft.target.operation.writing) listOf(draft) + data.drafts.filterNot { it.target.key == draft.target.key } else data.drafts
             data.copy(attempts = data.attempts + prepared, drafts = drafts)
@@ -155,7 +158,7 @@ internal class Library(
             // A later edit supersedes earlier snapshots. Keep their uncertainty and original content.
             next.copy(drafts = data.drafts.filterNot { it == draft }, attempts = next.attempts.map { row ->
                 if (attempt.target.operation == Operation.Edit && row.id != attempt.id && row.covers(attempt.target))
-                    row.copy(archived = true, checksStopped = true, state = ResultState.Unverifiable,
+                    row.copy(archived = true, checksStopped = true, superseded = true, checkingNow = false, state = ResultState.Unverifiable,
                         reason = "已有后续编辑，无法用当前正文核实旧版本") else row
             })
         }
@@ -163,6 +166,7 @@ internal class Library(
 
     // A reservation belongs to this Reader only. It expires automatically on process death.
     private val held = mutableSetOf<String>()
+    private val unsettled = mutableMapOf<String, Pair<Attempt, Boolean>>()
     suspend fun reserveChecks(rows: List<Attempt>, now: Long = nowMillis()): List<Attempt> = lock.withLock {
         val current = profile.value.operations.associateBy { it.id }
         rows.filter { row -> current[row.id] == row && !row.checkingNow && !row.checksStopped && row.checks < 3 &&
@@ -183,17 +187,24 @@ internal class Library(
     }
 
     suspend fun finishChecks(rows: List<Attempt>, handedOff: Set<String>) = lock.withLock {
-        val before = rows.associateBy { it.id }
-        held.removeAll(before.keys)
-        if (profile.value.operations.none { it.id in before && it.checkingNow }) return@withLock
+        for (row in rows) {
+            held.remove(row.id)
+            if (profile.value.operations.any { it.id == row.id && it.checkingNow }) unsettled[row.id] = row to (row.id in handedOff)
+        }
+        if (unsettled.isNotEmpty()) settleChecks()
+    }
+
+    // Keep the dispatch decision until the store acknowledges it, even after a transient failure.
+    private suspend fun settleChecks() {
         profile.value = store.update { data ->
             fun settle(row: Attempt): Attempt {
-                val previous = before[row.id] ?: return row
+                val (previous, sent) = unsettled[row.id] ?: return row
                 if (!row.checkingNow || previous.checks + 1 != row.checks) return row
-                return if (row.id in handedOff) row.afterCheck() else previous.copy(archived = row.archived)
+                return if (sent) row.afterCheck() else previous.copy(archived = row.archived)
             }
             data.copy(attempts = data.attempts.map(::settle), historyOfActions = data.historyOfActions.map(::settle))
         }
+        unsettled.clear()
     }
 
     suspend fun resolve(results: List<app.kf.site.Resolution>) = lock.withLock {
@@ -202,7 +213,7 @@ internal class Library(
             for ((row, state, reason, proof) in results) {
                 if (proof != null && (results.count { it.proof == proof } != 1 || data.historyOfActions.any { it.id != row.id && it.ownsProof(proof) })) continue
                 val current = data.operations.singleOrNull { it.id == row.id } ?: continue
-                if (current.target.operation == Operation.Edit && current.checksStopped) continue
+                if (current.superseded) continue
                 val supplement = current.state == ResultState.Partial && proof != null && (current.evidenceId == null || current.evidenceId == proof)
                 if (current.copy(archived = row.archived) != row || !supplement && current.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable)) continue
                 val stopped = state == ResultState.Unverifiable || state == ResultState.Refresh
@@ -241,7 +252,8 @@ internal class Library(
         val resolved = attempt.copy(state = state, checkedAt = nowMillis(), paid = attempt.paid || outcome == Receipt.Paid,
             archived = attempt.archived || state == ResultState.Unverifiable, evidenceId = proof,
             nextAt = nowMillis() + 15_000,
-            creation = attempt.creation.takeIf { outcome == Receipt.Unknown || attempt.origin != "1.2.1" || partial != null },
+            creation = attempt.creation.takeIf { outcome == Receipt.Unknown || attempt.origin != "1.2.1" || partial != null ||
+                outcome == Receipt.Confirmed && attempt.replyCheck != null && proof == null },
             reason = partial ?: when (outcome) {
                 Receipt.Paid -> "已收到付款回执，尚未加载正文，不会再次付款"
                 Receipt.Accepted -> "已收到受理证据，不代表送达或已读"
@@ -260,7 +272,7 @@ internal class Library(
         profile.value = store.update { original ->
             val data = original.migrateDrafts()
             val current = data.operations.singleOrNull { it.id == attempt.id } ?: return@update data
-            if (current.target.operation == Operation.Edit && current.checksStopped) return@update data
+            if (current.superseded) return@update data
             val upgrade = outcome == Receipt.Confirmed && when (current.state) {
                 ResultState.Accepted -> attempt.target.operation == Operation.Mail
                 ResultState.Partial -> attempt.target.operation.post

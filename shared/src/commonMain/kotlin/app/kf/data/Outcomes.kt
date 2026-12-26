@@ -119,6 +119,10 @@ internal fun AccountData.claimBlocked(target: Target) = target.operation == Oper
 
 internal val AccountData.operations get() = attempts + historyOfActions
 
+// A missing upload proof must not offer a second publication of the same text and bytes.
+internal fun AccountData.duplicate(draft: Draft, extras: Extras) = attempts.firstOrNull { it.blocks(draft, extras) }
+    ?: historyOfActions.firstOrNull { it.state == ResultState.Partial && it.target.operation.post && it.blocks(draft, extras) }
+
 internal fun Attempt.afterCheck(): Attempt {
     val exhausted = checks >= 3 && state == ResultState.Checking && !paid
     return copy(checkingNow = false, archived = archived || exhausted,

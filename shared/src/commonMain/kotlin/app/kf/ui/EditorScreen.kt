@@ -2,6 +2,7 @@ package app.kf.ui
 
 import app.kf.data.riskFor
 import app.kf.data.claimBlocked
+import app.kf.data.duplicate
 import app.kf.data.ResultState
 
 import androidx.compose.foundation.layout.*
@@ -103,9 +104,9 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     }
     val locked = edit.sending || edit.closing || !edit.restored || draft.pending || edit.receipt == Receipt.Confirmed ||
         (edit.loading && (op == Edit || op == Block || op == Profile || op == Quote))
-    val duplicate = remember(records.attempts, draft, extras.uploads) {
+    val duplicate = remember(records.attempts, records.historyOfActions, draft, extras.uploads) {
         if (!op.post || draft.pending || draft.files != extras.uploads.size) null
-        else records.attempts.firstOrNull { it.blocks(draft, extras) }
+        else records.duplicate(draft, extras)
     }
     val issue = edit.validation() ?: when {
         records.claimBlocked(draft.target) -> "这个周期已有领取记录，请勿重复领取。"

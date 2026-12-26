@@ -300,7 +300,7 @@ internal class Composer(
             feedback.value = "存在可能重复的操作，请确认这是另一笔新操作"
             return
         }
-        val previous = library.data.value.attempts.firstOrNull { it.blocks(active.draft, active.extras) }
+        val previous = library.data.value.duplicate(active.draft, active.extras)
         if (previous != null) {
             feedback.value = "上次发送的结果还不确定，请勿重复发送相同内容"
             return
@@ -362,7 +362,7 @@ internal class Composer(
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 localIssues += if (outcome is Receipt.Rejected && target.operation.writing) "本机草稿未恢复" else "本机操作记录未更新"
-                if (form.dispatched && !pending) scope.launch {
+                if (form.dispatched && (e as? ForumFailure)?.problem != Problem.Changed) scope.launch {
                     delay(5_000)
                     try { record(outcome) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
                 }
@@ -396,7 +396,7 @@ internal class Composer(
                 if (target.operation == Operation.Claim) feedback.value = "领取成功，明天再来"
                 if (target.operation == Operation.Equip) feedback.value = "装备完毕"
                 if (form.currentOnly) feedback.value = library.data.value.operations.singleOrNull { it.id == id }?.reason
-                if (target.operation in setOf(Operation.Buy, Operation.Claim, Operation.Equip) || target.operation.writing || form.verifiedPost != null) close()
+                if (target.operation in setOf(Operation.Buy, Operation.Claim, Operation.Equip, Operation.Move) || target.operation.writing || form.verifiedPost != null) close()
                 val status = form.partial ?: when {
                     target.operation == Operation.Mail || outcome == Receipt.Moderated -> feedback.value
                     target.operation == Operation.Buy -> "本楼已解锁"

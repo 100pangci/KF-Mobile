@@ -277,6 +277,13 @@ class ComposerTest {
                 assertEquals(ids.map { "2/$it" }.toSet(), matches(bound, ids).map { it.proof }.toSet())
             }
             assertEquals(ResultState.Partial, matches(rows.take(1), listOf(82)).single().state)
+            val partial = rows.first().copy(state = ResultState.Partial, evidenceId = "2/82")
+            val saved = AccountData(1, historyOfActions = listOf(partial))
+            assertEquals(partial, saved.duplicate(draft, extras(1)))
+            assertNull(saved.duplicate(draft, extras(2)))
+            assertTrue(matches(rows.takeLast(1) + partial, listOf(82)).isEmpty())
+            assertEquals("2/83", matches(rows.takeLast(1) + partial, listOf(82, 83)).single().proof)
+            assertTrue(matches(bound.map { it.copy(replyCheck = it.replyCheck!!.copy(issued = listOf(82))) }, listOf(82)).isEmpty())
         }
     }
 

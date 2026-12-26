@@ -21,6 +21,28 @@ import kotlin.test.*
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
+    @Test fun storageRecoverySettlesOnlyOrphansAndPreservesTheDispatchDecision() = runTest {
+        for (sent in listOf(false, true)) {
+            val row = old.copy(origin = "1.2.1", checks = 2, state = ResultState.Checking)
+            val store = Store(AccountData(1, attempts = listOf(row)))
+            val library = Library(backgroundScope, store) { fail() }
+            val held = library.reserveChecks(listOf(row), 1)
+            library.startChecks(held, 1)
+            library.reload(); library.awaitWrites()
+            assertTrue(library.data.value.attempts.single().checkingNow)
+            store.onSave = { throw ForumFailure(Problem.Storage) }
+            assertFailsWith<ForumFailure> { library.finishChecks(held, if (sent) setOf(row.id) else emptySet()) }
+            store.onSave = {}
+            library.reload(); library.awaitWrites()
+            val saved = store.records.attempts.single()
+            assertFalse(saved.checkingNow)
+            if (sent) {
+                assertEquals(3, saved.checks)
+                assertEquals(ResultState.Unverifiable, saved.state)
+            } else assertEquals(row, saved)
+        }
+    }
+
     @Test fun dispatchGateRefundsOnlyUnsentReadsAndTheThirdReadCanResolveDirectly() = runTest {
         for (used in listOf(0, 2)) for (fault in listOf("owner", "challenge", "cooldown", "cancel", "storage", "timeout")) {
             val row = old.copy(origin = "1.2.1", checks = used, state = ResultState.Checking)
@@ -151,7 +173,7 @@ class OperationRecoveryTest {
             ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
                 api.bindOwner(71)
                 OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
-                val result = library.data.first { it.operations.singleOrNull()?.let { r -> r.state == ResultState.Satisfied || r.checks == 3 || r.nextAt > 0 && r.reason.contains("稍后") } == true }
+                val result = library.data.first { it.operations.singleOrNull()?.let { r -> !r.checkingNow && r.checks > 0 } == true }
                 assertEquals(ResultState.Satisfied, result.operations.single().state)
                 assertEquals(setOf(2L, 3L), result.confirmedBookmarks)
                 assertEquals(listOf(null, destination, 5L - destination), engine.requestHistory.map { it.url.parameters["type"]?.toLong() })
