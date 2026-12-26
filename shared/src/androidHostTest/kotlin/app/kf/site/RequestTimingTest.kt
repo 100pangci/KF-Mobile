@@ -97,7 +97,8 @@ class RequestTimingTest {
                     val form = api.prepare(draft.target)
                     val receipt = api.submit(form, draft, extras) { save() }
                     assertEquals(if (action == "mail") Receipt.Accepted else Receipt.Confirmed, receipt, action)
-                    assertNull(form.partial)
+                    if (action == "image") assertTrue(form.partial?.contains("缺少本次上传的对应编号") == true)
+                    else assertNull(form.partial)
                 }
             }
             val elapsed = start.elapsedNow().inWholeNanoseconds

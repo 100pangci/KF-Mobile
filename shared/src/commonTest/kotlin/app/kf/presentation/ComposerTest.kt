@@ -242,7 +242,10 @@ class ComposerTest {
         fun post(id: Int) = """<div class=k_flr id=pid$id><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
             <div class=k_flr_body>补图<img data-aid=$id src='attachment/$id.png'></div></div>"""
         var sent = 0
-        val engine = MockEngine { req -> when {
+        val exchanges = mutableListOf<String>()
+        val engine = MockEngine { req ->
+            exchanges += req.method.value + req.url.encodedPath
+            when {
             req.method == HttpMethod.Post -> { sent++; throw IOException("lost") }
             req.url.encodedPath == "/post.php" -> respond(form)
             else -> respond(if (sent == 2) before + post(82) else before)
@@ -262,7 +265,7 @@ class ComposerTest {
                 assertTrue(store.records.attempts.single { it.blocks(draft, extras(index)) }.archived)
             }
             assertEquals(List(2) { listOf("GET/post.php", "GET/read.php", "POST/post.php", "GET/read.php") }.flatten(),
-                engine.requestHistory.map { it.method.value + it.url.encodedPath })
+                exchanges)
             fun matches(rows: List<Attempt>, ids: List<Int>): List<Resolution> {
                 val html = before + ids.joinToString("") { post(it) }
                 return matchReading(rows, ForumParser.parse(PageKey.Read(topic), html) as ForumPage.Reading, 71, html)
