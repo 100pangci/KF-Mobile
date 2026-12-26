@@ -44,6 +44,23 @@ class ReceiptTests(unittest.TestCase):
         groups = {'直接': direct, '常规': operations - direct,
                   '独立': {'Login', 'AddBookmark', 'RemoveBookmark', 'OpenInboxMessage'},
                   '网页': {'sywp', 'cswp', 'rlzb', '连战'}}
+        current = (ROOT / 'docs/v1.2.1/ROUND3.md').read_text(encoding='utf-8')
+        details = [line.split('|')[1:-1] for line in current.splitlines() if line.startswith('|') and line.endswith('|')]
+        sums = [0, 0, 0]
+        for name, expected in groups.items():
+            entries = [row for row in details if row[0] == name and len(row) != 4]
+            self.assertCountEqual(expected, [row[1] for row in entries])
+            for row in entries:
+                self.assertEqual(7, len(row))
+                self.assertTrue(all(cell.strip() for cell in row))
+                self.assertIn(row[3], ('有', '无'))
+                self.assertIn(row[4], ('有', '无'))
+                self.assertIn(row[6], ('未测', '已测', '跳过'))
+            counts = [sum(row[col] == value for row in entries) for col, value in ((3, '有'), (4, '有'), (6, '已测'))]
+            self.assertIn([name, *(f'{n}/{len(entries)}' for n in counts)], details)
+            if name in ('直接', '常规'):
+                sums = [a + b for a, b in zip(sums, counts)]
+        self.assertIn(['Operation', *(f'{n}/31' for n in sums)], details)
         doc = (ROOT / 'docs/v1.2.1/ROUND2.md').read_text(encoding='utf-8')
         rows = [line.split('|')[1:-1] for line in doc.splitlines() if line.startswith('|') and line.endswith('|')]
         for name, expected in groups.items():
