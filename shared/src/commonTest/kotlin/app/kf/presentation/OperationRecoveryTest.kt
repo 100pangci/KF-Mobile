@@ -18,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.Json
 import kotlin.test.*
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
@@ -64,6 +65,32 @@ class OperationRecoveryTest {
             library.data.first { it.attempts.all { row -> row.archived } }
             assertEquals(2, engine.requestHistory.size)
             assertTrue(store.records.attempts.all { it.checks == 3 && !it.checkingNow })
+        }
+    }
+
+    @Test fun transientStorageFailureResumesTheLastReadWithoutOpeningAnyScreen() = runTest(timeout = 15.seconds) {
+        val row = old.copy(origin = "1.2.1", checks = 2, state = ResultState.Checking)
+        val store = Store(AccountData(1, attempts = listOf(row)))
+        val library = Library(backgroundScope, store) { fail() }
+        val refused = CompletableDeferred<Unit>()
+        store.onSave = { data ->
+            if (data.attempts.any { it.checkingNow } && refused.complete(Unit)) throw ForumFailure(Problem.Storage)
+        }
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("/read.php", request.url.encodedPath)
+            respond(text)
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            refused.await()
+            assertEquals(row, store.records.attempts.single())
+            assertTrue(engine.requestHistory.isEmpty())
+            library.data.first { it.historyOfActions.isNotEmpty() }
+            assertEquals("2/41", store.records.historyOfActions.single().evidenceId)
+            assertEquals(3, store.records.historyOfActions.single().checks)
+            assertEquals(1, engine.requestHistory.size)
         }
     }
 

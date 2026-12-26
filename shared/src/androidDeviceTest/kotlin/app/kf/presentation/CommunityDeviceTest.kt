@@ -127,15 +127,17 @@ class CommunityDeviceTest {
         fun enter() {
             ui.runOnIdle { reader.show(CommunityRoute(Section.Growth)) }
             panel(reader, Section.Growth)
-            ui.onNodeWithText("领取神秘奖励").performClick(); editor(reader)
         }
         enter()
+        ui.onNodeWithText("领取神秘奖励").performClick(); editor(reader)
         ui.onNodeWithText("提交").performClick(); ui.onNodeWithText("确认提交").performClick()
         ui.waitUntil(15_000) { reader.composer.state.value == null }
         forum.growthFixture = page.replace("safeid=example", "safeid=rotated")
         ui.runOnIdle { reader.back() }
         enter()
-        ui.onNodeWithText("提交").assertIsNotEnabled()
+        ui.onNodeWithText("本周期已有领取记录").assertIsDisplayed()
+        ui.onNodeWithText("领取神秘奖励").assertDoesNotExist()
+        assertNull(reader.composer.state.value)
         assertEquals(1, forum.claims.get())
     }
 

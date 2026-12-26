@@ -107,11 +107,16 @@ class ComposerTest {
     private class Store : LibraryStore, PageStore {
         var records = AccountData(1)
         var full = false
+        var failDispatchSave = false
         var invalidations = 0
         override suspend fun read() = records
         override suspend fun update(transform: (AccountData) -> AccountData): AccountData {
             if (full) throw ForumFailure(Problem.Storage)
-            return transform(records).also { records = it }
+            return transform(records).also { updated ->
+                if (failDispatchSave && records.attempts.any { it.state == ResultState.Prepared } &&
+                    updated.attempts.any { it.state == ResultState.Unknown }) throw ForumFailure(Problem.Storage)
+                records = updated
+            }
         }
         override suspend fun get(key: String): Snapshot? = null
         override suspend fun put(key: String, value: Snapshot) = Unit
@@ -378,6 +383,20 @@ class ComposerTest {
         }
     }
 
+    @Test fun failedDispatchSaveMustNotLeaveAnUnsentDraftBlockedUntilRestart() = runTest {
+        val store = Store().apply { failDispatchSave = true }
+        val library = Library(backgroundScope, store) { fail() }
+        val row = Attempt("stopped", target, note, origin = "1.2.1")
+        assertEquals(Problem.Storage, assertFailsWith<ForumFailure> { library.begin(row, note) }.problem)
+        assertEquals(note, store.records.drafts.single())
+        assertNull(library.data.value.duplicate(note, Extras()))
+        assertEquals(ResultState.NotSent, store.records.historyOfActions.single().state)
+        store.failDispatchSave = false
+        library.begin(row.copy(id = "sent"), note)
+        assertEquals("sent", store.records.attempts.single().id)
+        assertTrue(store.records.drafts.isEmpty())
+    }
+
     @Test fun roundThreeClaimPeriodMustSurviveRestartAndRequireFreshEligibility() = runTest {
         fun page(day: String) = growthExample.replace("每日奖励", "每日奖励（领取周期：$day）")
         val store = Store()
@@ -399,8 +418,10 @@ class ComposerTest {
             assertTrue(store.records.claimBlocked(target()))
             val yesterday = target()
             val again = backgroundScope.editor(store, api)
-            again.open(yesterday); again.ready(); again.send(true, newIntent = true)
-            assertFalse(again.state.value!!.sending)
+            val requests = engine.requestHistory.size
+            again.open(yesterday); again.send(true, newIntent = true)
+            assertNull(again.state.value)
+            assertEquals(requests, engine.requestHistory.size)
             day = "2026-12-27"
             assertFalse(store.records.riskFor(Draft(target()), Extras()))
             assertFalse(store.records.claimBlocked(target()))
