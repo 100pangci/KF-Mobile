@@ -34,6 +34,16 @@ internal fun PostLink.evidenceId(): String? = (post as? PostId.Reply)?.let { "${
 
 /** Encrypted with the account. Do not store the payee, memo, amount or account type. */
 internal fun Draft.intentDigest(extras: Extras, salt: String): String? {
+    if (target.operation.post) {
+        if (files != extras.uploads.size) return null
+        val fields = buildList {
+            add(target.key); add(submittedBody().trim()); add(title.trim()); add(recipient.trim().lowercase())
+            resource?.let { add(it.title("", title, true)) }
+            originals.forEach { add(if (it in removed) "remove/$it" else "keep/$it") }
+            extras.uploads.forEachIndexed { index, file -> add("new/${index + 1}/${file.contentHash}") }
+        }
+        return "post-v1:" + (salt + fields.joinToString { "${it.length}:$it" }).encodeUtf8().sha256().hex()
+    }
     val amount = extras.amount.trimEnd('0').trimEnd('.').takeIf { '.' in extras.amount } ?: extras.amount
     val fields = when (target.operation) {
         Operation.Transfer -> listOf(recipient.trim().lowercase(), amount)
@@ -71,7 +81,7 @@ internal fun Attempt.risk(draft: Draft, extras: Extras): Boolean {
     if (target.operation != other.operation) return false
     if (target.operation == Operation.Buy && target.post == null) return target.topic == null || target.topic.id == other.topic?.id
     if (!covers(other)) return false
-    if (digest != null && digest != draft.intentDigest(extras, id)) return false
+    if (!target.operation.post && digest != null && digest != draft.intentDigest(extras, id)) return false
     return target.operation.money || target.operation.activity != null || target.operation.needsConsent ||
         packet && (extras.packetEnabled || extras.packet.isNotBlank()) || creation == null && target.operation.writing
 }

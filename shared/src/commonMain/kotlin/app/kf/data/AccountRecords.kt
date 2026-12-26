@@ -52,12 +52,21 @@ internal data class Attempt(val id: String, val target: Target, val creation: Dr
         return target.key == other.key
     }
 
-    fun blocks(draft: Draft): Boolean {
+    fun blocks(draft: Draft, extras: Extras = Extras()): Boolean {
         // Composing to the same recipient from their profile or from a blank form is one action.
         val mail = target.operation == Operation.Mail && draft.target.operation == Operation.Mail
         if (!covers(draft.target) && !mail) return false
         if (target.operation == Operation.Buy) return true
         if (creation == null) return false
+        if (target.operation.post) {
+            if (creation.files != draft.files) return false
+            if (digest?.startsWith("post-v1:") == true) {
+                draft.intentDigest(extras, id)?.let { return digest == it }
+            }
+            // Legacy records and drafts awaiting re-selection have no comparable bytes.
+            if (creation.submittedBody().trim() != draft.submittedBody().trim()) return false
+            return creation.title.trim() == draft.title.trim()
+        }
         return creation.body.trim() == draft.body.trim() && creation.title.trim() == draft.title.trim() &&
             creation.recipient.trim().equals(draft.recipient.trim(), ignoreCase = true)
     }

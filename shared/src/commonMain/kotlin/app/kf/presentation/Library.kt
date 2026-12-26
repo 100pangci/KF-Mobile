@@ -144,7 +144,7 @@ internal class Library(
         val prepared = attempt.copy(state = ResultState.Prepared, submittedAt = null)
         profile.value = store.update { original ->
             val data = original.migrateDrafts()
-            if (data.attempts.any { it.blocks(draft) } || data.historyOfActions.any { it.state == ResultState.Refresh && it.covers(draft.target) } ||
+            if (data.attempts.any { it.blocks(draft, extras) } || data.historyOfActions.any { it.state == ResultState.Refresh && it.covers(draft.target) } ||
                 !acknowledged && data.riskFor(draft, extras)) throw app.kf.domain.ForumFailure(Problem.UserData)
             val drafts = if (draft.target.operation.writing) listOf(draft) + data.drafts.filterNot { it.target.key == draft.target.key } else data.drafts
             data.copy(attempts = data.attempts + prepared, drafts = drafts)

@@ -49,7 +49,8 @@ internal class Prepared internal constructor(
             defaults.draft == it.draft && defaults.categories == it.categories && defaults.extras == it.extras &&
                 defaults.notice == it.notice && defaults.balances == it.balances && defaults.packet == it.packet &&
                 defaults.attachments == it.attachments && defaults.topics == it.topics && defaults.posts == it.posts &&
-                defaults.resourceDate == it.resourceDate && defaults.price == it.price && defaults.cost == it.cost && defaults.pointLabels == it.pointLabels
+                defaults.resourceDate == it.resourceDate && defaults.price == it.price && defaults.cost == it.cost && defaults.pointLabels == it.pointLabels &&
+                defaults.smileRoot == it.smileRoot && defaults.removable == it.removable
         })
         return new
     }
@@ -89,7 +90,8 @@ internal class Prepared internal constructor(
                     val words = draft.keywords.split(',').filter { it.isNotBlank() }
                     checkForm(words.size <= 5 && draft.keywords.length <= 75 && words.all { it.encodeToByteArray().size <= 16 })
                     append("diy_guanjianci", draft.keywords)
-                    keep.forEach { append("keep[]", it) }
+                    checkForm(draft.originals == defaults.draft.originals && defaults.removable.containsAll(draft.removed))
+                    keep.filterNot { it.toLong() in draft.removed }.forEach { append("keep[]", it) }
                     checkForm(draft.files == extra.uploads.size && draft.files <= 5 && (draft.files == 0 || defaults.attachments))
                     val body = draft.submittedBody()
                     for (n in 1..draft.files) {
@@ -153,7 +155,7 @@ internal class Prepared internal constructor(
                     else -> changed()
                 }
                 checkForm(file.bytes.size in 1..(if (avatar) 262144 else 1048576))
-                val extension = if (file.extension == "jpeg") "jpg" else file.extension
+                val extension = file.wireExtension
                 append(if (avatar) "upload" else "attachment_${i + 1}", file.bytes, Headers.build {
                     append(HttpHeaders.ContentType, mime)
                     append(HttpHeaders.ContentDisposition, "filename=\"file${i + 1}.$extension\"")
@@ -301,10 +303,15 @@ internal object WriteForms {
             val types = if (f.selectFirst("select[name=p_type]") != null) f.choices("p_type") else emptyMap()
             val input = blank.copy(title = f.inputValue("atc_title"), body = f.field("atc_content").wholeText(), resource = if (structured) ResourceTitle() else null,
                 keywords = f.inputValue("diy_guanjianci"), category = if (types.isNotEmpty()) f.selected("p_type") else "")
-            val keep = f.select("input[name]").filter { it.attr("name") == "keep[]" }.map {
-                it.attr("value").takeIf { v -> v.toLongOrNull() != null } ?: changed()
+            val controls = f.select("input[name]").filter { it.attr("name") == "keep[]" }
+            val keep = controls.map {
+                checkForm(op == Edit && !it.hasAttr("disabled"))
+                it.attr("value").takeIf { v -> (v.toLongOrNull() ?: 0) > 0 } ?: changed()
             }
-            val defaults = EditorDefaults(input, types, packet = op == New && f.selectFirst("input[name=packet_on]") != null,
+            val original = keep.map { it.toLong() }
+            checkForm(original.distinct().size == original.size)
+            val defaults = EditorDefaults(input.copy(originals = original), types, packet = op == New && f.selectFirst("input[name=packet_on]") != null,
+                removable = controls.filter { it.attr("type") == "checkbox" && it.hasAttr("checked") }.map { it.attr("value").toLong() }.toSet(),
                 attachments = doc.selectFirst(".katt_row input[name=attachment_]") != null && f.selectFirst(".katt_box") != null,
                 notice = doc.selectFirst(".ped_notice")?.text().orEmpty(), resourceDate = date, smileRoot = doc.smileRoot())
             return Prepared(defaults, source, ROOT + "post.php", values, multipart = true, keep = keep)

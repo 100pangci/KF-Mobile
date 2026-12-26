@@ -101,7 +101,7 @@ internal class Composer(
                     it.covers(target) && (target.operation == Operation.Buy && (it.state == ResultState.Refresh || it in library.data.value.attempts) ||
                         target.operation.writing && it.creation != null && !it.archived && it in library.data.value.attempts)
                 }
-                if (previous != null && !separate && (stored == null || previous.blocks(stored))) {
+                if (previous != null && !separate && (stored == null || stored.files == 0 && previous.blocks(stored))) {
                     current.value = null
                     recover(previous)
                     return@launch
@@ -115,6 +115,8 @@ internal class Composer(
                 val now = current.value ?: return@launch
                 val draft = when {
                     changed -> now.draft.copy(resource = now.draft.resource ?: form.defaults.draft.resource,
+                        originals = form.defaults.draft.originals,
+                        removed = if (now.draft.originals == form.defaults.draft.originals) now.draft.removed.intersect(form.defaults.removable) else emptySet(),
                         recipient = now.draft.recipient.ifEmpty {
                             if (target.operation == Operation.Mail && now.defaults == null && stored == null) form.defaults.draft.recipient else ""
                         })
@@ -258,7 +260,7 @@ internal class Composer(
     fun newCreation() {
         val active = current.value ?: return
         if (active.sending || active.loading || active.attempt == null ||
-            active.draft.target.operation !in setOf(Operation.New, Operation.Mail, Operation.Reply, Operation.Quote)) return
+            active.draft.target.operation !in setOf(Operation.New, Operation.Mail, Operation.Reply, Operation.Quote, Operation.Edit)) return
         current.value = Editing(Draft(active.draft.target))
         prepare(true)
     }
@@ -274,7 +276,7 @@ internal class Composer(
             feedback.value = "存在可能重复的操作，请确认这是另一笔新操作"
             return
         }
-        val previous = library.data.value.attempts.firstOrNull { it.blocks(active.draft) }
+        val previous = library.data.value.attempts.firstOrNull { it.blocks(active.draft, active.extras) }
         if (previous != null) {
             feedback.value = "上次发送的结果还不确定，请勿重复发送相同内容"
             return

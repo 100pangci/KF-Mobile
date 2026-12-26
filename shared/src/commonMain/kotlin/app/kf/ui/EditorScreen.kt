@@ -101,7 +101,15 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     }
     val locked = edit.sending || edit.closing || !edit.restored || draft.pending || edit.receipt == Receipt.Confirmed ||
         (edit.loading && (op == Edit || op == Block || op == Profile || op == Quote))
-    val issue = edit.validation()
+    val duplicate = remember(records.attempts, draft, extras.uploads) {
+        if (!op.post || draft.pending || draft.files != extras.uploads.size) null
+        else records.attempts.firstOrNull { it.blocks(draft, extras) }
+    }
+    val issue = edit.validation() ?: when {
+        duplicate == null -> null
+        draft.files > 0 && duplicate.digest == null -> "旧记录没有附件摘要，无法区分同文同数量附件。请补充正文说明或调整附件数量。"
+        else -> "相同内容仍未核实，请勿重复发送。"
+    }
     val action = when {
         op == Transfer -> "转出 ${extras.amount} 贡献"
         op == Withdraw -> "提取 ${extras.amount} KFB"
@@ -195,7 +203,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                             }
                             if (canCheck) OutlinedButton({ reader.review(draft) }, enabled = idle) { Text(reviewLabel) }
                             else Button({ reader.review(draft) }, enabled = idle) { Text(reviewLabel) }
-                            if (edit.attempt != null && op in setOf(New, Reply, Quote, Mail))
+                            if (edit.attempt != null && op in setOf(New, Reply, Quote, Edit, Mail))
                                 TextButton(composer::newCreation, enabled = idle) { Text("另写一篇") }
                         }
                         Receipt.Accepted, Receipt.Moderated, Receipt.Paid -> Unit
@@ -303,6 +311,11 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                         Text("英文逗号分隔，最多 5 个，每个 16 字节。填写用户名可能通知对方。", style = MaterialTheme.typography.bodySmall)
                     }
                     if (op == Profile && form != null && !locked) ProfileFields(form, extras) { composer.edit(draft, it) }
+                    if (op == Edit && !locked && form != null) for (id in draft.originals) {
+                        CheckRow("保留原附件 #$id", id !in draft.removed, id in form.removable) { keep ->
+                            composer.edit(draft.copy(removed = if (keep) draft.removed - id else draft.removed + id))
+                        }
+                    }
                     if (form?.attachments == true && !locked && !compact) Attachments(reader, edit)
                     if (form?.packet == true && !locked && !compact && advanced) {
                         CheckRow("附带贡献红包", extras.packetEnabled) {
@@ -380,6 +393,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                 if (!draft.pending && op == Transfer && draft.body.isNotEmpty()) Text("附言 · ${draft.body}")
                 if (!draft.pending && extras.packet.isNotBlank()) Text("一次扣除 ${extras.packet} 贡献，共 ${extras.count} 个红包，未领不退。", color = MaterialTheme.colorScheme.error)
                 if (!draft.pending && draft.files > 0) Text("将上传 ${draft.files} 个文件，可能包含位置等元数据。")
+                if (draft.removed.isNotEmpty()) RiskLine("将删除原附件 ${draft.removed.joinToString()}，可能无法恢复。")
             } },
             confirmButton = { Button({ confirm = false; composer.send(accepted = true, newIntent = repeatRisk) }) { Text(if (repeatRisk) "另行$action" else action) } },
             dismissButton = { TextButton({ confirm = false }) { Text("取消") } })

@@ -41,6 +41,71 @@ class ComposerTest {
     }
     private suspend fun Composer.ready() = state.first { it != null && !it.loading && !it.sending && it.restored }!!
 
+    @Test fun archivedUploadRejectsIdenticalReselectionButSendsDifferentBytesExactlyOnce() = runTest {
+        val topic = TopicRef(2, "abc")
+        val target = Target(Operation.Reply, 1, topic)
+        val draft = Draft(target, body = "补图", category = "2", files = 1)
+        val store = Store()
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val before = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>" +
+            "<div class=k_flr id=pid81><div class=k_flr_body>旧楼</div></div>"
+        val posted = """<div class=k_flr id=pid82><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>补图<img data-aid=7 src='attachment/b.png'></div></div>"""
+        var writes = 0
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> {
+                writes++
+                if (writes == 1) respond("未取得回执") else respond(viewerMenu +
+                    "<div class=k_msgbox><div class=k_msgbox_txt>回复成功</div><i data-aid=7></i></div>")
+            }
+            req.url.encodedPath == "/post.php" -> respond(form)
+            else -> respond(if (writes == 2) before + posted else before)
+        } }
+        fun input(n: Byte) = Extras(uploads = listOf(Upload("png", byteArrayOf(1, n))))
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { client ->
+            client.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            val composer = Composer(backgroundScope, library, ForumRepository(backgroundScope, store, { fail() }), client, { fail() }, { fail() })
+            composer.open(target)
+            composer.ready()
+            composer.edit(draft, input(1))
+            composer.send()
+            composer.send()
+            assertEquals(Receipt.Unknown, composer.ready().receipt)
+            library.archive(store.records.attempts)
+            library.awaitWrites()
+            composer.close()
+            store.records = Json.decodeFromString(Json.encodeToString(store.records))
+            val restarted = backgroundScope.editor(store, client)
+            restarted.open(target)
+            restarted.ready()
+            restarted.edit(draft, input(1))
+            restarted.send()
+            assertFalse(restarted.state.value!!.sending)
+            assertEquals(1, writes)
+            restarted.edit(draft, input(2))
+            restarted.send()
+            restarted.send()
+            restarted.state.first { it == null || !it.sending }
+            assertEquals(2, writes)
+            assertEquals(ResultState.Completed, store.records.historyOfActions.single().state)
+            assertTrue(store.records.attempts.single().archived)
+            assertTrue(store.records.attempts.single().blocks(draft, input(1)))
+        }
+    }
+
+    @Test fun orderedContentIncludesPureImagesAndOriginalAttachmentDecisions() {
+        val draft = Draft(Target(Operation.Edit, 1, TopicRef(2,"abc"), MemberRef(71), PostId.Reply(33)), files = 2, originals = listOf(7, 9))
+        val input = Extras(uploads = listOf(Upload("png", byteArrayOf(1)), Upload("png", byteArrayOf(2))))
+        val row = Attempt("id", draft.target, draft, digest = draft.intentDigest(input, "id"))
+        assertTrue(row.blocks(draft, input))
+        assertFalse(row.blocks(draft, input.copy(uploads = input.uploads.reversed())))
+        assertFalse(row.blocks(draft.copy(removed = setOf(7)), input))
+        assertFalse(row.blocks(draft.copy(target = draft.target.copy(topic = TopicRef(3,"abc"))), input))
+        assertTrue(row.copy(digest = null).blocks(draft, input.copy(uploads = input.uploads.reversed())))
+        assertFalse(row.copy(digest = null).blocks(draft.copy(files = 1), input.copy(uploads = input.uploads.take(1))))
+    }
+
     @Test fun legacyRoundTripDoesNotLockAnEntireBusiness() = runTest {
         val topic = TopicRef(2, "abc")
         val transfer = Target(Operation.Transfer)
