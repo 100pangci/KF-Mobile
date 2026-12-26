@@ -36,7 +36,8 @@ private fun Element.ticket(path: String): Url? = attr("href").route(path)?.takeI
     it.parameters["safeid"]?.matches(safe) == true && !hasAttr("onclick") && closest(".rightboxa,.k_flr,.k_msg_read_body,[hidden]") == null
 }
 
-// Deliberately narrow. No reset time is known from R2, so an HTTP date or changed ticket is insufficient.
+// Only a synthetic fixture supplies this explicit field so far. Neither HTTP Date, a new
+// ticket nor an enabled link alone binds a different daily entitlement.
 private fun Element.rewardPeriod(owner: Long): RewardPeriod? {
     val label = closest("td")?.select(".gro_divlv")?.singleOrNull() ?: return null
     if (label.invisible() || label.parents().any { it.invisible() } || label.children().isNotEmpty() || label.parent() !== parent()) return null

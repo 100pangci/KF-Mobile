@@ -96,7 +96,7 @@ internal fun Attempt.missingReason() = when {
     target.operation.money -> "没有可唯一关联的流水凭据，不能判断是否扣款"
     target.operation == Operation.Mail -> "缺少唯一发送凭据，同名消息不能证明送达"
     target.operation == Operation.Buy && !canRead() -> "原主题或楼层不完整，不能判断是否付款"
-    target.operation == Operation.Claim -> if (submittedAt == null) "缺少当时的领取周期和发放凭据" else "未收到明确领取回执，不能确认本次奖励是否发放，请勿重复领取"
+    target.operation == Operation.Claim -> if (submittedAt == null) "缺少当时的领取周期和发放凭据" else "未收到明确领取回执，无法确认奖励是否发放"
     target.operation.post && replyCheck == null -> "缺少可信的新楼编号或提交前边界，保留创作内容"
     else -> "缺少唯一业务凭据，不能根据当前余额或次数推断结果"
 }
@@ -117,10 +117,18 @@ internal fun Attempt.risk(draft: Draft, extras: Extras): Boolean {
 }
 
 internal fun AccountData.riskFor(draft: Draft, extras: Extras) = attempts.any { it.risk(draft, extras) } ||
-    historyOfActions.any { it.state == ResultState.Refresh && it.risk(draft, extras) }
+    historyOfActions.any { (it.state == ResultState.Refresh || it.target.operation == Operation.Claim &&
+        it.state == ResultState.Completed && it.target.rewardPeriod == null) && it.risk(draft, extras) }
 
-internal fun AccountData.claimBlocked(target: Target) = target.operation == Operation.Claim && target.rewardPeriod != null &&
-    operations.any { it.target == target && it.state !in setOf(ResultState.NotSent, ResultState.Rejected) }
+internal fun AccountData.claimBlocked(target: Target): Boolean {
+    if (target.operation != Operation.Claim) return false
+    val fresh = target.rewardPeriod
+    return operations.any { row ->
+        val before = row.target.rewardPeriod ?: return@any false
+        row.covers(target) && row.state !in setOf(ResultState.NotSent, ResultState.Rejected) &&
+            (fresh == null || fresh.owner != before.owner || fresh.day <= before.day)
+    }
+}
 
 internal val AccountData.operations get() = attempts + historyOfActions
 

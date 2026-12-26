@@ -257,7 +257,7 @@ class CommunityDeviceTest {
         ui.onNodeWithText("提交").performClick()
         ui.onNodeWithText("确认提交").performClick()
         ui.waitUntil(15_000) { reader.composer.state.value == null }
-        ui.onNodeWithText("奖励已领取，明天再来").assertIsDisplayed()
+        ui.onNodeWithText("本次奖励已领取").assertIsDisplayed()
         ui.onNodeWithText("领取神秘奖励").assertDoesNotExist()
         assertEquals(ResultState.Completed, reader.library.data.value.operations.single().state)
         assertEquals(1, forum.claims.get())

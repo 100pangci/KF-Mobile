@@ -294,7 +294,7 @@ internal class Library(
                 is Receipt.Rejected -> outcome.reason ?: "本次操作被拒绝"
                 Receipt.Unknown -> if (attempt.canRead()) "等待只读复查" else attempt.missingReason()
                 Receipt.Confirmed -> when {
-                    attempt.target.operation == Operation.Claim -> "论坛确认领取成功，下一次请明天再查看"
+                    attempt.target.operation == Operation.Claim -> "论坛确认本次领取成功"
                     attempt.target.operation == Operation.Equip -> "装备完毕"
                     state == ResultState.Satisfied && attempt.target.operation == Operation.Edit -> "本人原楼当前内容符合编辑，未取得独立编辑回执"
                     state == ResultState.Satisfied && attempt.target.operation == Operation.Move -> "指定分类中已有该主题"

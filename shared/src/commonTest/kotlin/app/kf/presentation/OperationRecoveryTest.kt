@@ -162,6 +162,16 @@ class OperationRecoveryTest {
         assertTrue(data.claimBlocked(claim("2026-12-25")))
         assertTrue(data.claimBlocked(claim("2026-12-26")))
         assertFalse(data.claimBlocked(claim("2026-12-27")))
+        assertTrue(data.claimBlocked(Target(Operation.Claim)))
+        assertTrue(data.claimBlocked(Target(Operation.Claim, rewardPeriod = RewardPeriod(72, "2026-12-27"))))
+        val legacy = AccountData(1, historyOfActions = listOf(done.copy(target = Target(Operation.Claim))))
+        assertTrue(legacy.riskFor(Draft(claim("2026-12-27")), Extras()))
+        for (ticket in listOf("today", "tomorrow")) {
+            val undated = CommunityPages.parse(CommunityRoute(Section.Growth), growthExample.replace("safeid=example", "safeid=$ticket"), 71)
+            val action = undated.rows.flatMap { it.actions }.single { it.operation == Operation.Claim }
+            assertNull(action.rewardPeriod)
+            assertTrue(data.claimBlocked(action))
+        }
     }
 
     private fun favoritePage(count: Int, type: Long?, members: List<Int> = listOf(2, 3), label: String = "类"): String {

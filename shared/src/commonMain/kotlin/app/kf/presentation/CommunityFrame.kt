@@ -59,7 +59,7 @@ internal class CommunityFrame(
         val page = state.page ?: return
         val rows = page.rows.map { row ->
             if (target !in row.actions) row
-            else if (target.operation == Operation.Claim) Entry("奖励已领取，明天再来")
+            else if (target.operation == Operation.Claim) Entry("本次奖励已领取")
             // This row's smelt control is stale too. Never submit it from the pre-equip snapshot.
             else Entry(row.title, "装备完毕")
         }
