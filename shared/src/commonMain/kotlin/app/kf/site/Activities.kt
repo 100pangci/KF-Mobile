@@ -145,24 +145,28 @@ internal fun gamePage(doc: Document, section: Section): CommunityPage {
         }
     }
     if (rows.isEmpty()) ForumParser.fail(doc)
-    return CommunityPage(rows = rows, tabs = tabs)
+    val current = if (section == Game && doc.selectFirst(".error,.k_error,.k_msgbox,[role=alert]") == null) {
+        try { allocation(doc, Target(Allocate), "", reading = true).points() }
+        catch (_: ForumFailure) { null }
+    } else null
+    return CommunityPage(rows = rows, tabs = tabs, allocation = current)
 }
 
-private fun allocation(doc: Document, target: Target, source: String): Prepared {
+private fun allocation(doc: Document, target: Target, source: String, reading: Boolean = false): Prepared {
     val form = doc.select("form[action]").singleOrNull { it.attr("action").route("kf_fw_ig_enter.php")?.only() == true &&
-        it.attr("method").equals("post", true) && it.closest(".k_flr,.rightboxa") == null } ?: malformed()
+        it.attr("method").equals("post", true) && it.closest(".k_flr,.rightboxa,blockquote,aside,.k_msg_read_body") == null } ?: malformed()
     val inputs = form.select("input[name]")
-    if (inputs.size != pointNames.size + 2 || inputs.any { it.hasAttr("disabled") } ||
+    if (inputs.size != pointNames.size + 2 || inputs.any { it.hasAttr("disabled") || it.parents().any { p -> p.invisible() } } ||
         form.select("input[type=hidden][name=lx]").singleOrNull()?.attr("value") != "1" ||
         form.select("input[type=submit][name=prosubmit]").singleOrNull()?.attr("value") != "修改点数分配") malformed()
     val notice = form.selectFirst("input[name=prosubmit]")?.closest("tr")?.text() ?: malformed()
     val remaining = pointChanges.find(notice)?.groupValues?.get(1)?.toIntOrNull() ?: malformed()
-    if (remaining == 0) throw ForumFailure(Problem.Denied)
+    if (!reading && remaining == 0) throw ForumFailure(Problem.Denied)
     val fixed = mutableMapOf<String, String>()
     val editable = pointNames.filterKeys { it != "l" && it != "p" }
     val points = pointNames.mapValues { (key, label) ->
         val input = inputs.singleOrNull { it.attr("name") == key && it.attr("type") == "text" } ?: malformed()
-        if (input.closest("tr")?.text()?.startsWith(label) != true || input.hasAttr("readonly") != (key !in editable)) malformed()
+        if (input.invisible() || input.closest("tr")?.text()?.startsWith(label) != true || input.hasAttr("readonly") != (key !in editable)) malformed()
         val value = input.attr("value").takeIf { it.matches(Regex("[0-9]{1,3}")) } ?: malformed()
         if (key !in editable) fixed[key] = value
         value

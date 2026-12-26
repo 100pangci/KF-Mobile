@@ -35,6 +35,24 @@ class CommunityDeviceTest {
         reader.navigation.value.panel?.let { it.route.section == section && it.state.value.page != null } == true
     }
 
+    @Test fun claimRequiresConsentAndReplacesTheActionInTheVisiblePanel() {
+        val reader = open()
+        ui.runOnIdle { reader.show(CommunityRoute(Section.Growth)) }
+        panel(reader, Section.Growth)
+        ui.onNodeWithText("领取神秘奖励").performClick()
+        editor(reader)
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, forum.claims.get())
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("确认提交").performClick()
+        ui.waitUntil(15_000) { reader.composer.state.value == null }
+        ui.onNodeWithText("奖励已领取，明天再来").assertIsDisplayed()
+        ui.onNodeWithText("领取神秘奖励").assertDoesNotExist()
+        assertEquals(ResultState.Completed, reader.library.data.value.operations.single().state)
+        assertEquals(1, forum.claims.get())
+    }
+
     @Test fun purchaseHasOneAmountButtonAndReplacesTheGateInTheSameReadingSession() {
         val locked = app.kf.site.buyExample
         val unlocked = locked.substringBefore("<input type=button") + "</legend>日落观景路线</fieldset></div></div>"

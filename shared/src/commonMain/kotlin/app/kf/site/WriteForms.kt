@@ -35,6 +35,10 @@ internal class Prepared internal constructor(
     var dispatched = false
     var verifiedFavorites: CommunityPage? = null
     var verifiedMailbox: Pair<Section, CommunityPage>? = null
+    fun points(editable: Map<String, String> = defaults.extras.points): Map<String, String> {
+        checkForm(defaults.draft.target.operation == Allocate && editable.keys == defaults.pointLabels.keys)
+        return editable + fields.filterKeys { it == "p" || it == "l" }
+    }
     fun bind(client: ForumClient): Prepared {
         checkForm(issuer == null && client.viewer != null)
         issuer = client

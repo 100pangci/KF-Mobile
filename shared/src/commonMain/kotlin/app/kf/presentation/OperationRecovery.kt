@@ -40,6 +40,7 @@ internal class OperationRecovery(
     private fun Attempt.eligible() = !checksStopped && checks < 3 && (state == ResultState.Checking || state == ResultState.Refresh && canRead())
 
     private fun Attempt.valid() = canRead() && (replyCheck == null || replyCheck.viewer == uid) &&
+        (target.operation != Operation.Allocate || allocationOwner == uid) &&
         (mailCheck == null || mailCheck.viewer == uid) && (target.operation != Operation.Edit || target.member?.uid == uid) &&
         (target.operation.evidence !in setOf(Evidence.Unlock, Evidence.Publication) || readKey() != null)
 
@@ -82,9 +83,11 @@ internal class OperationRecovery(
                 val key = first.readKey()
                 val favorite = first.target.operation in setOf(Operation.Favorite, Operation.Unfavorite)
                 val tracking = first.target.operation == Operation.Mail
+                val allocation = first.target.operation == Operation.Allocate
                 val batch = pending.filter { row -> row.nextAt <= api.now && when {
                     favorite -> row.target.operation in setOf(Operation.Favorite, Operation.Unfavorite)
                     tracking -> row.target.operation == Operation.Mail
+                    allocation -> row.target.operation == Operation.Allocate
                     else -> key != null && row.readKey()?.cacheKey == key.cacheKey &&
                         (row.faces != null || row.replyCheck?.smileRoot == first.replyCheck?.smileRoot)
                 } }.ifEmpty { listOf(first) }
@@ -96,7 +99,16 @@ internal class OperationRecovery(
                         if (reserved.isEmpty() || remaining == 0) throw ForumFailure(Problem.Changed)
                         if (--remaining == 0) refillAt = api.now + 300_000
                     }
-                    if (tracking) {
+                    if (allocation) {
+                        val page = api.community(CommunityRoute(Section.Game), automatic = true, reserve = ::reserve)
+                        currentCoroutineContext().ensureActive()
+                        if (uid != api.viewer) return@launch
+                        page.allocation?.let { points ->
+                            val matching = reserved.filter { it.digest == allocationDigest(it.id, uid, points) }
+                            if (matching.isNotEmpty()) library.resolve(matching.map { Resolution(it, ResultState.Satisfied,
+                                "当前六项配点及两项只读属性全部符合，无法确认本次是否消耗次数") })
+                        }
+                    } else if (tracking) {
                         val page = api.community(CommunityRoute(Section.Tracking), automatic = true, reserve = ::reserve)
                         if (uid == api.viewer) library.resolve(matchTracking(api.recoveryRows(), page, uid))
                     } else if (favorite) {

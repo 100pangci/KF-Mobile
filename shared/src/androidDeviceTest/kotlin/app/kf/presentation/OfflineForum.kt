@@ -47,6 +47,7 @@ internal class OfflineForum : AutoCloseable {
     val inventoryReads = java.util.concurrent.atomic.AtomicInteger()
     val copyChoices = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
     val purchases = java.util.concurrent.atomic.AtomicInteger()
+    val claims = java.util.concurrent.atomic.AtomicInteger()
     private fun savedPage() = buildString {
         append(app.kf.site.viewerMenu)
         append("<div class=k_fav><div class=k_fav_sub>收藏主题 ${saved.size} 篇</div><form method=post action='profile.php?action=favor&'>")
@@ -63,6 +64,12 @@ internal class OfflineForum : AutoCloseable {
     private fun newModel() = ForumModel(scope, files) { session, persist ->
         val engine = MockEngine { request ->
             if (request.url.encodedPath == "/login.php") loginRequests.incrementAndGet()
+            if (community && request.url.encodedPath == "/kf_growup.php" && request.url.parameters["ok"] != null) {
+                check(request.method == HttpMethod.Get && request.url.parameters["ok"] == "3")
+                claims.incrementAndGet()
+                return@MockEngine respond("""<head><meta http-equiv=refresh content='2;url=kf_growup.php'></head>
+                    <body><center><div>提示信息<br><span style='color:red'>领取成功，请明天再来</span><br><a href='kf_growup.php'>如果您的浏览器没有自动跳转,请点击这里</a></div></center></body>""")
+            }
             if (community && request.url.encodedPath == "/job.php") {
                 check(request.url.parameters["action"] == "buytopic" && request.url.parameters["pid"] == "tpc")
                 purchases.incrementAndGet()

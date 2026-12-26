@@ -214,7 +214,8 @@ internal class ForumClient(
     suspend fun community(route: CommunityRoute, automatic: Boolean = false,
                           reserve: (suspend () -> Unit)? = null): CommunityPage = withContext(Dispatchers.Default) {
         access.withLock {
-            if (automatic && (automaticPaused || route.section !in setOf(Section.Tracking, Section.Favorites))) throw ForumFailure(Problem.Busy)
+            if (automatic && (automaticPaused || route !in setOf(CommunityRoute(Section.Tracking), CommunityRoute(Section.Favorites),
+                    CommunityRoute(Section.Game)))) throw ForumFailure(Problem.Busy)
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             val address = if (route.section == Section.GameHelp) {
                 request(CommunityRoute(Section.Game).address()) { gameHelpLink(verifiedDocument(it, uid)) }

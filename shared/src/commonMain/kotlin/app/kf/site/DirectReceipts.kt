@@ -17,9 +17,8 @@ internal class DirectContext(val owner: Long, val draft: Draft, val form: Prepar
         if (!url.only("ok", "safeid") || url.parameters["ok"] != "3" || url.parameters["safeid"].isNullOrBlank()) return false
         val message = doc.standaloneNotice("kf_growup.php") ?: return false
         // R2-007 retained the affirmative clause and a two-character, redacted next-day suffix.
-        return message.startsWith("领取成功，请明天") && message.removePrefix("领取成功，请明天").let { tail ->
-            tail.length == 2 && tail.all { it in '\u4e00'..'\u9fff' } && tail !in setOf("失败", "重试", "补领", "核实", "确认", "撤销")
-        }
+        // Only accept the unambiguous invitation. Any other suffix needs separate evidence.
+        return message == "领取成功，请明天再来"
     }
 }
 

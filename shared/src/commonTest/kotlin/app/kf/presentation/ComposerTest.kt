@@ -23,7 +23,8 @@ class ComposerTest {
         val other = Target(Operation.NameColor, item = 2)
         for ((target, html) in listOf(claim to notice, other to notice, claim to notice.replaceFirst("kf_growup", "index"),
             claim to notice.replace("href='kf_growup", "href='index"), claim to notice.replace("领取成功", "已经领取"),
-            claim to notice.replace("领取成功", "领取失�"), claim to notice.replace("<span", "<span hidden"),
+            claim to notice.replace("领取成功", "领取失\uFFFD"), claim to notice.replace("领取成功", "领取失败"),
+            claim to notice.replace("再来", "扣费"), claim to notice.replace("<span", "<span hidden"),
             claim to notice.replace("<center>", "<blockquote><center>"), claim to notice.substringBefore("</center>"),
             claim to notice.replace("</body>", "<div class=error>失败</div></body>"), claim to "权限不足")) {
             val store = Store()
@@ -76,6 +77,67 @@ class ComposerTest {
     }
 
     private fun api(engine: MockEngine) = ForumClient(Session(), {}, HttpClient(engine) { followRedirects = false }).apply { bindOwner(71) }
+    @Test fun allocationOnlyMatchesAllEightValuesOnTheSameVerifiedAccountAfterRestart() = runTest {
+        val store = Store()
+        val target = Target(Operation.Allocate)
+        var submissions = 0
+        val engine = MockEngine { req ->
+            if (req.method == HttpMethod.Post) {
+                assertEquals("/kf_fw_ig_enter.php", req.url.encodedPath)
+                submissions++
+                throw IOException("lost")
+            }
+            respond(pointsForm)
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val composer = backgroundScope.editor(store, api)
+            composer.open(target)
+            val current = composer.ready()
+            val changed = current.extras.points + mapOf("s1" to "11", "s2" to "9")
+            composer.edit(current.draft, current.extras.copy(points = changed))
+            composer.send(accepted = true)
+            composer.state.first { it?.receipt == Receipt.Unknown }
+            assertEquals(1, submissions)
+        }
+        val row = Json.decodeFromString<Attempt>(Json.encodeToString(store.records.attempts.single()))
+        assertEquals(ResultState.Checking, row.state)
+        val after = pointsForm.replace("s1 value=10", "s1 value=11").replace("s2 value=10", "s2 value=9").replace("[2]次", "[0]次")
+        for ((uid, html) in listOf(71L to pointsForm, 71L to after.replace("p value=10", "p value=12"),
+            71L to after.replace("readonly", ""), 71L to after.replace("name=i2", "name=i1"),
+            72L to after.replace("uid=71", "uid=72"), 71L to after)) {
+            val saved = Store().apply { records = AccountData(1, attempts = listOf(row.copy(nextAt = 0))) }
+            val reads = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                assertEquals("/kf_fw_ig_index.php", req.url.encodedPath)
+                assertTrue(req.url.parameters.isEmpty())
+                respond(html)
+            }
+            val scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob())
+            val clock = object : kotlin.time.Clock {
+                @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime)
+            }
+            try {
+                ForumClient(Session(clock) {}, {}, HttpClient(reads)).use { api ->
+                    api.bindOwner(uid)
+                    val library = Library(scope, saved) { fail() }
+                    OperationRecovery(scope, library, api, ForumRepository(scope, saved, { fail() }), { false }, { fail() }) {}
+                    if (uid == 72L) {
+                        library.data.first { it.operations.single().checksStopped }
+                        assertTrue(reads.requestHistory.isEmpty())
+                    } else {
+                        library.data.first { it.operations.single().checks == 1 }
+                        if (html == after) library.data.first { it.operations.single().state == ResultState.Satisfied }
+                        else library.data.first { it.operations.single().checks > 1 }
+                        assertTrue(reads.requestHistory.size in 1..2)
+                    }
+                    assertEquals(html == after && uid == 71L, saved.records.historyOfActions.isNotEmpty())
+                }
+            } finally { scope.cancel() }
+        }
+    }
+
     private fun CoroutineScope.editor(store: Store, api: ForumClient, expired: () -> Unit = { fail() }): Composer {
         val repo = ForumRepository(this, store, { fail() })
         return Composer(this, Library(this, store) {}, repo, api, expired, {})

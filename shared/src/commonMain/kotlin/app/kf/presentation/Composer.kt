@@ -303,6 +303,10 @@ internal class Composer(
                     try { record(result) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
                 }) {
                     attempt = attempt.copy(submittedAt = nowMillis(), replyCheck = form.replyCheck, mailCheck = form.mailCheck, faces = form.faces)
+                    if (target.operation == Operation.Allocate) {
+                        val owner = api.viewer ?: throw ForumFailure(Problem.UnknownOwner)
+                        attempt = attempt.copy(allocationOwner = owner, digest = allocationDigest(id, owner, form.points(extras.points)))
+                    }
                     library.begin(attempt, active.draft, extras, newIntent)
                 }
             } catch (e: Exception) {

@@ -59,6 +59,12 @@ internal fun Draft.intentDigest(extras: Extras, salt: String): String? {
     return (salt + fields.joinToString { "${it.length}:$it" }).encodeUtf8().sha256().hex()
 }
 
+internal fun allocationDigest(salt: String, owner: Long, points: Map<String, String>): String {
+    val keys = listOf("s1", "s2", "d1", "d2", "i1", "i2", "p", "l")
+    require(points.keys == keys.toSet() && points.values.all { it.matches(Regex("[0-9]{1,3}")) })
+    return "points-v1:" + ("$salt/$owner/" + keys.joinToString("/") { points.getValue(it) }).encodeUtf8().sha256().hex()
+}
+
 internal fun Attempt.missingFaces() = target.operation.post && creation?.body?.contains("[s:", true) == true &&
     faces == null && replyCheck?.smileRoot?.matches(Regex("[0-9]{10}")) != true
 
@@ -70,6 +76,8 @@ internal fun Attempt.canRead() = !missingFaces() && when (target.operation) {
         target.page > 0 && creation?.target == target && creation.files == 0 && creation.originals.isEmpty()
     Operation.Buy -> target.topic != null && target.post != null && target.floor != null && target.page > 0
     Operation.Favorite, Operation.Unfavorite -> target.topic != null
+    Operation.Allocate -> target == Target(Operation.Allocate) && allocationOwner != null && allocationOwner > 0 &&
+        digest?.matches(Regex("points-v1:[a-f0-9]{64}")) == true
     else -> false
 }
 
@@ -88,7 +96,7 @@ internal fun Attempt.risk(draft: Draft, extras: Extras): Boolean {
     if (target.operation != other.operation) return false
     if (target.operation == Operation.Buy && target.post == null) return target.topic == null || target.topic.id == other.topic?.id
     if (!covers(other)) return false
-    if (!target.operation.post && digest != null && digest != draft.intentDigest(extras, id)) return false
+    if (!target.operation.post && target.operation != Operation.Allocate && digest != null && digest != draft.intentDigest(extras, id)) return false
     return target.operation.money || target.operation.activity != null || target.operation.needsConsent ||
         packet && (extras.packetEnabled || extras.packet.isNotBlank()) || creation == null && target.operation.writing
 }
