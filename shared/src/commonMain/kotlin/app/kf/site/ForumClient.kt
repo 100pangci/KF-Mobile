@@ -530,6 +530,8 @@ internal class ForumClient(
                 return@withLock Receipt.Rejected(e.problem, "无法核实原主题，回复尚未发送。")
             } else null
             val send = form.consume(draft, extras)
+            if (op == Operation.Edit && draft == form.defaults.draft && extras.uploads.isEmpty())
+                return@withLock Receipt.Rejected(Problem.FormChanged, "内容没有变化，未提交编辑。")
             if (op.post && draft.body.contains("[s:", true)) form.defaults.smileRoot?.let { root ->
                 val ids = draft.faceIds()
                 if (ids.isNotEmpty()) {
@@ -575,12 +577,13 @@ internal class ForumClient(
             }
             if (before != null) prepared.replyCheck = replyCheck(before, uid, returned, extras, prepared,
                 prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) })
+            prepared.currentOnly = op == Operation.Move || op == Operation.Edit && result != Receipt.Confirmed
             if (result == Receipt.Confirmed && op.post) {
                 if (draft.files > 0 || extras.packet.isNotBlank()) prepared.partial = "正文已发表，" + listOfNotNull(
                     "附件仍未核实".takeIf { draft.files > 0 }, "红包是否发放尚不确定".takeIf { extras.packet.isNotBlank() }
                 ).joinToString("，") + "。请勿重复发送"
                 received(result)
-                if (returned == null && draft.files == 0) return@withLock result
+                if (returned == null && draft.files == 0 && op != Operation.Edit && !reply) return@withLock result
             } else if (result == Receipt.Paid || result == Receipt.Accepted && draft.saveCopy) received(result)
             else if (result != Receipt.Unknown) return@withLock result
             if (automaticPaused || op.evidence == Evidence.DirectOnly) return@withLock result
@@ -623,7 +626,8 @@ internal class ForumClient(
                     val page = readForWrite(key, uid, automatic = true)
                     if (target.board == null || page.controls.replyBoard != target.board) return false
                     val faces = prepared.faces?.validated(smileRoot).orEmpty()
-                    listOf(page).uniquePost(draft, uid, returned?.post, null, faces, extras.uploads.map { it.extension }, prepared.attachmentIds)
+                    if (op == Operation.Edit) page.matchEdit(draft, uid, faces, extras.uploads.map { it.extension }, prepared.attachmentIds)
+                    else listOf(page).uniquePost(draft, uid, returned?.post, null, faces, extras.uploads.map { it.extension }, prepared.attachmentIds)
                 } ?: return false
                 if (op == Operation.New || op == Operation.Edit && match.post.id == PostId.Original) {
                     val page = match.page

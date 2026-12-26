@@ -25,6 +25,7 @@ internal class Prepared internal constructor(
     private var issuer: ForumClient? = null
     private var account: Long? = null
     var verifiedPost: PostLink? = null
+    var currentOnly = false
     var replyCheck: ReplyCheck? = null
     var faces: FaceProof? = null
     var mailCheck: MailCheck? = null

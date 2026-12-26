@@ -124,6 +124,18 @@ private class Semantics {
 
 internal data class BodyMatch(val attachments: Int)
 
+internal fun ForumPage.Reading.matchEdit(draft: Draft, uid: Long, faces: Map<Int, String>,
+                                        extensions: List<String> = emptyList(), issued: List<Long> = emptyList()): MatchedPost? {
+    val target = draft.target
+    val post = target.post ?: return null
+    if (target.member?.uid != uid || target.topic?.id != source?.topic?.id || target.board != controls.replyBoard ||
+        posts.count { it.id == post } != 1 || post == PostId.Original && title != draft.title ||
+        post != PostId.Original && draft.title.isNotBlank()) return null
+    val match = listOf(this).uniquePost(draft, uid, post, null, faces, extensions, issued) ?: return null
+    if (match.post.number != null && target.floor != null && match.post.number != target.floor) return null
+    return match
+}
+
 internal class MatchedPost(val page: ForumPage.Reading, val post: Post, val body: BodyMatch) {
     val link get() = PostLink(page.source, post.id)
 
@@ -185,6 +197,25 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
         }
         rendered(content.subList(start, content.size))
     }.pieces
+    if (draft.target.operation == Operation.Edit && draft.originals.isNotEmpty()) {
+        // Only count actual inline attachment IDs. A thumbnail or a missing keep[] cannot prove retention.
+        val kept = mutableListOf<Long>()
+        val iterator = actual.iterator()
+        while (iterator.hasNext()) {
+            val asset = iterator.next().value
+            val id = when (asset) {
+                is Block.Picture -> asset.attachmentId
+                is BodyLink.File -> asset.attachmentId
+                else -> null
+            } ?: continue
+            if (id in draft.originals) {
+                if (id in draft.removed || id in issued) return null
+                kept += id
+                iterator.remove()
+            }
+        }
+        if (kept != draft.originals.filterNot { it in draft.removed }) return null
+    }
     val matched = mutableMapOf<Int, Long>()
     var position = 0
     var depth = 0

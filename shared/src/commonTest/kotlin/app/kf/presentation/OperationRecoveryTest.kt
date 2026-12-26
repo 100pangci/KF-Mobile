@@ -17,6 +17,31 @@ import kotlin.test.*
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
+    @Test fun newerEditStopsStaleReadsAndOldEditAnchorsDoNotOwnReplyProofs() = runTest {
+        val edit = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(41))
+        val draft = reply.copy(target = edit)
+        val earlier = Attempt("edit", edit, draft, origin = "1.2.1", state = ResultState.Checking)
+        val legacy = earlier.copy(id = "legacy", state = ResultState.Completed, evidenceId = "2/41")
+        val store = Store(AccountData(1, attempts = listOf(earlier), historyOfActions = listOf(legacy)))
+        val library = Library(backgroundScope, store) { fail() }
+        val later = earlier.copy(id = "new", creation = draft.copy(body = "新版正文"), state = ResultState.Unknown)
+        library.begin(later, later.creation!!)
+        library.resolve(listOf(Resolution(earlier, ResultState.Satisfied, "旧回读")))
+        assertEquals(ResultState.Unverifiable, store.records.attempts.single { it.id == earlier.id }.state)
+        library.finish(later)
+        val publication = old.copy(origin = "1.2.1")
+        library.begin(publication, reply)
+        library.finish(publication, evidence = "2/41")
+        assertTrue(legacy in store.records.historyOfActions)
+        assertEquals(1, store.records.operations.count { it.ownsProof("2/41") })
+        val page = ForumParser.parse(PageKey.Read(topic), text) as ForumPage.Reading
+        val originals = draft.copy(originals = listOf(7,8), removed = setOf(8L))
+        assertNull(page.matchEdit(originals, 71, emptyMap()))
+        fun withFile(n: Int) = ForumParser.parse(PageKey.Read(topic), text.replace("a.png'>", "a.png'><img data-aid=$n src='attachment/original.png'>")) as ForumPage.Reading
+        assertNotNull(withFile(7).matchEdit(originals, 71, emptyMap()))
+        assertNull(withFile(8).matchEdit(originals, 71, emptyMap()))
+        assertNull(withFile(7).matchEdit(originals, 72, emptyMap()))
+    }
     @Test fun roundThreeUndispatchedReservationDoesNotConsumeTheLastCheck() = runTest {
         for (used in listOf(0, 2)) {
             val row = old.copy(origin = "1.2.1", state = ResultState.Checking, checks = used)

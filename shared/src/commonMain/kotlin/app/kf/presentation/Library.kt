@@ -151,7 +151,13 @@ internal class Library(
         }
         profile.value = store.update { data ->
             check(data.attempts.single { it.id == attempt.id } == prepared)
-            data.replaceRecord(prepared, attempt).copy(drafts = data.drafts.filterNot { it == draft })
+            val next = data.replaceRecord(prepared, attempt)
+            // A later edit supersedes earlier snapshots. Keep their uncertainty and original content.
+            next.copy(drafts = data.drafts.filterNot { it == draft }, attempts = next.attempts.map { row ->
+                if (attempt.target.operation == Operation.Edit && row.id != attempt.id && row.covers(attempt.target))
+                    row.copy(archived = true, checksStopped = true, state = ResultState.Unverifiable,
+                        reason = "已有后续编辑，无法用当前正文核实旧版本") else row
+            })
         }
     }
 
@@ -180,8 +186,9 @@ internal class Library(
         profile.value = store.update { original ->
             var data = original.migrateDrafts()
             for ((row, state, reason, proof) in results) {
-                if (proof != null && (results.count { it.proof == proof } != 1 || data.historyOfActions.any { it.evidenceId == proof })) continue
+                if (proof != null && (results.count { it.proof == proof } != 1 || data.historyOfActions.any { it.ownsProof(proof) })) continue
                 val current = data.operations.singleOrNull { it.id == row.id } ?: continue
+                if (current.target.operation == Operation.Edit && current.checksStopped) continue
                 if (current.copy(archived = row.archived) != row || current.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable)) continue
                 val stopped = state == ResultState.Unverifiable || state == ResultState.Refresh
                 data = data.replaceRecord(current, current.copy(state = state, reason = reason, checkedAt = nowMillis(), evidenceId = proof,
@@ -202,11 +209,12 @@ internal class Library(
 
     /** A result is durable before any cache or navigation work. A stale callback cannot recreate an ID. */
     suspend fun finish(attempt: Attempt, outcome: Receipt = Receipt.Confirmed, rejected: Draft? = null,
-                       partial: String? = null, evidence: String? = null) = lock.withLock {
+                       partial: String? = null, evidence: String? = null, currentOnly: Boolean = false) = lock.withLock {
+        val proof = evidence.takeUnless { attempt.target.operation == Operation.Edit }
         val state = when (outcome) {
             Receipt.Confirmed -> when {
                 partial != null -> ResultState.Partial
-                attempt.target.operation == Operation.Buy && !attempt.paid -> ResultState.Satisfied
+                currentOnly || attempt.target.operation == Operation.Buy && !attempt.paid -> ResultState.Satisfied
                 else -> ResultState.Completed
             }
             Receipt.Accepted -> ResultState.Accepted
@@ -216,7 +224,7 @@ internal class Library(
             Receipt.Unknown -> if (attempt.canRead()) ResultState.Checking else ResultState.Unverifiable
         }
         val resolved = attempt.copy(state = state, checkedAt = nowMillis(), paid = attempt.paid || outcome == Receipt.Paid,
-            archived = attempt.archived || state == ResultState.Unverifiable, evidenceId = evidence,
+            archived = attempt.archived || state == ResultState.Unverifiable, evidenceId = proof,
             nextAt = nowMillis() + 15_000,
             creation = attempt.creation.takeIf { outcome == Receipt.Unknown || attempt.origin != "1.2.1" || partial != null },
             reason = partial ?: when (outcome) {
@@ -228,6 +236,8 @@ internal class Library(
                 Receipt.Confirmed -> when {
                     attempt.target.operation == Operation.Claim -> "论坛确认领取成功，下一次请明天再查看"
                     attempt.target.operation == Operation.Equip -> "装备完毕"
+                    state == ResultState.Satisfied && attempt.target.operation == Operation.Edit -> "本人原楼当前内容符合编辑，未取得独立编辑回执"
+                    state == ResultState.Satisfied && attempt.target.operation == Operation.Move -> "指定分类中已有该主题"
                     state == ResultState.Satisfied -> "本楼已可读，不能据此推断扣款"
                     else -> "已取得业务回执或唯一匹配结果"
                 }
@@ -235,16 +245,17 @@ internal class Library(
         profile.value = store.update { original ->
             val data = original.migrateDrafts()
             val current = data.operations.singleOrNull { it.id == attempt.id } ?: return@update data
+            if (current.target.operation == Operation.Edit && current.checksStopped) return@update data
             val upgrade = outcome == Receipt.Confirmed && when (current.state) {
                 ResultState.Accepted -> attempt.target.operation == Operation.Mail
                 ResultState.Partial -> attempt.target.operation.post
                 ResultState.Refresh -> attempt.target.operation == Operation.Buy
-                ResultState.Completed -> attempt.target.operation.post && current.evidenceId == null && evidence != null
+                ResultState.Completed -> attempt.target.operation.post && current.evidenceId == null && proof != null
                 else -> false
             }
             if (current.target != attempt.target || !upgrade && current.state != ResultState.Unknown &&
                 !(outcome == Receipt.Confirmed && current.state in setOf(ResultState.Checking, ResultState.Unverifiable))) return@update data
-            if (evidence != null && data.historyOfActions.any { it.evidenceId == evidence && it.id != current.id })
+            if (proof != null && data.historyOfActions.any { it.ownsProof(proof) && it.id != current.id })
                 throw app.kf.domain.ForumFailure(Problem.Changed)
             val paid = current.paid || resolved.paid
             val updated = data.replaceRecord(current, resolved.copy(archived = resolved.archived || current.archived, paid = paid,

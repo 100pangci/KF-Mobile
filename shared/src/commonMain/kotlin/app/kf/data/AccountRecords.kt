@@ -57,6 +57,7 @@ internal data class Attempt(val id: String, val target: Target, val creation: Dr
         // Composing to the same recipient from their profile or from a blank form is one action.
         val mail = target.operation == Operation.Mail && draft.target.operation == Operation.Mail
         if (!covers(draft.target) && !mail) return false
+        if (target.operation == Operation.Edit && checksStopped && archived) return false
         if (target.operation == Operation.Buy) return true
         if (creation == null) return false
         if (target.operation.post) {

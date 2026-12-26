@@ -311,7 +311,8 @@ internal class Composer(
             var durable: Receipt? = null
             suspend fun record(result: Receipt): Attempt {
                 val value = library.finish(attempt.copy(replyCheck = form.replyCheck), result,
-                    active.draft.takeIf { result is Receipt.Rejected }, form.partial, form.verifiedPost?.evidenceId() ?: form.trackingProof)
+                    active.draft.takeIf { result is Receipt.Rejected }, form.partial,
+                    form.verifiedPost?.takeUnless { target.operation == Operation.Edit }?.evidenceId() ?: form.trackingProof, form.currentOnly)
                 durable = result
                 return value
             }
@@ -381,6 +382,7 @@ internal class Composer(
                 }
                 if (target.operation == Operation.Claim) feedback.value = "领取成功，明天再来"
                 if (target.operation == Operation.Equip) feedback.value = "装备完毕"
+                if (form.currentOnly) feedback.value = library.data.value.operations.singleOrNull { it.id == id }?.reason
                 if (target.operation in setOf(Operation.Buy, Operation.Claim, Operation.Equip) || target.operation.writing || form.verifiedPost != null) close()
                 val status = form.partial ?: when {
                     target.operation == Operation.Mail || outcome == Receipt.Moderated -> feedback.value

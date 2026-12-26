@@ -63,10 +63,7 @@ internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Lon
         val draft = row.creation?.takeIf { it.target == target } ?: return@mapNotNull null
         if (target.board == null || page.controls.replyBoard != target.board) return@mapNotNull null
         if (target.operation == Operation.Edit) {
-            if (target.member?.uid != uid) return@mapNotNull null
-            val post = target.post ?: return@mapNotNull null
-            if (post == PostId.Original && page.title != draft.title) return@mapNotNull null
-            if (listOf(page).uniquePost(draft, uid, post, null, row.faceMap(cache)) == null || draft.files > 0 || draft.originals.isNotEmpty()) return@mapNotNull null
+            if (row.checksStopped || draft.files > 0 || page.matchEdit(draft, uid, row.faceMap(cache)) == null) return@mapNotNull null
             return@mapNotNull Resolution(row, ResultState.Satisfied, "本人原楼当前正文符合编辑内容")
         }
         matchReply(row, listOf(page), uid, cache)

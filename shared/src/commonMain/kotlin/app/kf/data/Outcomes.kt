@@ -35,6 +35,9 @@ internal val Attempt.resultLabel get() = if (state == ResultState.Unverifiable &
 
 internal fun PostLink.evidenceId(): String? = (post as? PostId.Reply)?.let { "${page?.topic?.id}/${it.id}" }
 
+// Before round three an edit could store its navigation anchor as a publication proof.
+internal fun Attempt.ownsProof(proof: String) = target.operation != Operation.Edit && evidenceId == proof
+
 /** Encrypted with the account. Do not store the payee, memo, amount or account type. */
 internal fun Draft.intentDigest(extras: Extras, salt: String): String? {
     if (target.operation.post) {
@@ -73,7 +76,7 @@ internal fun Attempt.canRead() = !missingFaces() && when (target.operation) {
     Operation.Reply, Operation.Quote -> replyCheck != null && creation?.target == target && target.topic?.id == replyCheck.page.topic.id &&
         replyCheck.page.page > 0 && target.board != null
     Operation.Edit -> target.topic != null && target.post != null && target.member != null && target.board != null &&
-        target.page > 0 && creation?.target == target && creation.files == 0 && creation.originals.isEmpty()
+        target.page > 0 && creation?.target == target && creation.files == 0
     Operation.Buy -> target.topic != null && target.post != null && target.floor != null && target.page > 0
     Operation.Favorite, Operation.Unfavorite -> target.topic != null
     Operation.Folder, Operation.Move -> origin == "1.2.1" && digest?.matches(Regex("[0-9a-f]{64}")) == true &&
