@@ -49,13 +49,20 @@ class ComposerTest {
         val illustrated = Draft(Target(Operation.Reply, 1, topic), body = "山景[img]https://example.org/p.jpg[/img]")
         val old = AccountData(1, drafts = listOf(Draft(transfer), note, Draft(buy), illustrated, Draft(claim)).map { it.copy(pending = true) })
         val store = Store().apply { records = Json.decodeFromString<AccountData>(Json.encodeToString(old)).migrateDrafts() }
-        val engine = MockEngine { fail("no action links") }
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("/hack.php", request.url.encodedPath)
+            respond(bankExample)
+        }
         api(engine).use { client ->
             val first = backgroundScope.editor(store, client)
             store.records.attempts.forEach { first.recover(it); first.close() }
             store.records = Json.decodeFromString(Json.encodeToString(store.records))
             val restarted = backgroundScope.editor(store, client)
             restarted.open(transfer)
+            assertFalse(restarted.ready().draft.pending)
+            assertEquals(5, store.records.operations.size)
+            assertTrue(store.records.attempts.all { it.archived })
             val locked = listOf(Draft(transfer, recipient = "另一个人"), Draft(buy.copy(post = PostId.Reply(23), floor = 2)), Draft(claim))
                 .filter { draft -> store.records.attempts.any { it.blocks(draft) } }
             assertEquals(emptyList(), locked)
@@ -251,12 +258,12 @@ class ComposerTest {
             assertEquals(0, store.invalidations)
             editor.close()
             val restored = backgroundScope.editor(store, client)
-            restored.open(target); val lock = restored.ready().draft
+            restored.recover(store.records.attempts.single()); val lock = restored.ready().draft
             assertTrue(lock.pending)
             restored.send(); restored.prepare(); restored.close(); restored.remove(lock.copy(pending = false))
             assertEquals(note, store.records.attempts.single().creation)
             assertEquals(1, posted)
-            restored.open(target); restored.ready(); restored.newCreation()
+            restored.recover(store.records.attempts.single()); restored.ready(); restored.newCreation()
             assertTrue(restored.ready().draft.body.isEmpty())
             restored.edit(note); restored.send()
             assertEquals(1, posted)
@@ -316,7 +323,9 @@ class ComposerTest {
         assertEquals(listOf(note), data.drafts)
         assertEquals(2, data.attempts.size)
         assertEquals(2, data.attempts.first().creation?.files)
-        assertTrue(data.attempts.last().blocks(Draft(buy.copy(floor = 2, post = PostId.Reply(42)))))
+        val another = Draft(buy.copy(floor = 2, post = PostId.Reply(42)))
+        assertFalse(data.attempts.last().blocks(another))
+        assertTrue(data.riskFor(another, Extras()))
         assertFalse(data.attempts.last().covers(buy.copy(topic = TopicRef(5, "abc"))))
         assertNull(data.attempts.last().price)
     }
@@ -372,7 +381,8 @@ class ComposerTest {
             editor.open(target); editor.ready(); editor.send(true); editor.send(true)
             assertEquals(Receipt.Paid, editor.ready().receipt)
             assertEquals(3, reads)
-            assertTrue(store.records.attempts.single().paid)
+            assertTrue(store.records.attempts.isEmpty())
+            assertTrue(store.records.historyOfActions.single().paid)
             assertTrue(store.records.drafts.isEmpty())
             editor.close()
             val next = backgroundScope.editor(store, api)

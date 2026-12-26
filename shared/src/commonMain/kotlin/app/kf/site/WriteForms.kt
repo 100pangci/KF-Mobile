@@ -423,7 +423,7 @@ internal object WriteForms {
                 attachments: (List<Long>) -> Unit = {}): Receipt {
         val doc = Ksoup.parse(html)
         if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
-        if (doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
+        if ('\uFFFD' in html || doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
         if (op.post) {
             // Present but malformed or contradictory destinations must not fall back to the thread tail.
             for (refresh in doc.select("meta[http-equiv]").filter { it.attr("http-equiv").equals("refresh", true) }) {
@@ -431,10 +431,11 @@ internal object WriteForms {
             }
         }
         val boxes = doc.select(".k_msgbox .k_msgbox_txt")
-        if (boxes.size > 1) return Receipt.Unknown
+        if (boxes.size > 1 || doc.select(".k_msgbox").size > 1) return Receipt.Unknown
         val box = boxes.singleOrNull()
-        if (box != null && (box.closest(".k_flr,.rightboxa,.k_msg_read,blockquote,form,.signature") != null ||
-                box.invisible() || box.parents().any { it.invisible() })) return Receipt.Unknown
+        if (box != null && (box.closest(".k_flr,.rightboxa,.k_msg_read,blockquote,form,.signature,.ad,.advertisement,aside,.topmenuo,.nickname,.k_flr_name") != null ||
+                box.children().isNotEmpty() || box.invisible() || box.parents().any { it.invisible() } ||
+                box.closest(".k_msgbox")?.text() != box.text() || doc.selectFirst(".error,.k_error,[role=alert]") != null)) return Receipt.Unknown
         val text = (box?.text() ?: doc.text()).trim()
         if (text.length > 400 || (box == null && doc.body().children().isNotEmpty())) return Receipt.Unknown
         if (box != null && ForumParser.owner(doc) == uid && doc.select(".k_msgbox").size == 1) {
@@ -443,8 +444,13 @@ internal object WriteForms {
             if (op == Buy && notice in setOf("购买成功", "购买帖子成功")) return Receipt.Paid
             if (op.post && notice in setOf("帖子已提交，等待审核", "回复已提交，等待审核", "发帖成功，请等待审核")) return Receipt.Moderated
         }
-        if (op.post && box != null && ForumParser.owner(doc) == uid &&
-            text in setOf("发帖成功", "回复成功", "编辑成功", "发表成功", "修改成功")) {
+        val published = when (op) {
+            New -> setOf("发帖成功", "发表成功")
+            Quote, Reply -> setOf("回复成功")
+            Edit -> setOf("编辑成功", "修改成功")
+            else -> emptySet()
+        }
+        if (box != null && ForumParser.owner(doc) == uid && text.trimEnd('。', '！', '!') in published) {
             val ids = doc.select(".k_msgbox [data-aid]").map { node ->
                 if (node.invisible() || node.parents().any { it.invisible() }) return Receipt.Unknown
                 node.attr("data-aid").toLongOrNull()?.takeIf { it > 0 } ?: return Receipt.Unknown
@@ -452,6 +458,8 @@ internal object WriteForms {
             attachments(ids)
             doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
                 .distinct().forEach(destination)
+            if (ids.distinct().size != ids.size) return Receipt.Unknown
+            return Receipt.Confirmed
         }
         // Mixed responses (e.g. a successful post followed by an error) must not release a lock.
         return when (text.trimEnd('。', '！', '!', '.')) {

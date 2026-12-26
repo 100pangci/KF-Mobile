@@ -130,6 +130,15 @@ internal class Reader(
         route.value = route.value.copy(topic = topic, step = ++sequence)
     }
 
+    private val recovery = client?.takeIf { it.viewer != null }?.let { api ->
+        OperationRecovery(scope, library, api, repository, {
+            home.state.value.busy || reading.state.value.busy || listing.state.value.busy ||
+                favoriteSync.state.value.busy || composer.state.value?.sending == true
+        }, expired) { page ->
+            if (reading.state.value.pages.any { it.key.cacheKey == page.source?.cacheKey } && !reading.state.value.busy) reading.accept(page)
+        }
+    }
+
     init {
         home.open(PageKey.Home)
         scope.launch {
@@ -331,6 +340,7 @@ internal class Reader(
     }
 
     fun recoverOfflinePages() {
+        recovery?.connected()
         reading.recoverOffline()
         listing.recoverOffline()
         home.recoverOffline()

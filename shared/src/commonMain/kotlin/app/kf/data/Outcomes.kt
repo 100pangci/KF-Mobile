@@ -1,0 +1,86 @@
+package app.kf.data
+
+import app.kf.domain.*
+import app.kf.domain.Target
+import kotlinx.serialization.Serializable
+import okio.ByteString.Companion.encodeUtf8
+import kotlin.time.Clock
+
+internal enum class Evidence { Publication, Mailbox, Membership, Settings, Unlock, Query, DirectOnly }
+
+internal val Operation.evidence: Evidence get() = when (this) {
+    Operation.New, Operation.Reply, Operation.Quote, Operation.Edit -> Evidence.Publication
+    Operation.Mail, Operation.DeleteMail -> Evidence.Mailbox
+    Operation.Favorite, Operation.Unfavorite, Operation.Folder, Operation.Move -> Evidence.Membership
+    Operation.Profile, Operation.Block -> Evidence.Settings
+    Operation.Buy -> Evidence.Unlock
+    Operation.Search, Operation.ByMember, Operation.MoreSearch -> Evidence.Query
+    Operation.Transfer, Operation.Withdraw, Operation.Promote, Operation.Recommend, Operation.Rate, Operation.Dispute,
+    Operation.Claim, Operation.NameColor, Operation.Allocate, Operation.Battle, Operation.OpenBox, Operation.Equip,
+    Operation.Smelt, Operation.BuyItem, Operation.Aura -> Evidence.DirectOnly
+}
+
+@Serializable
+internal enum class ResultState(val label: String) {
+    Prepared("尚未提交"), Checking("正在核验"), Unverifiable("历史结果无法核实"),
+    Completed("已完成"), Accepted("已受理"), Moderated("审核中"), Partial("部分成功"),
+    Rejected("明确拒绝"), Satisfied("当前状态已满足"), Refresh("已付款，仅需加载正文"),
+    NotSent("未提交"), Query("查询已结束"), Unknown("结果未知")
+}
+
+internal fun nowMillis() = Clock.System.now().toEpochMilliseconds()
+
+internal fun PostLink.evidenceId(): String? = (post as? PostId.Reply)?.let { "${page?.topic?.id}/${it.id}" }
+
+/** Encrypted with the account. Do not store the payee, memo, amount or account type. */
+internal fun Draft.intentDigest(extras: Extras, salt: String): String? {
+    val amount = extras.amount.trimEnd('0').trimEnd('.').takeIf { '.' in extras.amount } ?: extras.amount
+    val fields = when (target.operation) {
+        Operation.Transfer -> listOf(recipient.trim().lowercase(), amount)
+        Operation.Withdraw -> listOf(extras.accountType, amount)
+        Operation.Folder -> listOf(title.trim())
+        Operation.Move -> listOf(category)
+        Operation.Block -> listOf(body.trim())
+        else -> return null
+    }
+    return (salt + fields.joinToString { "${it.length}:$it" }).encodeUtf8().sha256().hex()
+}
+
+internal fun Attempt.canRead() = when (target.operation) {
+    Operation.Reply, Operation.Quote -> replyCheck != null && creation?.target == target
+    Operation.Buy -> target.topic != null && target.post != null && target.floor != null && target.page > 0
+    Operation.Favorite, Operation.Unfavorite -> target.topic != null
+    else -> false
+}
+
+internal fun Attempt.missingReason() = when {
+    target.operation.money -> "没有可唯一关联的流水凭据，不能判断是否扣款"
+    target.operation == Operation.Mail -> "缺少唯一发送凭据，同名消息不能证明送达"
+    target.operation == Operation.Buy && !canRead() -> "原主题或楼层不完整，不能判断是否付款"
+    target.operation == Operation.Claim -> "缺少当时的领取周期和发放凭据"
+    target.operation.post && replyCheck == null -> "缺少可信的新楼编号或提交前边界，保留创作内容"
+    else -> "缺少唯一业务凭据，不能根据当前余额或次数推断结果"
+}
+
+internal fun Attempt.risk(draft: Draft, extras: Extras): Boolean {
+    val other = draft.target
+    if (target.operation != other.operation) return false
+    if (target.operation == Operation.Buy && target.post == null) return target.topic == null || target.topic.id == other.topic?.id
+    if (!covers(other)) return false
+    if (digest != null && digest != draft.intentDigest(extras, id)) return false
+    return target.operation.money || target.operation.activity != null || target.operation.needsConsent ||
+        packet && (extras.packetEnabled || extras.packet.isNotBlank()) || creation == null && target.operation.writing
+}
+
+internal fun AccountData.riskFor(draft: Draft, extras: Extras) = attempts.any { it.risk(draft, extras) } ||
+    historyOfActions.any { it.state == ResultState.Refresh && it.risk(draft, extras) }
+
+internal val AccountData.operations get() = attempts + historyOfActions
+
+internal fun AccountData.replaceRecord(before: Attempt, after: Attempt): AccountData {
+    require(before.id == after.id && before.target == after.target)
+    if (operations.singleOrNull { it.id == before.id } != before) return this
+    val guarded = after.state in setOf(ResultState.Prepared, ResultState.Checking, ResultState.Unknown, ResultState.Unverifiable)
+    return copy(attempts = attempts.filterNot { it.id == before.id } + listOfNotNull(after.takeIf { guarded }),
+        historyOfActions = listOfNotNull(after.takeUnless { guarded }) + historyOfActions.filterNot { it.id == before.id })
+}

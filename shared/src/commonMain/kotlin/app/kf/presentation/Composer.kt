@@ -1,7 +1,6 @@
 package app.kf.presentation
 
-import app.kf.data.ForumRepository
-import app.kf.data.Attempt
+import app.kf.data.*
 import kotlin.uuid.Uuid
 import app.kf.domain.*
 import app.kf.domain.Target
@@ -53,7 +52,8 @@ internal class Composer(
     }
 
     fun recover(attempt: Attempt) {
-        if (current.value != null || attempt !in library.data.value.attempts) return
+        if (current.value != null || attempt !in library.data.value.operations ||
+            attempt.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable, ResultState.Unknown)) return
         changed = false
         val locked = (attempt.creation ?: Draft(attempt.target)).copy(pending = true)
         current.value = Editing(locked, receipt = if (attempt.paid) Receipt.Paid else Receipt.Unknown,
@@ -81,7 +81,10 @@ internal class Composer(
                     library.problem.value?.let { throw ForumFailure(it) }
                 }
                 val stored = library.data.value.drafts.firstOrNull { it.target.key == target.key }
-                val previous = library.data.value.attempts.firstOrNull { it.covers(target) }
+                val previous = library.data.value.operations.firstOrNull {
+                    it.covers(target) && (target.operation == Operation.Buy && (it.state == ResultState.Refresh || it in library.data.value.attempts) ||
+                        target.operation.writing && it.creation != null && !it.archived && it in library.data.value.attempts)
+                }
                 if (previous != null && !separate && (stored == null || previous.blocks(stored))) {
                     current.value = null
                     recover(previous)
@@ -212,7 +215,7 @@ internal class Composer(
                     currentCoroutineContext().ensureActive()
                     failures += "正文未缓存"
                 }
-                try { library.finish(attempt) } catch (e: Exception) {
+                try { library.finish(attempt, partial = reply?.partial(active.draft.files), evidence = reply?.link?.evidenceId()) } catch (e: Exception) {
                     currentCoroutineContext().ensureActive()
                     failures += if (purchase) "付款记录未更新" else "操作记录未更新"
                 }
@@ -238,19 +241,23 @@ internal class Composer(
     /** A different message or contribution can be written without clearing the old guard. */
     fun newCreation() {
         val active = current.value ?: return
-        if (active.sending || active.loading || active.attempt?.packet != false ||
+        if (active.sending || active.loading || active.attempt == null ||
             active.draft.target.operation !in setOf(Operation.New, Operation.Mail, Operation.Reply, Operation.Quote)) return
         current.value = Editing(Draft(active.draft.target))
         prepare(true)
     }
 
-    fun send(accepted: Boolean = false) {
+    fun send(accepted: Boolean = false, newIntent: Boolean = false) {
         val active = current.value ?: return
         val form = prepared ?: return
         if (active.sending || active.closing || active.loading || active.checkCurrent || !active.restored || active.receipt != null || active.draft.pending) return
         val api = client ?: return
         val target = active.draft.target
         if (active.draft.requiresConfirmation(active.extras) && !accepted) return
+        if (library.data.value.riskFor(active.draft, active.extras) && !newIntent) {
+            feedback.value = "存在可能重复的操作，请确认这是另一笔新操作"
+            return
+        }
         val previous = library.data.value.attempts.firstOrNull { it.blocks(active.draft) }
         if (previous != null) {
             feedback.value = "上次发送的结果还不确定，请勿重复发送相同内容"
@@ -260,12 +267,26 @@ internal class Composer(
         saving?.cancel()
         current.value = active.copy(sending = true, issue = null)
         scope.launch {
-            val attempt = Attempt(Uuid.random().toString(), target, active.draft.takeIf { target.operation.writing },
-                price = form.defaults.price, packet = active.extras.packet.isNotBlank())
+            val id = Uuid.random().toString()
+            var attempt = Attempt(id, target, active.draft.takeIf { target.operation.writing },
+                price = form.defaults.price, packet = active.extras.packet.isNotBlank(), origin = "1.2.1",
+                createdAt = nowMillis(), digest = active.draft.intentDigest(active.extras, id))
             val localIssues = mutableListOf<String>()
+            var durable: Receipt? = null
+            suspend fun record(result: Receipt): Attempt {
+                val value = library.finish(attempt.copy(replyCheck = form.replyCheck), result,
+                    active.draft.takeIf { result is Receipt.Rejected }, form.partial, form.verifiedPost?.evidenceId())
+                durable = result
+                return value
+            }
             val outcome = try {
                 val extras = active.extras.copy(accepted = accepted)
-                api.submit(form, active.draft, extras) { library.begin(attempt, active.draft) }
+                api.submit(form, active.draft, extras, received = { result ->
+                    try { record(result) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
+                }) {
+                    attempt = attempt.copy(submittedAt = nowMillis(), replyCheck = form.replyCheck)
+                    library.begin(attempt, active.draft, extras, newIntent)
+                }
             } catch (e: Exception) {
                 val issue = e.problem()
                 if (issue == Problem.Expired) { expired(); return@launch }
@@ -275,22 +296,17 @@ internal class Composer(
                 }
                 if (form.dispatched) Receipt.Unknown else Receipt.Rejected(issue)
             }
-            if (outcome !is Receipt.Rejected && (target.operation.post || target.operation in setOf(Operation.Profile, Operation.Buy))) {
-                try { repository.invalidate(target, form.verifiedPage) } catch (e: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    localIssues += "本机缓存未更新"
-                }
-            }
             val complete = outcome == Receipt.Confirmed || outcome == Receipt.Accepted || outcome == Receipt.Moderated
             val pending = outcome == Receipt.Unknown || outcome == Receipt.Paid
             var outstanding = if (pending) attempt.copy(paid = outcome == Receipt.Paid) else null
             var saved = false
             try {
-                if (form.dispatched && outcome == Receipt.Unknown) form.replyCheck?.let {
-                    outstanding = library.rememberReply(attempt, it)
+                if (form.dispatched && (durable != outcome || form.verifiedPost != null)) {
+                    val row = record(outcome)
+                    if (pending) outstanding = row
+                } else if (pending) {
+                    outstanding = library.data.value.operations.firstOrNull { it.id == id }
                 }
-                if (form.dispatched && outcome != Receipt.Unknown) library.finish(attempt,
-                    active.draft.takeIf { outcome is Receipt.Rejected }, paid = outcome == Receipt.Paid)
                 if (outcome is Receipt.Rejected && target.operation.writing) {
                     if (!form.dispatched) library.saveDraft(active.draft)
                     saved = true
@@ -298,6 +314,16 @@ internal class Composer(
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 localIssues += if (outcome is Receipt.Rejected && target.operation.writing) "本机草稿未恢复" else "本机操作记录未更新"
+                if (form.dispatched && !pending) scope.launch {
+                    delay(5_000)
+                    try { record(outcome) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
+                }
+            }
+            if (outcome !is Receipt.Rejected && (target.operation.post || target.operation in setOf(Operation.Profile, Operation.Buy))) {
+                try { repository.invalidate(target, form.verifiedPage) } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    localIssues += "本机缓存未更新"
+                }
             }
             current.value = active.copy(receipt = outcome,
                 extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,

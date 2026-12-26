@@ -1,5 +1,7 @@
 package app.kf.ui
 
+import app.kf.data.riskFor
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,7 +71,9 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         return
     }
     var confirm by remember { mutableStateOf(false) }
-    val risky = draft.requiresConfirmation(extras)
+    val records by reader.library.data.collectAsStateWithLifecycle()
+    val repeatRisk = records.riskFor(draft, extras)
+    val risky = draft.requiresConfirmation(extras) || repeatRisk
     var preview by remember { mutableStateOf(false) }
     val reply = op == Reply || op == Quote
     var full by rememberSaveable { mutableStateOf(!reply) }
@@ -191,7 +195,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                             }
                             if (canCheck) OutlinedButton({ reader.review(draft) }, enabled = idle) { Text(reviewLabel) }
                             else Button({ reader.review(draft) }, enabled = idle) { Text(reviewLabel) }
-                            if (edit.attempt?.packet == false && op in setOf(New, Reply, Quote, Mail))
+                            if (edit.attempt != null && op in setOf(New, Reply, Quote, Mail))
                                 TextButton(composer::newCreation, enabled = idle) { Text("另写一篇") }
                         }
                         Receipt.Accepted, Receipt.Moderated, Receipt.Paid -> Unit
@@ -331,6 +335,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         if (confirm && !draft.pending) AlertDialog(onDismissRequest = { confirm = false }, title = { Text(op.label + "？") },
             icon = { Glyph(if (risky) Symbol.Warning else Symbol.Shield, tint = if (risky) colors.warning else colors.primary) },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                if (repeatRisk) RiskLine("有一笔可能相关的历史操作，结果无法核实。继续将新建另一笔，可能重复扣费或消耗次数。")
                 Text(when {
                     op == Transfer -> "向 ${draft.recipient} 转出 ${extras.amount} 贡献。目前免手续费，转账可能无法撤回。"
                     op == Withdraw -> "从${if (extras.accountType == "2") "定期" else "活期"}账户提取 ${extras.amount} KFB。提前动用定期存款可能失去利息。"
@@ -376,7 +381,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                 if (!draft.pending && extras.packet.isNotBlank()) Text("一次扣除 ${extras.packet} 贡献，共 ${extras.count} 个红包，未领不退。", color = MaterialTheme.colorScheme.error)
                 if (!draft.pending && draft.files > 0) Text("将上传 ${draft.files} 个文件，可能包含位置等元数据。")
             } },
-            confirmButton = { Button({ confirm = false; composer.send(accepted = true) }) { Text(action) } },
+            confirmButton = { Button({ confirm = false; composer.send(accepted = true, newIntent = repeatRisk) }) { Text(if (repeatRisk) "另行$action" else action) } },
             dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
     }
 }
@@ -409,9 +414,12 @@ private fun PurchaseSheet(reader: Reader, edit: Editing, title: String?, floor: 
                     OutlinedButton(composer::prepare, enabled = !busy) { Text("重新查看价格") }
                 }
                 price != null -> {
+                    val records by reader.library.data.collectAsStateWithLifecycle()
+                    val risk = records.riskFor(edit.draft, edit.extras)
+                    if (risk) RiskLine("旧购买缺少楼层信息，可能已经付款。继续将新建一笔购买，可能重复扣款。")
                     Text("付款后可阅读本楼。购买名单可能公开，付款后可能无法退款。", style = MaterialTheme.typography.bodyMedium)
-                    Button({ composer.send(accepted = true) }, Modifier.fillMaxWidth(), enabled = !busy && edit.restored) {
-                        Text(if (edit.sending) "正在付款…" else "支付 $price KFB")
+                    Button({ composer.send(accepted = true, newIntent = risk) }, Modifier.fillMaxWidth(), enabled = !busy && edit.restored) {
+                        Text(if (edit.sending) "正在付款…" else if (risk) "另行支付 $price KFB" else "支付 $price KFB")
                     }
                 }
                 else -> Text("正在获取价格…")

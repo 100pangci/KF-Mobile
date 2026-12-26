@@ -1,15 +1,13 @@
 package app.kf.presentation
 
-import app.kf.data.AccountData
-import app.kf.data.Attempt
-import app.kf.data.ImagePolicy
-import app.kf.data.LibraryStore
-import app.kf.data.ReadingPosition
+import app.kf.data.*
+import app.kf.domain.Extras
+import app.kf.domain.Operation
+import app.kf.domain.Receipt
 import app.kf.domain.Board
 import app.kf.domain.Problem
 import app.kf.domain.Topic
 import app.kf.domain.Draft
-import app.kf.domain.ReplyCheck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -40,7 +38,10 @@ internal class Library(
     private var pending: Stop? = null
     private var timer: Job? = null
 
-    init { reload() }
+    init { write {
+        val data = store.read().migrateDrafts()
+        if (data.attempts.any { it.state == ResultState.Prepared }) store.update { it.recoverPrepared() } else data
+    } }
 
     fun reload() = write { store.read().migrateDrafts() }
 
@@ -82,7 +83,17 @@ internal class Library(
     }
 
     suspend fun syncBookmarks(topics: List<Topic>, complete: Boolean) = lock.withLock {
-        val updated = store.update { it.syncBookmarks(topics, complete) }
+        val updated = store.update { original ->
+            var data = original.syncBookmarks(topics, complete)
+            if (complete) for (row in data.attempts) {
+                val id = row.target.topic?.id ?: continue
+                if (row.state == ResultState.Prepared || row.target.operation !in setOf(Operation.Favorite, Operation.Unfavorite)) continue
+                if ((id in data.confirmedBookmarks) == (row.target.operation == Operation.Favorite)) {
+                    data = data.replaceRecord(row, row.copy(state = ResultState.Satisfied, checkedAt = nowMillis(), reason = "完整收藏清单已符合目标"))
+                }
+            }
+            data
+        }
         profile.value = updated
         saved.value = updated.bookmarks
     }
@@ -128,33 +139,103 @@ internal class Library(
         profile.value = updated
     }
 
-    suspend fun begin(attempt: Attempt, draft: Draft) = lock.withLock {
+    suspend fun begin(attempt: Attempt, draft: Draft, extras: Extras = Extras(), acknowledged: Boolean = false) = lock.withLock {
+        val prepared = attempt.copy(state = ResultState.Prepared, submittedAt = null)
         profile.value = store.update { original ->
             val data = original.migrateDrafts()
-            if (data.attempts.any { it.blocks(draft) }) throw app.kf.domain.ForumFailure(Problem.UserData)
-            data.copy(attempts = data.attempts + attempt, drafts = data.drafts.filterNot { it.target.key == draft.target.key })
+            if (data.attempts.any { it.blocks(draft) } || data.historyOfActions.any { it.state == ResultState.Refresh && it.covers(draft.target) } ||
+                !acknowledged && data.riskFor(draft, extras)) throw app.kf.domain.ForumFailure(Problem.UserData)
+            data.copy(attempts = data.attempts + prepared)
         }
-    }
-
-    /** Only add evidence to the original outstanding operation. Never recreate a resolved one. */
-    suspend fun rememberReply(attempt: Attempt, check: ReplyCheck) = lock.withLock {
-        val updated = attempt.copy(replyCheck = check)
         profile.value = store.update { data ->
-            require(data.attempts.singleOrNull { it.id == attempt.id } == attempt)
-            data.copy(attempts = data.attempts.map { if (it.id == attempt.id) updated else it })
+            check(data.attempts.single { it.id == attempt.id } == prepared)
+            data.replaceRecord(prepared, attempt).copy(drafts = data.drafts.filterNot { it.target.key == draft.target.key })
         }
-        updated
     }
 
-    suspend fun finish(attempt: Attempt, rejected: Draft? = null, paid: Boolean = false) = lock.withLock {
+    suspend fun revise(before: Attempt, after: Attempt) = lock.withLock {
+        profile.value = store.update { it.migrateDrafts().replaceRecord(before, after) }
+    }
+
+    suspend fun reserveChecks(rows: List<Attempt>): List<Attempt> = lock.withLock {
+        val now = nowMillis()
+        val changes = rows.associateBy { it.id }
+        val reserved = mutableListOf<Attempt>()
+        profile.value = store.update { data ->
+            fun reserve(row: Attempt): Attempt {
+                if (changes[row.id] != row || row.checks >= 3) return row
+                val exhausted = row.checks == 2 && !row.paid
+                return row.copy(checks = row.checks + 1, checkedAt = now, nextAt = now + if (row.checks == 0) 30_000 else 300_000,
+                    archived = row.archived || exhausted, state = if (exhausted) ResultState.Unverifiable else row.state,
+                    reason = when {
+                        row.paid -> "已付款，等待原楼正文"
+                        exhausted -> "只读核验预算已用完，仍无唯一证据。原操作不会重发"
+                        else -> "尚未取得唯一证据，稍后只读复查"
+                    }).also { reserved += it }
+            }
+            data.copy(attempts = data.attempts.map(::reserve), historyOfActions = data.historyOfActions.map(::reserve))
+        }
+        reserved
+    }
+
+    suspend fun resolve(results: List<app.kf.site.Resolution>) = lock.withLock {
+        profile.value = store.update { original ->
+            var data = original.migrateDrafts()
+            for ((row, state, reason, proof) in results) {
+                if (proof != null && data.historyOfActions.any { it.evidenceId == proof }) continue
+                data = data.replaceRecord(row, row.copy(state = state, reason = reason, checkedAt = nowMillis(), evidenceId = proof,
+                    creation = row.creation.takeIf { row.origin != "1.2.1" || state == ResultState.Partial }))
+            }
+            data
+        }
+    }
+
+    fun archive(rows: List<Attempt>) = write {
+        val selected = rows.associateBy { it.id }
+        store.update { data ->
+            fun archive(row: Attempt) = if (row == selected[row.id] && row.state != ResultState.Prepared) row.copy(archived = true) else row
+            data.copy(attempts = data.attempts.map(::archive), historyOfActions = data.historyOfActions.map(::archive))
+        }
+    }
+
+    /** A result is durable before any cache or navigation work. A stale callback cannot recreate an ID. */
+    suspend fun finish(attempt: Attempt, outcome: Receipt = Receipt.Confirmed, rejected: Draft? = null,
+                       partial: String? = null, evidence: String? = null) = lock.withLock {
+        val state = when (outcome) {
+            Receipt.Confirmed -> when {
+                partial != null -> ResultState.Partial
+                attempt.target.operation == Operation.Buy && !attempt.paid -> ResultState.Satisfied
+                else -> ResultState.Completed
+            }
+            Receipt.Accepted -> ResultState.Accepted
+            Receipt.Moderated -> ResultState.Moderated
+            Receipt.Paid -> ResultState.Refresh
+            is Receipt.Rejected -> ResultState.Rejected
+            Receipt.Unknown -> if (attempt.canRead()) ResultState.Checking else ResultState.Unverifiable
+        }
+        val resolved = attempt.copy(state = state, checkedAt = nowMillis(), paid = attempt.paid || outcome == Receipt.Paid,
+            archived = attempt.archived || state == ResultState.Unverifiable, evidenceId = evidence,
+            nextAt = nowMillis() + 15_000,
+            creation = attempt.creation.takeIf { outcome == Receipt.Unknown || attempt.origin != "1.2.1" || partial != null },
+            reason = partial ?: when (outcome) {
+                Receipt.Paid -> "已收到付款回执，尚未加载正文，不会再次付款"
+                Receipt.Accepted -> "已收到受理证据，不代表送达或已读"
+                Receipt.Moderated -> "已提交，等待版主审核"
+                is Receipt.Rejected -> outcome.reason ?: "本次操作被拒绝"
+                Receipt.Unknown -> if (attempt.canRead()) "等待只读复查" else attempt.missingReason()
+                Receipt.Confirmed -> if (state == ResultState.Satisfied) "本楼已可读，不能据此推断扣款" else "已取得业务回执或唯一匹配结果"
+            })
         profile.value = store.update { original ->
             val data = original.migrateDrafts()
-            check(data.attempts.singleOrNull { it.id == attempt.id }?.target == attempt.target)
-            val remaining = data.attempts.filterNot { it.id == attempt.id }
-            data.copy(attempts = if (paid) remaining + attempt.copy(paid = true) else remaining,
-                drafts = if (rejected == null || !rejected.target.operation.writing) data.drafts
-                else listOf(rejected) + data.drafts.filterNot { it.target.key == rejected.target.key })
+            val current = data.operations.singleOrNull { it.id == attempt.id } ?: return@update data
+            if (current.target != attempt.target || current.state !in setOf(ResultState.Unknown, ResultState.Checking,
+                    ResultState.Unverifiable, ResultState.Refresh)) return@update data
+            if (evidence != null && data.historyOfActions.any { it.evidenceId == evidence && it.id != current.id }) return@update data
+            val updated = data.replaceRecord(current, resolved.copy(archived = resolved.archived || current.archived))
+            if (rejected == null || !rejected.target.operation.writing) updated
+            else updated.copy(drafts = listOf(rejected) + updated.drafts.filterNot { it == rejected })
         }
+        resolved
     }
 
     private fun commit() {

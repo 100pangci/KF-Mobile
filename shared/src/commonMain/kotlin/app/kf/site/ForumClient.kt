@@ -80,6 +80,10 @@ internal class ForumClient(
     private var bookmark: Prepared? = null
     private val prices = linkedMapOf<Target, Prepared>()
     private var blockedUntil = TimeSource.Monotonic.markNow()
+    internal var recoveryRows: () -> List<app.kf.data.Attempt> = { emptyList() }
+    internal var observedReading: suspend (List<Resolution>) -> Unit = {}
+    internal var automaticPaused = false
+        private set
 
     /** Issue at most one query. A continuation is a capability for one result set, never a new POST. */
     suspend fun search(query: ForumQuery, cursor: SearchCursor? = null): CommunityPage = withContext(Dispatchers.Default) {
@@ -236,19 +240,30 @@ internal class ForumClient(
         Login(page as ForumPage.Home, owner)
     }
 
-    suspend fun fetch(key: PageKey): ForumPage = withContext(Dispatchers.Default) {
+    suspend fun fetch(key: PageKey): ForumPage = fetchPage(key, false)
+
+    suspend fun recoverReading(key: PageKey.Read) = fetchPage(key, true) as ForumPage.Reading
+
+    private suspend fun fetchPage(key: PageKey, automatic: Boolean): ForumPage = withContext(Dispatchers.Default) {
+        var matches = emptyList<Resolution>()
         access.withLock {
+            if (automatic && automaticPaused) throw ForumFailure(Problem.Busy)
             if (key is PageKey.Read) {
                 prices.keys.removeAll { it.topic?.id == key.topic.id && it.page == key.page }
                 if (bookmark?.defaults?.draft?.target?.topic?.id == key.topic.id) bookmark = null
             }
             var verifiedOwner: Long? = null
             val page = request(key.address()) { html ->
-                ForumParser.parse(key, html, controls(key, html)) { observed ->
+                val result = ForumParser.parse(key, html, controls(key, html)) { observed ->
                     if (owner != null && observed != null && observed != owner) throw ForumFailure(Problem.Expired)
                     if (owner != null && observed == null && key == PageKey.Home) throw ForumFailure(Problem.Changed)
                     verifiedOwner = observed
                 }
+                val uid = verifiedOwner
+                if (result is ForumPage.Reading && uid != null && uid == owner) {
+                    matches = matchReading(recoveryRows(), result, uid, html)
+                } else if (automatic) throw ForumFailure(Problem.Changed)
+                result
             }
             saveSession()
             if (key is PageKey.Read && page is ForumPage.Reading && !page.title.isNullOrBlank() && verifiedOwner != null && verifiedOwner == owner) {
@@ -261,7 +276,7 @@ internal class ForumClient(
                 }
             }
             page
-        }
+        }.also { if (matches.isNotEmpty()) observedReading(matches) }
     }
 
     suspend fun prepare(target: Target): Prepared = withContext(Dispatchers.Default) {
@@ -409,6 +424,7 @@ internal class ForumClient(
     }
 
     suspend fun submit(prepared: Prepared, draft: Draft, extras: Extras,
+                       received: suspend (Receipt) -> Unit = {},
                        beforeSend: suspend () -> Unit = {}): Receipt = withContext(Dispatchers.Default) {
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
@@ -461,6 +477,8 @@ internal class ForumClient(
             measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
             currentCoroutineContext().ensureActive()
             if (owner != uid) throw ForumFailure(Problem.Expired)
+            if (before != null) prepared.replyCheck = replyCheck(before, uid, null, extras, prepared,
+                prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) })
             measure(RequestPhase.Persist) { beforeSend() }
             currentCoroutineContext().ensureActive()
             prepared.dispatched = true
@@ -486,8 +504,18 @@ internal class ForumClient(
                     else -> Receipt.Unknown
                 }
             }
-            if (invalidDestination || returned != null && result is Receipt.Rejected) return@withLock Receipt.Unknown
-            if (result != Receipt.Unknown && result != Receipt.Paid && !(result == Receipt.Accepted && draft.saveCopy)) return@withLock result
+            if (invalidDestination || returned != null && result is Receipt.Rejected) {
+                prepared.replyCheck = null
+                return@withLock Receipt.Unknown
+            }
+            if (result == Receipt.Confirmed && op.post) {
+                if (draft.files > 0 || extras.packet.isNotBlank()) prepared.partial = "正文已发表，" + listOfNotNull(
+                    "附件仍未核实".takeIf { draft.files > 0 }, "红包是否发放尚不确定".takeIf { extras.packet.isNotBlank() }
+                ).joinToString("，") + "。请勿重复发送"
+                received(result)
+                if (returned == null && draft.files == 0) return@withLock result
+            } else if (result == Receipt.Paid || result == Receipt.Accepted && draft.saveCopy) received(result)
+            else if (result != Receipt.Unknown) return@withLock result
             // After crossing the network boundary even a malformed verification page means unknown.
             try {
                 val verified = confirmState(draft, extras, uid, returned, sentBefore, before, prepared)
@@ -519,8 +547,8 @@ internal class ForumClient(
             Operation.New, Operation.Reply, Operation.Quote, Operation.Edit -> {
                 val smileRoot = prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", ignoreCase = true) }
                 val match = if (before != null) {
-                    val check = replyCheck(before, uid, returned, extras, prepared, smileRoot) ?: return false
-                    prepared.replyCheck = check
+                    prepared.replyCheck = replyCheck(before, uid, returned, extras, prepared, smileRoot)
+                    val check = prepared.replyCheck ?: return false
                     findReply(draft, check)
                 } else {
                     val key = returned?.page ?: if (op == Operation.Edit && target.topic != null)
@@ -621,6 +649,7 @@ internal class ForumClient(
             currentCoroutineContext().ensureActive()
             throw ForumFailure(Problem.Offline)
         }
+        if (response.status.value == 429 || response.status.value >= 500 || response.headers[HttpHeaders.RetryAfter] != null) automaticPaused = true
         when (response.status.value) {
             200 -> Unit
             401 -> throw ForumFailure(Problem.Expired)
@@ -642,7 +671,11 @@ internal class ForumClient(
             currentCoroutineContext().ensureActive()
             throw ForumFailure(Problem.Offline)
         }
-        val result = measure(RequestPhase.Parse) { parse(html) }
+        val result = try { measure(RequestPhase.Parse) { parse(html) } } catch (e: ForumFailure) {
+            if (e.problem == Problem.Verification || e.problem == Problem.Busy) automaticPaused = true
+            throw e
+        }
+        if (result is Receipt.Rejected && result.problem in setOf(Problem.Busy, Problem.Verification)) automaticPaused = true
         currentCoroutineContext().ensureActive()
         if (!mutation || result == Receipt.Confirmed) {
             session.receive(response.headers.getAll(HttpHeaders.SetCookie).orEmpty())

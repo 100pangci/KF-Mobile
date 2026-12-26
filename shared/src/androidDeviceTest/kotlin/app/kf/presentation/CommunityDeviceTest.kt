@@ -527,8 +527,16 @@ class CommunityDeviceTest {
         ui.onNodeWithText("暂时无法确认贡献转账结果").assertIsDisplayed()
         ui.runOnIdle { forum.model.onConnected(); reader.composer.close() }
         ui.onNodeWithText("贡献转账").performClick()
-        ui.waitUntil(8_000) { reader.composer.state.value?.draft?.pending == true }
-        ui.onNodeWithText("查看交易记录").assertExists()
+        editor(reader)
+        ui.onAllNodes(hasSetTextAction())[0].performTextInput("小川")
+        ui.onAllNodes(hasSetTextAction())[1].performTextInput("1.50")
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("另行转出 1.50 贡献").assertExists()
+        ui.onNodeWithText("取消").performClick()
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("小林")
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("转出 1.50 贡献").assertIsEnabled()
+        ui.onNodeWithText("取消").performClick()
         ui.onNodeWithText("结束检查").assertDoesNotExist()
         assertTrue(reader.library.data.value.drafts.isEmpty())
         assertEquals(1, reader.library.data.value.attempts.size)
