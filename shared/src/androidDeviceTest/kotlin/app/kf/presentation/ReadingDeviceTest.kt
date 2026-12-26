@@ -35,6 +35,8 @@ class ReadingDeviceTest {
         ui.onNodeWithContentDescription("加入收藏").performClick()
         ui.waitUntil(12_000) { forum.bookmarkWrites.get() == 1 && !reader.favoriteSync.state.value.busy }
         ui.onNodeWithText("山里下雪了").assertIsDisplayed()
+        ui.onNodeWithContentDescription("加入收藏").assertDoesNotExist()
+        ui.onNodeWithContentDescription("收藏正在同步").assertIsNotEnabled()
         assertTrue(reader.library.data.value.confirmedBookmarks.isEmpty())
         assertNull(reader.notice.value)
         forum.saved.add(2L)

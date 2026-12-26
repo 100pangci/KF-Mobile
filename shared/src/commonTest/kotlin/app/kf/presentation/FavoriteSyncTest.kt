@@ -40,6 +40,7 @@ class FavoriteSyncTest {
             assertEquals(1, writes)
             assertTrue(notices.isEmpty())
             assertEquals(ResultState.Checking, store.data.attempts.single().state)
+            assertEquals(2, engine.requestHistory.count { it.url.encodedPath == "/profile.php" })
             assertTrue(store.data.confirmedBookmarks.isEmpty())
             visible = true
             store.data = store.data.copy(attempts = store.data.attempts.map { it.copy(nextAt = 0) })
@@ -49,6 +50,45 @@ class FavoriteSyncTest {
             assertEquals(setOf(1L), store.data.confirmedBookmarks)
             assertEquals(ResultState.Satisfied, store.data.historyOfActions.single().state)
             assertEquals(1, store.data.historyOfActions.single().checks)
+            assertEquals(1, writes)
+        }
+    }
+
+    @Test fun delayedRemovalDoesNotSendAnotherFormOrDeleteTheLocalCopyEarly() = runTest {
+        val topic = Topic(TopicRef(1, "abc"), "游记")
+        val store = Store().apply { data = data.syncBookmarks(listOf(topic), true) }
+        var writes = 0
+        var visible = true
+        var inventories = 0
+        val engine = MockEngine { req ->
+            assertEquals("/profile.php", req.url.encodedPath)
+            if (req.method == io.ktor.http.HttpMethod.Post) {
+                writes++
+                throw kotlinx.io.IOException("lost removal receipt")
+            }
+            inventories++
+            val row = if (visible) "<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=1&sf=abc'>游记</a></td><td><input name='delid[]' value=1></td></tr>" else ""
+            respond(viewerMenu + "<div class=k_fav><div class=k_fav_sub>收藏主题 ${if (visible) 1 else 0} 篇</div>" +
+                "<form method=post action='profile.php?action=favor&'><input type=radio name=job value=clear><table class=k_fav_tbl>$row</table></form></div>")
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            repeat(2) {
+                val sync = FavoriteSync(backgroundScope, Library(backgroundScope, store) { fail() }, api, { fail() }, { fail() })
+                sync.change(listOf(topic), false)
+                assertNull(sync.state.first { !it.busy }.problem)
+            }
+            assertEquals(1, writes)
+            assertEquals(1, inventories)
+            assertEquals(1L, store.data.bookmarks.single().ref.id)
+            visible = false
+            store.data = store.data.copy(attempts = listOf(store.data.attempts.single().copy(nextAt = 0)))
+            val library = Library(backgroundScope, store) { fail() }
+            OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            library.data.first { it.historyOfActions.isNotEmpty() }
+            assertTrue(store.data.bookmarks.isEmpty())
+            assertEquals(ResultState.Satisfied, store.data.historyOfActions.single().state)
+            assertEquals(2, inventories)
             assertEquals(1, writes)
         }
     }
