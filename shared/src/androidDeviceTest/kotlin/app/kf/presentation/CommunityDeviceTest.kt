@@ -187,6 +187,23 @@ class CommunityDeviceTest {
         assertEquals(ResultState.Satisfied, reader.library.data.value.operations.single().state)
         assertEquals(if (bookmarks.size == 1) 9 else 7, forum.inventoryReads.get())
         assertEquals(1, forum.submissions.get())
+
+        // A second, independent intent. The default tab now has all topics after the move.
+        ui.onNodeWithText("摄影").performClick()
+        ui.waitUntil(12_000) { reader.favoriteSync.state.value.category == 5L && !reader.favoriteSync.state.value.busy }
+        ui.onNodeWithContentDescription("管理山峰2").performClick()
+        ui.onNodeWithText("移动分类").performClick(); editor(reader)
+        ui.onAllNodesWithText("默认分类").onLast().performScrollTo().performClick()
+        ui.onNodeWithText("提交").performClick()
+        ui.waitUntil(20_000) { reader.composer.state.value == null }
+        ui.onNodeWithText("阅读主题时，点右上角的书签即可收藏").assertIsDisplayed()
+        ui.onNodeWithText("山峰2").assertDoesNotExist()
+        assertEquals(5L, reader.favoriteSync.state.value.category)
+        assertEquals(emptySet(), reader.favoriteSync.state.value.subset)
+        assertEquals(expected, reader.library.data.value.confirmedBookmarks)
+        assertEquals(listOf(ResultState.Satisfied, ResultState.Satisfied), reader.library.data.value.operations.map { it.state })
+        assertEquals(if (bookmarks.size == 1) 17 else 15, forum.inventoryReads.get())
+        assertEquals(2, forum.submissions.get())
     }
 
     @Test fun samePeriodDespiteTicketRotationCannotBeClaimedAgain() {
