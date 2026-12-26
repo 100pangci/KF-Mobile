@@ -20,6 +20,54 @@ internal val emptyTracking = emptySentBox.replace("sendbox", "scout").replace("�
 internal val trackingRow = sentBox.replace("sendbox", "scout").replace("readsnd", "readscout").replace("发件箱", "消息跟踪")
 
 class AccountActionsTest {
+    @Test fun roundFourManagementLinkIsNeverAFilterAndEmptyZeroOptionUsesTheDefaultTab() = runTest {
+        fun fixture(containsTopic: Boolean = true): String {
+            val row = if (containsTopic) """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=2&sf=abc'>山谷</a></td>
+                <td><input type=checkbox name='delid[]' value=2></td></tr>""" else ""
+            return viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${if (containsTopic) 1 else 0} 篇</div>
+                <div class=k_fav_cate><a class=k_fav_catea href='profile.php?action=favor'>全部收藏</a>
+                <a class=k_fav_catea href='profile.php?action=favor&type=0'>默认分类</a>
+                <a class=k_fav_catea href='profile.php?action=favor&type=5'>摄影</a>
+                <a class=k_fav_catedel onclick='return false' href='profile.php?action=favor&job=deltype&type=5'>删除</a></div>
+                <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>$row</table>
+                <input type=radio name=job value=change><select name=type><option value=0></option><option value=5>摄影</option></select></form></div>"""
+        }
+        fun parse(html: String) = CommunityPages.parse(CommunityRoute(Section.Favorites), html, 71)
+        val expected = mapOf(0L to "默认分类", 5L to "摄影")
+        assertEquals(expected, parse(fixture()).categoryChoices)
+        for (bad in listOf(fixture().replace("deltype", "unknown"), fixture().replace("catedel", "catea"),
+            fixture().replace("deltype&type=5", "deltype&type=6"), fixture().replace("value=5>摄影", "value=5>"),
+            fixture().replace("value=0>", "value=0>错误"), fixture().replace("默认分类", "其他"),
+            fixture().replace("value=0>", "value=0 disabled>"), fixture().replace("value=0>", "value=0></option><option value=0>"))) {
+            assertTrue(parse(bad).categoryChoices.isEmpty())
+        }
+        for (destination in listOf("5", "0")) {
+            val target = Target(Operation.Move, topic = TopicRef(2, "abc"))
+            var writes = 0
+            val engine = MockEngine { req ->
+                assertEquals("/profile.php", req.url.encodedPath)
+                assertNull(req.url.parameters["job"])
+                if (req.method == HttpMethod.Post) {
+                    val fields = (req.body as FormDataContent).formData
+                    assertEquals("change", fields["job"]); assertEquals(destination, fields["type"])
+                    writes++; respond("操作完成")
+                } else {
+                    val type = req.url.parameters["type"]
+                    respond(fixture(type == null || (type == destination) == (writes == 1)))
+                }
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val form = api.prepare(target)
+                assertEquals(expected.mapKeys { it.key.toString() }, form.defaults.categories)
+                assertEquals(Receipt.Confirmed, api.submit(form, Draft(target, category = destination), Extras()))
+                assertTrue(form.currentOnly)
+                assertEquals(1, writes)
+                assertEquals(8, engine.requestHistory.size)
+            }
+        }
+    }
+
     @Test fun standaloneMailCompletionRequiresBothInboxTargetsAndExactVisibleTemplate() {
         val response = """<head><meta http-equiv=refresh content="1;url=message.php?action=receivebox"></head>
             <body><center><div>提示信息<br><span>操作完成</span><br><a href="message.php?action=receivebox">如果您的浏览器没有自动跳转,请点击这里</a></div></center></body>"""
