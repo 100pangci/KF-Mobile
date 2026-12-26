@@ -43,7 +43,8 @@ internal data class Attempt(val id: String, val target: Target, val creation: Dr
                             val origin: String = "", val createdAt: Long? = null, val submittedAt: Long? = null,
                             val checkedAt: Long? = null, val state: ResultState = ResultState.Unknown,
                             val reason: String = "", val checks: Int = 0, val nextAt: Long = 0,
-                            val archived: Boolean = false, val digest: String? = null, val evidenceId: String? = null) {
+                            val archived: Boolean = false, val digest: String? = null, val evidenceId: String? = null,
+                            val mailCheck: MailCheck? = null, val checksStopped: Boolean = false) {
     fun covers(other: Target): Boolean {
         if (target.operation != other.operation) return false
         if (target.operation == Operation.Buy) return target.topic != null && target.topic.id == other.topic?.id &&
@@ -110,10 +111,16 @@ internal data class AccountData(
         return copy(drafts = drafts.filter { it.target.operation.writing && !it.pending }, attempts = active, historyOfActions = history)
     }
 
-    fun recoverPrepared(): AccountData {
+    fun recoverInterrupted(): AccountData {
         var result = this
-        for (row in attempts.filter { it.state == ResultState.Prepared }) {
-            result = result.replaceRecord(row, row.copy(state = ResultState.NotSent, reason = "未进入发送阶段"))
+        for (row in attempts) {
+            val after = when (row.state) {
+                ResultState.Prepared -> row.copy(state = ResultState.NotSent, reason = "未进入发送阶段")
+                ResultState.Unknown -> if (row.canRead()) row.copy(state = ResultState.Checking, reason = "发送中断，等待只读复查")
+                    else row.copy(state = ResultState.Unverifiable, archived = true, reason = row.missingReason())
+                else -> continue
+            }
+            result = result.replaceRecord(row, after)
         }
         return result
     }
@@ -188,7 +195,8 @@ internal class AccountRecords(private val files: SecureFiles, private val slot: 
     override suspend fun update(transform: (AccountData) -> AccountData) = mutex.withLock {
         storage {
             val original = load()
-            val data = transform(original.migrateDrafts())
+            val migrated = try { original.migrateDrafts() } catch (_: IllegalStateException) { throw ForumFailure(Problem.UserData) }
+            val data = transform(migrated)
             check(data.version == 1)
             if (data == original) return@storage original.also(::remember)
             val bytes = Json.encodeToString(data).encodeToByteArray()

@@ -133,7 +133,8 @@ internal class Reader(
     private val recovery = client?.takeIf { it.viewer != null }?.let { api ->
         OperationRecovery(scope, library, api, repository, {
             home.state.value.busy || reading.state.value.busy || listing.state.value.busy ||
-                favoriteSync.state.value.busy || composer.state.value?.sending == true
+                favoriteSync.state.value.busy || composer.state.value?.let { it.sending || it.loading } == true ||
+                route.value.panel?.state?.value?.loading == true
         }, expired) { page ->
             if (reading.state.value.pages.any { it.key.cacheKey == page.source?.cacheKey } && !reading.state.value.busy) reading.accept(page)
         }

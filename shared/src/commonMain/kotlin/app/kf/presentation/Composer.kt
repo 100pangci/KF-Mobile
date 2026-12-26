@@ -38,6 +38,22 @@ internal class Composer(
     private var generation = 0
     private val checked = mutableSetOf<String>()
 
+    init {
+        scope.launch {
+            library.data.collect { data ->
+                val active = current.value ?: return@collect
+                val pending = active.attempt ?: return@collect
+                if (!active.draft.pending || active.loading || active.sending) return@collect
+                val row = data.historyOfActions.singleOrNull { it.id == pending.id && it.target == pending.target } ?: return@collect
+                if (row.state in setOf(ResultState.Completed, ResultState.Satisfied, ResultState.Accepted, ResultState.Partial)) {
+                    feedback.value = row.reason
+                    changed = false
+                    close()
+                }
+            }
+        }
+    }
+
     suspend fun emoticons(): Map<Int, String> {
         val folder = current.value?.defaults?.smileRoot ?: throw ForumFailure(Problem.FormChanged)
         return client?.emoticons(folder) ?: throw ForumFailure(Problem.UnknownOwner)
@@ -275,7 +291,7 @@ internal class Composer(
             var durable: Receipt? = null
             suspend fun record(result: Receipt): Attempt {
                 val value = library.finish(attempt.copy(replyCheck = form.replyCheck), result,
-                    active.draft.takeIf { result is Receipt.Rejected }, form.partial, form.verifiedPost?.evidenceId())
+                    active.draft.takeIf { result is Receipt.Rejected }, form.partial, form.verifiedPost?.evidenceId() ?: form.trackingProof)
                 durable = result
                 return value
             }
@@ -284,7 +300,7 @@ internal class Composer(
                 api.submit(form, active.draft, extras, received = { result ->
                     try { record(result) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
                 }) {
-                    attempt = attempt.copy(submittedAt = nowMillis(), replyCheck = form.replyCheck)
+                    attempt = attempt.copy(submittedAt = nowMillis(), replyCheck = form.replyCheck, mailCheck = form.mailCheck)
                     library.begin(attempt, active.draft, extras, newIntent)
                 }
             } catch (e: Exception) {

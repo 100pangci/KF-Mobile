@@ -40,7 +40,8 @@ internal class Library(
 
     init { write {
         val data = store.read().migrateDrafts()
-        if (data.attempts.any { it.state == ResultState.Prepared }) store.update { it.recoverPrepared() } else data
+        if (data.attempts.any { it.state == ResultState.Prepared || it.state == ResultState.Unknown })
+            store.update { it.migrateDrafts().recoverInterrupted() } else data
     } }
 
     fun reload() = write { store.read().migrateDrafts() }
@@ -145,16 +146,13 @@ internal class Library(
             val data = original.migrateDrafts()
             if (data.attempts.any { it.blocks(draft) } || data.historyOfActions.any { it.state == ResultState.Refresh && it.covers(draft.target) } ||
                 !acknowledged && data.riskFor(draft, extras)) throw app.kf.domain.ForumFailure(Problem.UserData)
-            data.copy(attempts = data.attempts + prepared)
+            val drafts = if (draft.target.operation.writing) listOf(draft) + data.drafts.filterNot { it.target.key == draft.target.key } else data.drafts
+            data.copy(attempts = data.attempts + prepared, drafts = drafts)
         }
         profile.value = store.update { data ->
             check(data.attempts.single { it.id == attempt.id } == prepared)
-            data.replaceRecord(prepared, attempt).copy(drafts = data.drafts.filterNot { it.target.key == draft.target.key })
+            data.replaceRecord(prepared, attempt).copy(drafts = data.drafts.filterNot { it == draft })
         }
-    }
-
-    suspend fun revise(before: Attempt, after: Attempt) = lock.withLock {
-        profile.value = store.update { it.migrateDrafts().replaceRecord(before, after) }
     }
 
     suspend fun reserveChecks(rows: List<Attempt>): List<Attempt> = lock.withLock {
@@ -163,7 +161,8 @@ internal class Library(
         val reserved = mutableListOf<Attempt>()
         profile.value = store.update { data ->
             fun reserve(row: Attempt): Attempt {
-                if (changes[row.id] != row || row.checks >= 3) return row
+                if (changes[row.id] != row || row.checks >= 3 || row.nextAt > now ||
+                    row.state !in setOf(ResultState.Checking, ResultState.Refresh)) return row
                 val exhausted = row.checks == 2 && !row.paid
                 return row.copy(checks = row.checks + 1, checkedAt = now, nextAt = now + if (row.checks == 0) 30_000 else 300_000,
                     archived = row.archived || exhausted, state = if (exhausted) ResultState.Unverifiable else row.state,
@@ -182,9 +181,13 @@ internal class Library(
         profile.value = store.update { original ->
             var data = original.migrateDrafts()
             for ((row, state, reason, proof) in results) {
-                if (proof != null && data.historyOfActions.any { it.evidenceId == proof }) continue
-                data = data.replaceRecord(row, row.copy(state = state, reason = reason, checkedAt = nowMillis(), evidenceId = proof,
-                    creation = row.creation.takeIf { row.origin != "1.2.1" || state == ResultState.Partial }))
+                if (proof != null && (results.count { it.proof == proof } != 1 || data.historyOfActions.any { it.evidenceId == proof })) continue
+                val current = data.operations.singleOrNull { it.id == row.id } ?: continue
+                if (current.copy(archived = row.archived) != row || current.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable)) continue
+                val stopped = state == ResultState.Unverifiable || state == ResultState.Refresh
+                data = data.replaceRecord(current, current.copy(state = state, reason = reason, checkedAt = nowMillis(), evidenceId = proof,
+                    archived = current.archived || stopped, checksStopped = stopped,
+                    creation = row.creation.takeIf { stopped || row.origin != "1.2.1" || state == ResultState.Partial }))
             }
             data
         }
@@ -193,7 +196,7 @@ internal class Library(
     fun archive(rows: List<Attempt>) = write {
         val selected = rows.associateBy { it.id }
         store.update { data ->
-            fun archive(row: Attempt) = if (row == selected[row.id] && row.state != ResultState.Prepared) row.copy(archived = true) else row
+            fun archive(row: Attempt) = if (row.target == selected[row.id]?.target && row.state != ResultState.Prepared) row.copy(archived = true) else row
             data.copy(attempts = data.attempts.map(::archive), historyOfActions = data.historyOfActions.map(::archive))
         }
     }
@@ -228,14 +231,25 @@ internal class Library(
         profile.value = store.update { original ->
             val data = original.migrateDrafts()
             val current = data.operations.singleOrNull { it.id == attempt.id } ?: return@update data
-            if (current.target != attempt.target || current.state !in setOf(ResultState.Unknown, ResultState.Checking,
-                    ResultState.Unverifiable, ResultState.Refresh)) return@update data
-            if (evidence != null && data.historyOfActions.any { it.evidenceId == evidence && it.id != current.id }) return@update data
-            val updated = data.replaceRecord(current, resolved.copy(archived = resolved.archived || current.archived))
+            val upgrade = outcome == Receipt.Confirmed && when (current.state) {
+                ResultState.Accepted -> attempt.target.operation == Operation.Mail
+                ResultState.Partial -> attempt.target.operation.post
+                ResultState.Refresh -> attempt.target.operation == Operation.Buy
+                ResultState.Completed -> attempt.target.operation.post && current.evidenceId == null && evidence != null
+                else -> false
+            }
+            if (current.target != attempt.target || !upgrade && current.state != ResultState.Unknown &&
+                !(outcome == Receipt.Confirmed && current.state in setOf(ResultState.Checking, ResultState.Unverifiable))) return@update data
+            if (evidence != null && data.historyOfActions.any { it.evidenceId == evidence && it.id != current.id })
+                throw app.kf.domain.ForumFailure(Problem.Changed)
+            val paid = current.paid || resolved.paid
+            val updated = data.replaceRecord(current, resolved.copy(archived = resolved.archived || current.archived, paid = paid,
+                checks = current.checks, state = if (paid && outcome == Receipt.Confirmed) ResultState.Completed else state,
+                reason = if (paid && outcome == Receipt.Confirmed) "已付款，正文已恢复" else resolved.reason))
             if (rejected == null || !rejected.target.operation.writing) updated
             else updated.copy(drafts = listOf(rejected) + updated.drafts.filterNot { it == rejected })
         }
-        resolved
+        profile.value.operations.singleOrNull { it.id == attempt.id } ?: resolved
     }
 
     private fun commit() {

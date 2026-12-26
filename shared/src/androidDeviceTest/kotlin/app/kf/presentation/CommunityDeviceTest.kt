@@ -4,6 +4,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.runtime.CompositionLocalProvider
 import app.kf.data.TestFiles
+import app.kf.data.ResultState
+import app.kf.data.operations
 import app.kf.domain.*
 import app.kf.domain.Target
 import app.kf.ui.KfApp
@@ -150,7 +152,8 @@ class CommunityDeviceTest {
             actions += action ?: "submit"
             when (action) {
                 "write" -> app.kf.site.mailExample.replace("value=小川", "")
-                null -> app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功！</div></div>"
+                null -> """<head><meta http-equiv=refresh content="1;url=message.php?action=receivebox"></head>
+                    <body><center><div>提示信息<br><span>操作完成</span><br><a href="message.php?action=receivebox">如果您的浏览器没有自动跳转,请点击这里</a></div></center></body>"""
                 else -> null
             }
         }
@@ -161,6 +164,7 @@ class CommunityDeviceTest {
         assertEquals(listOf(false), forum.copyChoices.toList())
         assertEquals(listOf("receivebox", "write", "scout", "submit"), actions.toList())
         assertEquals(0, forum.detailReads.get())
+        assertEquals(ResultState.Accepted, reader.library.data.value.historyOfActions.single().state)
         assertFalse(reader.composer.state.value?.draft?.pending == true, "default mail remained pending after one accepted POST")
         assertNull(reader.composer.state.value)
         ui.onNodeWithText("周六观星的集合时间").assertIsDisplayed()
@@ -571,9 +575,36 @@ class CommunityDeviceTest {
             resumed.composer.state.first { it?.draft?.pending == true }
             val restarted = assertIs<AppState.Active>(forum.recreate()).reader
             withContext(Dispatchers.Main) { restarted.composer.open(target) }
-            restarted.composer.state.first { it?.receipt == Receipt.Unknown }
+            val restored = restarted.composer.state.first { it?.receipt == Receipt.Unknown || it?.defaults != null }!!
+            if (!restored.draft.pending) {
+                assertTrue(restored.draft.body.isEmpty())
+                withContext(Dispatchers.Main) { restarted.composer.edit(note) }
+            }
+            assertTrue(restarted.library.data.value.attempts.single().blocks(note))
             withContext(Dispatchers.Main) { restarted.composer.send(); forum.model.onConnected() }
+            restarted.library.awaitWrites()
+            assertTrue(restarted.library.data.value.attempts.single().blocks(note))
             assertEquals(1, forum.submissions.get())
         }
+    }
+
+    @Test fun historyAndBulkArchiveKeepThePaidGuardWithoutOpeningAnyAction() {
+        val seed = """{"version":1,"attempts":[{"id":"reward","target":{"operation":"Claim"}},
+            {"id":"sent","target":{"operation":"Mail"}},
+            {"id":"paid","target":{"operation":"Buy"},"paid":true}]}"""
+        forum.files.writeRecords(forum.files.accountSlot(71), seed.encodeToByteArray())
+        val reader = open()
+        ui.onNodeWithText("我的").performClick()
+        ui.onNodeWithText("最近未完成的操作").assertDoesNotExist()
+        ui.onNodeWithText("操作记录").performClick()
+        ui.onNodeWithText("操作记录 · 3").assertIsDisplayed()
+        ui.onNodeWithText("领取神秘奖励 · 历史结果无法核实").performClick()
+        ui.onNodeWithText("缺少当时的领取周期", substring = true).assertExists()
+        ui.onNodeWithText("关闭").performClick()
+        ui.onNodeWithText("全部归档").performClick()
+        ui.waitUntil(8_000) { reader.library.data.value.operations.all { it.archived } }
+        assertEquals(ResultState.Refresh, reader.library.data.value.historyOfActions.single().state)
+        assertEquals(0, forum.purchases.get())
+        assertEquals(0, forum.submissions.get())
     }
 }

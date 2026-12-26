@@ -62,6 +62,11 @@ internal data class ReplyCheck(
 }
 
 @Serializable
+internal data class MailCheck(val viewer: Long, val previous: List<Long>, val complete: Boolean) {
+    override fun toString() = "MailCheck"
+}
+
+@Serializable
 internal data class ResourceTitle(
     val service: String = "", val size: String = "", val duration: String = "", val format: String = "",
     val purchased: Boolean = false, val recent: Boolean = false,

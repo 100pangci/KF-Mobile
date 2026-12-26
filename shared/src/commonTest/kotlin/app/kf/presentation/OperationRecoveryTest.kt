@@ -1,0 +1,198 @@
+package app.kf.presentation
+
+import app.kf.data.*
+import app.kf.domain.*
+import app.kf.domain.Target
+import app.kf.site.*
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpMethod
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlin.test.*
+
+class OperationRecoveryTest {
+    private val topic = TopicRef(2, "abc")
+    private val reply = Draft(Target(Operation.Reply, 1, topic), body = "远山和树。\n[img]https://example.org/a.png[/img]")
+    private val old = Attempt("29", reply.target, reply, replyCheck = ReplyCheck(71, PageKey.Read(topic), PostId.Reply(40)))
+    private val text = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+        <div class=k_flr id=pid40><div class=k_flr_body>旧楼</div></div>
+        <div class=k_flr id=pid41><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+        <div class=k_flr_body>远山和树。<br><img src='https://example.org/a.png'></div></div>"""
+
+    @Test fun everyOperationHasAnExplicitEvidenceSourceAndNeverAcceptsGenericSuccess() {
+        assertEquals(31, Operation.entries.size)
+        for (op in Operation.entries) {
+            assertEquals(op.search, op.evidence == Evidence.Query)
+            for (fragment in listOf("操作完成", "成功", "1", "no", "<script>alert('购买成功')</script>", "{\"ok\":true}")) {
+                assertEquals(Receipt.Unknown, WriteForms.receipt(op, fragment, 71), op.name)
+            }
+            assertIs<Receipt.Rejected>(WriteForms.receipt(op, "权限不足", 71))
+        }
+    }
+
+    @Test fun scopedNoticesRequireOneVisibleMatchingAction() {
+        for ((op, message) in listOf(Operation.New to "发帖成功", Operation.Reply to "回复成功", Operation.Quote to "回复成功",
+            Operation.Edit to "编辑成功", Operation.Buy to "购买成功", Operation.Mail to "消息发送成功")) {
+            val notice = "<div class=k_msgbox><div class=k_msgbox_txt>$message</div></div>"
+            assertEquals(when (op) { Operation.Buy -> Receipt.Paid; Operation.Mail -> Receipt.Accepted; else -> Receipt.Confirmed },
+                WriteForms.receipt(op, viewerMenu + notice, 71))
+            for (outer in listOf(".k_flr_body", ".k_msg_read_body", ".nickname", ".signature", ".rightboxa", ".ad", "blockquote", "aside")) {
+                val tag = if (outer.startsWith('.')) "div" else outer
+                val html = viewerMenu + "<$tag class=${outer.drop(1)}>$notice</$tag>"
+                assertEquals(Receipt.Unknown, WriteForms.receipt(op, html, 71), outer)
+            }
+            for (bad in listOf(notice + notice, "<div hidden>$notice</div>", notice + "<div class=error>余额不足</div>",
+                notice.replace(message, "转账成功"), notice.replace(message, "$message，失败"))) {
+                assertEquals(Receipt.Unknown, WriteForms.receipt(op, viewerMenu + bad, 71))
+            }
+        }
+    }
+
+    @Test fun serializedLegacyBatchesBalanceAcrossRepeatedUpgrades() {
+        for (n in listOf(0, 1, 35, 140)) {
+            val raw = (0 until n).joinToString { i -> """{"id":"old-$i","target":{"operation":"${listOf("Transfer", "Claim", "Mail", "Search", "Buy")[i % 5]}"}}""" }
+            val data = Json.decodeFromString<AccountData>("""{"version":1,"attempts":[$raw]}""").migrateDrafts()
+            assertEquals(n, data.operations.size)
+            assertEquals(n, data.operations.distinctBy { it.id }.size)
+            assertTrue(data.operations.all { it.createdAt == null && it.archived })
+            assertEquals(n / 5, data.historyOfActions.size)
+            assertEquals(data, Json.decodeFromString<AccountData>(Json.encodeToString(data)).migrateDrafts())
+        }
+        val pending = reply.copy(pending = true)
+        val migrated = AccountData(1, drafts = listOf(pending, reply)).migrateDrafts()
+        val combined = migrated.copy(drafts = listOf(pending, reply)).migrateDrafts()
+        assertEquals(migrated, combined)
+        assertEquals(reply, combined.attempts.single().creation)
+        assertEquals(reply, combined.drafts.single())
+        assertFails { combined.copy(attempts = combined.attempts + combined.attempts.single().copy(creation = null)).copy(drafts = listOf(pending)).migrateDrafts() }
+    }
+
+    @Test fun transferUsesRecipientAndNormalizedAmountButNeverTheMemo() {
+        val draft = Draft(Target(Operation.Transfer), recipient = "甲", body = "留言")
+        val input = Extras(amount = "1.50")
+        val row = Attempt("one", draft.target, digest = draft.intentDigest(input, "one"), archived = true)
+        assertTrue(row.risk(draft.copy(body = "另一个附言"), input.copy(amount = "1.5")))
+        assertFalse(row.risk(draft.copy(recipient = "乙"), input))
+        assertFalse(row.risk(draft, input.copy(amount = "2")))
+        val json = Json.encodeToString(row)
+        assertFalse(listOf("甲", "留言", "1.50").any { it in json })
+        val packet = Attempt("old", Target(Operation.New, 1), Draft(Target(Operation.New, 1), title = "一", body = "原稿"), packet = true)
+        assertTrue(packet.blocks(packet.creation!!.copy(keywords = "另一个关键词")))
+        assertFalse(packet.blocks(packet.creation.copy(title = "二", body = "另一篇")))
+        assertTrue(packet.risk(packet.creation.copy(title = "二"), Extras(packet = "2")))
+    }
+
+    @Test fun receipt24CannotRelease06Or20AndOneRowCannotSatisfyTwoIntents() {
+        val mail = Draft(Target(Operation.Mail), "星空", "旧消息", recipient = "小川")
+        val legacy = listOf("06", "20").map { Attempt(it, mail.target, mail) }
+        val recent = Attempt("24", mail.target, mail.copy(body = "新消息"), mailCheck = MailCheck(71, listOf(10), true))
+        val page = CommunityPages.parse(CommunityRoute(Section.Tracking), trackingRow, 71)
+        val result = matchTracking(legacy + recent, page, 71).single()
+        assertEquals("24", result.row.id)
+        assertEquals(ResultState.Accepted, result.state)
+        assertTrue(matchTracking(legacy + recent, page, 72).isEmpty())
+        assertTrue(matchTracking(listOf(recent, recent.copy(id = "another")), page, 71).isEmpty())
+    }
+
+    @Test fun interruptedLifecyclePreservesPreparedDraftAndGuardsPossibleSend() {
+        val prepared = old.copy(state = ResultState.Prepared, origin = "1.2.1")
+        val data = AccountData(1, drafts = listOf(reply), attempts = listOf(prepared, prepared.copy(id = "sent", state = ResultState.Unknown)))
+            .recoverInterrupted()
+        assertEquals(ResultState.NotSent, data.historyOfActions.single().state)
+        assertEquals(reply, data.drafts.single())
+        assertTrue(data.attempts.single().blocks(reply))
+        assertEquals(ResultState.Checking, data.attempts.single().state)
+        assertEquals(data, data.recoverInterrupted())
+    }
+
+    private class Store(var records: AccountData) : LibraryStore, PageStore {
+        override suspend fun read() = records
+        override suspend fun update(transform: (AccountData) -> AccountData) = transform(records).also { records = it }
+        override suspend fun get(key: String): Snapshot? = null
+        override suspend fun put(key: String, value: Snapshot) = Unit
+        override suspend fun keys() = emptySet<String>()
+        override suspend fun removeTopic(topicId: Long) = Unit
+    }
+
+    @Test fun onlyConsecutivePagesWithTheSameOwnerAndUniqueBodyCanResolveTheReply() {
+        val boundary = text.substringBefore("<div class=k_flr id=pid41>")
+        val next = "<div class=pages><a href='read.php?tid=2&sf=abc&page=2'>下一页</a></div>"
+        fun parse(n: Int, html: String) = ForumParser.parse(PageKey.Read(topic, n), html) as ForumPage.Reading
+        val first = parse(1, boundary + next)
+        val last = parse(2, text.replace("pid40", "pid42"))
+        val row = old.copy(replyCheck = old.replyCheck!!.copy(requireNext = true))
+        assertEquals("2/41", matchReply(row, listOf(first, last), 71)?.proof)
+        assertNull(matchReply(row, listOf(first), 71))
+        assertNull(matchReply(row, listOf(first, last), 72))
+        assertNull(matchReply(row, listOf(parse(1, text + next), last), 71))
+        assertNull(matchReply(row, listOf(first, parse(3, text)), 71))
+    }
+
+    @Test fun delayedRowsKeepTheirBudgetAndArchiveDoesNotDiscardConcurrentEvidence() = runTest {
+        val ready = old.copy(state = ResultState.Checking, origin = "1.2.0", checks = 2)
+        val waiting = ready.copy(id = "later", nextAt = nowMillis() + 100_000)
+        val store = Store(AccountData(1, attempts = listOf(ready, waiting)))
+        val library = Library(backgroundScope, store) { fail() }
+        val reserved = library.reserveChecks(listOf(ready, waiting)).single()
+        assertEquals(ResultState.Unverifiable, reserved.state)
+        assertEquals(3, reserved.checks)
+        assertTrue(library.reserveChecks(listOf(reserved, waiting)).isEmpty())
+        assertTrue(waiting in store.records.attempts)
+        library.archive(listOf(waiting))
+        library.awaitWrites()
+        library.resolve(listOf(Resolution(waiting, ResultState.Completed, "本人新楼", "2/41")))
+        assertTrue(store.records.historyOfActions.single().archived)
+        library.resolve(listOf(Resolution(reserved, ResultState.Completed, "同一楼", "2/41")))
+        assertEquals(reserved, store.records.attempts.single())
+        library.finish(waiting, Receipt.Unknown)
+        assertEquals(ResultState.Completed, store.records.historyOfActions.single().state)
+    }
+
+    @Test fun paidReceiptSurvivesLateFailureAndSuccessfulReread() = runTest {
+        val buy = Target(Operation.Buy, topic = topic, post = PostId.Original, floor = 0)
+        val pending = Attempt("payment", buy, origin = "1.2.1")
+        val store = Store(AccountData(1))
+        val library = Library(backgroundScope, store) { fail() }
+        library.begin(pending, Draft(buy))
+        library.finish(pending, Receipt.Paid)
+        library.finish(pending, Receipt.Unknown)
+        assertEquals(ResultState.Refresh, store.records.historyOfActions.single().state)
+        assertFailsWith<ForumFailure> { library.begin(pending.copy(id = "again"), Draft(buy), acknowledged = true) }
+        library.finish(pending)
+        val done = store.records.historyOfActions.single()
+        assertTrue(done.paid)
+        assertEquals(ResultState.Completed, done.state)
+    }
+
+    @Test fun oneReadRecovers29WithoutReplayingOrTakingAnAmbiguousPost() = runTest {
+        val data = AccountData(1, attempts = listOf(old, old.copy(id = "other", creation = reply.copy(body = "后来另一篇")))).migrateDrafts()
+        val store = Store(data)
+        val library = Library(backgroundScope, store) { fail() }
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals("/read.php", req.url.encodedPath)
+            assertEquals(setOf("tid", "sf"), req.url.parameters.names())
+            respond(text)
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val repository = ForumRepository(backgroundScope, store, { fail() })
+            OperationRecovery(backgroundScope, library, api, repository, { false }, { fail() }) {}
+            val updated = library.data.first { it.historyOfActions.any { row -> row.id == "29" } }
+            assertEquals(1, engine.requestHistory.size)
+            assertEquals(ResultState.Completed, updated.historyOfActions.single().state)
+            assertEquals(reply, updated.historyOfActions.single().creation)
+            assertEquals("other", updated.attempts.single().id)
+            val parsed = ForumParser.parse(PageKey.Read(topic), text) as ForumPage.Reading
+            assertTrue(matchReading(listOf(old, old.copy(id = "same")), parsed, 71, text).isEmpty())
+            assertTrue(matchReading(listOf(old), parsed, 72, text).isEmpty())
+            library.archive(updated.operations)
+            library.awaitWrites()
+            assertTrue(library.data.value.operations.all { it.archived })
+            assertEquals(1, engine.requestHistory.size)
+        }
+    }
+}

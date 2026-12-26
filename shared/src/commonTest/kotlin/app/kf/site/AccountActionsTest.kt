@@ -20,6 +20,20 @@ internal val emptyTracking = emptySentBox.replace("sendbox", "scout").replace("�
 internal val trackingRow = sentBox.replace("sendbox", "scout").replace("readsnd", "readscout").replace("发件箱", "消息跟踪")
 
 class AccountActionsTest {
+    @Test fun standaloneMailCompletionRequiresBothInboxTargetsAndExactVisibleTemplate() {
+        val response = """<head><meta http-equiv=refresh content="1;url=message.php?action=receivebox"></head>
+            <body><center><div>提示信息<br><span>操作完成</span><br><a href="message.php?action=receivebox">如果您的浏览器没有自动跳转,请点击这里</a></div></center></body>"""
+        for (op in Operation.entries) assertEquals(if (op == Operation.Mail) Receipt.Accepted else Receipt.Unknown,
+            WriteForms.receipt(op, response, 71), op.name)
+        for (html in listOf(response.replaceFirst("receivebox", "sendbox"), response.replace("receivebox", "scout"),
+            response.replace("操作完成", "操作完成，发送失败"), response.replace("<span>", "<span hidden>"),
+            response.replace("<center>", "<center class=ad>"), response + response, response + "余额不足",
+            response.replace("操作完成", "操作完�"), "操作完成", response.replace("提示信息", "购买成功"))) {
+            assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Mail, html, 71))
+        }
+        assertIs<Receipt.Rejected>(WriteForms.receipt(Operation.Mail, "收件人不存在", 71))
+        assertEquals(Problem.Expired, assertFailsWith<ForumFailure> { WriteForms.receipt(Operation.Mail, viewerMenu + response, 72) }.problem)
+    }
     @Test fun pagedTrackingRequiresOneNewHeadAndTheSameDescendingPrefixWithoutOpeningMessages() = runTest {
         val pager = "<div class=k_msg_pages><a href='message.php?action=scout&amp;page=2'>下一页</a></div>"
         fun page(vararg ids: Int): String {

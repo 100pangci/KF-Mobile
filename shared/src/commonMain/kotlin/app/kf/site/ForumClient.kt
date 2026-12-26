@@ -1,5 +1,7 @@
 package app.kf.site
 
+import app.kf.data.Evidence
+import app.kf.data.evidence
 import app.kf.domain.ForumFailure
 import app.kf.domain.ForumPage
 import app.kf.domain.PageKey
@@ -188,8 +190,9 @@ internal class ForumClient(
         }
     }
 
-    suspend fun community(route: CommunityRoute): CommunityPage = withContext(Dispatchers.Default) {
+    suspend fun community(route: CommunityRoute, automatic: Boolean = false): CommunityPage = withContext(Dispatchers.Default) {
         access.withLock {
+            if (automatic && (automaticPaused || route.section !in setOf(Section.Tracking, Section.Favorites))) throw ForumFailure(Problem.Busy)
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             val address = if (route.section == Section.GameHelp) {
                 request(CommunityRoute(Section.Game).address()) { gameHelpLink(verifiedDocument(it, uid)) }
@@ -319,7 +322,8 @@ internal class ForumClient(
     }
 
     /** A positive short response only permits continuing this batch. Membership always comes from the list. */
-    suspend fun changeBookmark(topic: TopicRef, add: Boolean, removal: Prepared?, stopped: () -> Boolean): Boolean =
+    suspend fun changeBookmark(topic: TopicRef, add: Boolean, removal: Prepared?, beforeSend: suspend (Draft) -> Unit = {},
+                               stopped: () -> Boolean): Boolean =
         withContext(Dispatchers.Default) {
             access.withLock {
                 val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
@@ -339,6 +343,8 @@ internal class ForumClient(
                 currentCoroutineContext().ensureActive()
                 if (owner != uid) throw ForumFailure(Problem.Expired)
                 if (stopped()) return@withLock false
+                beforeSend(draft)
+                currentCoroutineContext().ensureActive()
                 request(send.address, send.body, form.source, mutation = true, reserved = true, redirect = { false }) { html ->
                     val result = WriteForms.receipt(op, html, uid)
                     if (result is Receipt.Rejected) throw ForumFailure(result.problem)
@@ -432,7 +438,7 @@ internal class ForumClient(
             if (draft.target != prepared.defaults.draft.target || draft.pending) throw ForumFailure(Problem.FormChanged)
             val op = draft.target.operation
             if ((op.needsConsent || extras.packet.isNotBlank()) && !extras.accepted) throw ForumFailure(Problem.FormChanged)
-            if (op.search) throw ForumFailure(Problem.FormChanged)
+            if (op.evidence == Evidence.Query) throw ForumFailure(Problem.FormChanged)
             if (op == Operation.Buy || op.post) prices.keys.removeAll { it.topic?.id == draft.target.topic?.id }
             val form = if (prepared.refreshNeeded() || op.needsConsent || op in setOf(Operation.Profile, Operation.Edit,
                     Operation.DeleteMail, Operation.Folder, Operation.Move, Operation.Unfavorite, Operation.Block) ||
@@ -465,6 +471,8 @@ internal class ForumClient(
                 }
             } else null
             val reply = op == Operation.Reply || op == Operation.Quote
+            if (sentBefore != null && !draft.saveCopy) prepared.mailCheck = app.kf.domain.MailCheck(uid,
+                sentBefore.rows.mapNotNull { it.target?.id }, sentBefore.complete)
             val before = if (reply) try {
                 val page = tail(draft.target.topic ?: throw ForumFailure(Problem.FormChanged), uid)
                 if (page.controls.replyBoard != draft.target.board) return@withLock Receipt.Rejected(Problem.FormChanged)
@@ -508,6 +516,7 @@ internal class ForumClient(
                 prepared.replyCheck = null
                 return@withLock Receipt.Unknown
             }
+            if (automaticPaused || op.evidence == Evidence.DirectOnly) return@withLock result
             if (result == Receipt.Confirmed && op.post) {
                 if (draft.files > 0 || extras.packet.isNotBlank()) prepared.partial = "正文已发表，" + listOfNotNull(
                     "附件仍未核实".takeIf { draft.files > 0 }, "红包是否发放尚不确定".takeIf { extras.packet.isNotBlank() }
@@ -588,22 +597,18 @@ internal class ForumClient(
             Operation.Mail -> {
                 if (sentBefore == null || draft.recipient.isBlank() || draft.body.isBlank()) return false
                 val after = outgoing(uid, draft.saveCopy)
+                if (!draft.saveCopy) {
+                    val mid = prepared.mailCheck?.newTrackingId(draft, after) ?: return false
+                    prepared.trackingProof = "tracking/$mid"
+                    prepared.verifiedMailbox = Section.Tracking to after
+                    return true
+                }
                 val previous = sentBefore.rows.mapNotNull { it.target?.id }
                 val high = previous.maxOrNull() ?: 0L
                 val newCopy = after.rows.singleOrNull { entry ->
                     entry.target?.id != null && entry.target.id > high && entry.title == draft.title &&
                         entry.correspondent == draft.recipient && (target.member == null || target.member.uid == entry.member?.uid)
                 }?.target ?: return false
-                if (!draft.saveCopy) {
-                    if (newCopy.section != Section.Message || newCopy.selector != "readscout") return false
-                    if (!sentBefore.complete || !after.complete) {
-                        // A full first page loses its last row when exactly one new record is inserted.
-                        if (!after.trackingHead || previous.size < 2 || after.rows.size != previous.size ||
-                            after.rows.first().target != newCopy || after.rows.drop(1).map { it.target?.id } != previous.dropLast(1)) return false
-                    }
-                    prepared.verifiedMailbox = Section.Tracking to after
-                    return true
-                }
                 if (newCopy.section != Section.Message || newCopy.selector != "readsnd") return false
                 val copy = communityPage(newCopy)
                 if (copy.title != draft.title || copy.rows.singleOrNull()?.title?.trim() != draft.body.trim()) return false
@@ -622,7 +627,10 @@ internal class ForumClient(
                         it.width == extras.width && it.height == extras.height
                 })
             }
-            else -> false
+            Operation.Transfer, Operation.Withdraw, Operation.Promote, Operation.Recommend, Operation.Dispute,
+            Operation.Rate, Operation.Claim, Operation.NameColor, Operation.Allocate, Operation.Battle,
+            Operation.OpenBox, Operation.Equip, Operation.Smelt, Operation.BuyItem, Operation.Aura -> false
+            Operation.Search, Operation.MoreSearch, Operation.ByMember -> error("Queries never enter the write pipeline")
         }
     }
 

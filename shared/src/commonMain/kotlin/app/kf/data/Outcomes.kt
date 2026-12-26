@@ -47,7 +47,11 @@ internal fun Draft.intentDigest(extras: Extras, salt: String): String? {
 }
 
 internal fun Attempt.canRead() = when (target.operation) {
-    Operation.Reply, Operation.Quote -> replyCheck != null && creation?.target == target
+    Operation.Mail -> mailCheck != null && creation?.target == target && !creation.saveCopy
+    Operation.Reply, Operation.Quote -> replyCheck != null && creation?.target == target && target.topic?.id == replyCheck.page.topic.id &&
+        replyCheck.page.page > 0 && target.board != null
+    Operation.Edit -> target.topic != null && target.post != null && target.member != null && target.board != null &&
+        target.page > 0 && creation?.target == target && creation.files == 0
     Operation.Buy -> target.topic != null && target.post != null && target.floor != null && target.page > 0
     Operation.Favorite, Operation.Unfavorite -> target.topic != null
     else -> false

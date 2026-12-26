@@ -20,6 +20,28 @@ internal fun Attempt.readKey(): PageKey.Read? {
 
 internal data class Resolution(val row: Attempt, val state: ResultState, val reason: String, val proof: String? = null)
 
+internal fun MailCheck.newTrackingId(draft: Draft, after: CommunityPage): Long? {
+    if (draft.saveCopy || draft.target.operation != Operation.Mail || draft.recipient.isBlank() || draft.body.isBlank() ||
+        previous.any { it <= 0 } || previous.zipWithNext().any { it.first <= it.second }) return null
+    val high = previous.maxOrNull() ?: 0L
+    val entry = after.rows.singleOrNull { row ->
+        row.target?.id != null && row.target.id > high && row.title == draft.title && row.correspondent == draft.recipient &&
+            (draft.target.member == null || draft.target.member.uid == row.member?.uid)
+    }?.target ?: return null
+    if (entry.section != Section.Message || entry.selector != "readscout") return null
+    if (!complete || !after.complete) {
+        if (!after.trackingHead || previous.size < 2 || after.rows.size != previous.size || after.rows.first().target != entry ||
+            after.rows.drop(1).map { it.target?.id } != previous.dropLast(1)) return null
+    }
+    return entry.id
+}
+
+internal fun matchTracking(rows: List<Attempt>, page: CommunityPage, uid: Long): List<Resolution> = rows.mapNotNull { row ->
+    val check = row.mailCheck?.takeIf { it.viewer == uid && row.creation?.target == row.target } ?: return@mapNotNull null
+    val id = check.newTrackingId(row.creation ?: return@mapNotNull null, page) ?: return@mapNotNull null
+    Resolution(row, ResultState.Accepted, "新增跟踪记录，不能证明送达或已读", "tracking/$id")
+}.groupBy { it.proof }.values.mapNotNull { it.singleOrNull() }
+
 internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Long, html: String): List<Resolution> {
     val key = page.source ?: return emptyList()
     val candidates = rows.mapNotNull { row ->
@@ -33,22 +55,36 @@ internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Lon
         val draft = row.creation?.takeIf { it.target == target } ?: return@mapNotNull null
         if (target.board == null || page.controls.replyBoard != target.board) return@mapNotNull null
         if (target.operation == Operation.Edit) {
+            if (target.member?.uid != uid) return@mapNotNull null
             val post = target.post ?: return@mapNotNull null
             if (post == PostId.Original && page.title != draft.title) return@mapNotNull null
             if (listOf(page).uniquePost(draft, uid, post, null) == null || draft.files > 0) return@mapNotNull null
             return@mapNotNull Resolution(row, ResultState.Satisfied, "本人原楼当前正文符合编辑内容")
         }
-        val check = row.replyCheck ?: return@mapNotNull null
-        if (check.viewer != uid || check.requireNext || check.extensions.size != draft.files) return@mapNotNull null
-        if (check.expected == null && (page.posts.count { it.id == check.last } != 1 || page.next != null ||
-                page.links.any { it.page > key.page })) return@mapNotNull null
-        val high = (check.last as? PostId.Reply)?.id ?: 0L
-        val match = listOf(page).uniquePost(draft, uid, check.expected, high, extensions = check.extensions, issued = check.issued)
-            ?: return@mapNotNull null
-        val partial = match.partial(draft.files, row.packet)
-        Resolution(row, if (partial == null) ResultState.Completed else ResultState.Partial,
-            partial ?: "原楼边界之后找到唯一匹配的本人回复", match.link.evidenceId())
+        matchReply(row, listOf(page), uid)
     }
     val counts = candidates.groupingBy { it.proof }.eachCount()
     return candidates.filter { it.proof == null || counts[it.proof] == 1 }
+}
+
+internal fun matchReply(row: Attempt, pages: List<ForumPage.Reading>, uid: Long): Resolution? {
+    val check = row.replyCheck ?: return null
+    val draft = row.creation?.takeIf { it.target == row.target } ?: return null
+    val first = pages.firstOrNull() ?: return null
+    val key = row.readKey() ?: return null
+    if (row.target.operation !in setOf(Operation.Reply, Operation.Quote) || check.viewer != uid ||
+        check.extensions.size != draft.files || row.target.board == null || first.source?.cacheKey != key.cacheKey ||
+        pages.any { it.controls.replyBoard != row.target.board }) return null
+    if (pages.size == 2) {
+        val next = pages.last().source ?: return null
+        if (first.next != next || next.topic.id != key.topic.id || next.page != key.page + 1 || check.expected != null) return null
+    } else if (pages.size != 1 || check.requireNext) return null
+    if (check.expected == null && (first.posts.count { it.id == check.last } != 1 || pages.last().next != null ||
+            pages.any { page -> page.links.any { it.page > key.page + pages.lastIndex } })) return null
+    val high = (check.last as? PostId.Reply)?.id ?: 0L
+    val match = pages.uniquePost(draft, uid, check.expected, high, extensions = check.extensions, issued = check.issued) ?: return null
+    if (check.requireNext && match.page === first) return null
+    val partial = match.partial(draft.files, row.packet)
+    return Resolution(row, if (partial == null) ResultState.Completed else ResultState.Partial,
+        partial ?: "原楼边界之后找到唯一匹配的本人回复", match.link.evidenceId())
 }

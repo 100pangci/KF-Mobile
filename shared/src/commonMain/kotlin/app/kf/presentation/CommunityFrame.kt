@@ -86,7 +86,16 @@ internal class CommunityFrame(
         when (route.section) {
             Section.Local -> if (!forum && (route.member != null || keyword.isNotBlank())) search(refresh = true)
             Section.Drafts, Section.Results -> Unit
-            else -> launch(null) { client?.community(route) ?: throw ForumFailure(Problem.UnknownOwner) }
+            else -> launch(null) {
+                val api = client ?: throw ForumFailure(Problem.UnknownOwner)
+                val owner = api.viewer ?: throw ForumFailure(Problem.UnknownOwner)
+                api.community(route).also { page ->
+                    if (route.section == Section.Tracking && route.page == 1 && owner == api.viewer) {
+                        val results = app.kf.site.matchTracking(api.recoveryRows(), page, owner)
+                        if (results.isNotEmpty()) library.resolve(results)
+                    }
+                }
+            }
         }
     }
 
