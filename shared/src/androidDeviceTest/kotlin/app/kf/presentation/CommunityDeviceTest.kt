@@ -56,15 +56,16 @@ class CommunityDeviceTest {
         val reader = open { _, receive -> receive(Upload("png", fixturePng(if (forum.submissions.get() == 0) "/dusk.png" else "/day.png"))) }
         ui.runOnIdle { reader.open(forum.topic) }
         ui.waitUntil(12_000) { reader.reading.state.value.value != null }
-        ui.onNodeWithContentDescription("快捷回复").performClick()
         repeat(2) { i ->
-            if (i > 0) ui.onNodeWithText("另写一篇").performScrollTo().performClick()
+            ui.onNodeWithContentDescription("快捷回复").performClick()
             editor(reader)
             ui.onNodeWithText("正文").performTextInput("山间的日落")
-            if (i == 0) ui.onNodeWithContentDescription("完整编辑").performClick()
+            ui.onNodeWithContentDescription("完整编辑").performClick()
             ui.onNodeWithText("添加附件").performScrollTo().performClick()
             ui.onNodeWithText("发送").assertIsEnabled().performClick()
-            ui.waitUntil(20_000) { reader.composer.state.value?.receipt == Receipt.Unknown }
+            ui.waitUntil(20_000) { reader.composer.state.value == null }
+            ui.onNodeWithContentDescription("快捷回复").assertIsDisplayed()
+            ui.onNodeWithText("另写一篇").assertDoesNotExist()
             assertEquals(i + 1, forum.submissions.get())
             assertNull(reader.journey.session?.destination?.position?.post)
         }
@@ -434,7 +435,8 @@ class CommunityDeviceTest {
         ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
         ui.onNodeWithText("正文").performTextInput("傍晚的树林。\n[img]$image[/img]")
         ui.onNodeWithText("发送").performClick()
-        ui.waitUntil(20_000) { reader.composer.state.value?.draft?.pending == true }
+        ui.waitUntil(20_000) { reader.composer.state.value == null }
+        ui.onNodeWithContentDescription("快捷回复").assertIsDisplayed()
         assertEquals(3, forum.readRequests.size)
         assertEquals(1, reader.library.data.value.attempts.size)
         assertTrue(reader.library.data.value.drafts.isEmpty())
@@ -461,7 +463,8 @@ class CommunityDeviceTest {
         val session = reader.journey.session
         ui.onNodeWithText("购买前核对 · 10 KFB").performClick(); editor(reader)
         ui.onNodeWithText("支付 10 KFB").performClick()
-        ui.waitUntil(15_000) { reader.composer.state.value?.draft?.pending == true }
+        ui.waitUntil(15_000) { reader.composer.state.value == null }
+        assertEquals(ResultState.Checking, reader.library.data.value.attempts.single().state)
         assertEquals(3, forum.readRequests.size)
         ui.onNodeWithText("重新加载本楼").assertDoesNotExist()
         forum.customPage = { _, _ -> unlocked }
@@ -737,9 +740,9 @@ class CommunityDeviceTest {
         assertEquals(0, forum.submissions.get())
         ui.onNodeWithText("提交").performClick()
         ui.onNodeWithText("转出 1.5 贡献").performClick()
-        ui.waitUntil(15_000) { reader.composer.state.value?.draft?.pending == true }
-        ui.onNodeWithText("暂时无法确认贡献转账结果").assertIsDisplayed()
-        ui.runOnIdle { forum.model.onConnected(); reader.composer.close() }
+        ui.waitUntil(15_000) { reader.composer.state.value == null }
+        ui.onNodeWithText("贡献转账结果未核实，已保留记录").assertIsDisplayed()
+        ui.runOnIdle { forum.model.onConnected() }
         ui.onNodeWithText("贡献转账").performClick()
         editor(reader)
         ui.onAllNodes(hasSetTextAction())[0].performTextInput("小川")
@@ -782,7 +785,7 @@ class CommunityDeviceTest {
             withContext(Dispatchers.Main) { resumed.composer.open(target) }
             resumed.composer.state.first { it?.defaults != null }
             withContext(Dispatchers.Main) { resumed.composer.send() }
-            resumed.composer.state.first { it?.draft?.pending == true }
+            resumed.composer.state.first { it == null }
             val restarted = assertIs<AppState.Active>(forum.recreate()).reader
             withContext(Dispatchers.Main) { restarted.composer.open(target) }
             val restored = restarted.composer.state.first { it?.receipt == Receipt.Unknown || it?.defaults != null }!!

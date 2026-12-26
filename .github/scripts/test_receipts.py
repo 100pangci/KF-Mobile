@@ -30,7 +30,8 @@ class ReceiptTests(unittest.TestCase):
         for source in (SOURCE / 'ui').glob('*.kt'):
             text = source.read_text(encoding='utf-8')
             for prompt in ('待核对', '项需要决定', '重新核对回复', '查看核验依据', '重新加载本楼',
-                           'composer::checkReply', 'composer::checkPurchase', '请刷新背包'):
+                           'composer::checkReply', 'composer::checkPurchase', '请刷新背包', '另写一篇',
+                           '暂时无法确认回复帖子结果', '论坛可能已收到这次操作，请勿重复提交。', '结果会自动更新，可以离开此页。'):
                 with self.subTest(file=source.name, prompt=prompt):
                     self.assertFalse(prompt in text)
 

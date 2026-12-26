@@ -188,17 +188,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                     if (edit.sending && !draft.pending) Text(if (op.writing) "正在发送…" else "正在提交…")
                     val receipt = edit.receipt
                     when (receipt) {
-                        Receipt.Unknown -> {
-                            if (edit.attempt?.state == ResultState.Checking) {
-                                Text("结果会自动更新，可以离开此页。")
-                            } else {
-                                RiskLine(if (op == Mail) "暂时无法确认私信发送结果" else "暂时无法确认${op.label}结果")
-                                Text("论坛可能已收到这次操作，请勿重复提交。")
-                            }
-                            if (edit.attempt != null && op in setOf(New, Reply, Quote, Edit, Mail))
-                                TextButton(composer::newCreation, enabled = !edit.loading && !edit.sending) { Text("另写一篇") }
-                        }
-                        Receipt.Accepted, Receipt.Moderated, Receipt.Paid -> Unit
+                        Receipt.Unknown, Receipt.Accepted, Receipt.Moderated, Receipt.Paid -> Unit
                         Receipt.Confirmed -> Row(verticalAlignment = Alignment.CenterVertically) {
                             Glyph(Symbol.Check, size = 20, tint = colors.success)
                             Text("已完成", Modifier.padding(start = 8.dp), color = colors.success)

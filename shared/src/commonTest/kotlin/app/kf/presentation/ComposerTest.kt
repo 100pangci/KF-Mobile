@@ -141,7 +141,7 @@ class ComposerTest {
             val changed = current.extras.points + mapOf("s1" to "11", "s2" to "9")
             composer.edit(current.draft, current.extras.copy(points = changed))
             composer.send(accepted = true)
-            composer.state.first { it?.receipt == Receipt.Unknown }
+            composer.awaitBackgroundResult()
             assertEquals(1, submissions)
         }
         val row = Json.decodeFromString<Attempt>(Json.encodeToString(store.records.attempts.single()))
@@ -187,6 +187,7 @@ class ComposerTest {
         return Composer(this, Library(this, store) {}, repo, api, expired, {})
     }
     private suspend fun Composer.ready() = state.first { it != null && !it.loading && !it.sending && it.restored }!!
+    private suspend fun Composer.awaitBackgroundResult() = assertNull(state.first { it == null || !it.sending })
 
     @Test fun uncertainReplyReturnsToReadingAndNeverReopensTheSentDraft() = runTest {
         val target = Target(Operation.Reply, 1, TopicRef(2, "abc"))
@@ -212,7 +213,8 @@ class ComposerTest {
                 editor.open(target); editor.ready(); editor.edit(draft); editor.send(); editor.send()
                 assertNull(editor.state.first { it == null || !it.sending })
                 assertNull(editor.message.value)
-                assertEquals(if (conflict) 3 else 4, engine.requestHistory.size)
+                // MockEngine omits the POST whose handler throws.
+                assertEquals(if (conflict) 1 else 2, engine.requestHistory.count { it.url.encodedPath == "/read.php" })
                 store.records = Json.decodeFromString(Json.encodeToString(store.records))
                 val pending = store.records.attempts.single()
                 assertEquals(if (conflict) ResultState.Unverifiable else ResultState.Checking, pending.state)
@@ -226,6 +228,51 @@ class ComposerTest {
                 restarted.edit(draft); restarted.send()
                 assertEquals(1, writes)
                 assertEquals(pending, store.records.attempts.single())
+            }
+        }
+    }
+
+    @Test fun delayedProofOnlyNavigatesAnUninterruptedReadingSession() = runTest {
+        val topic = Topic(TopicRef(2, "abc"), "小路")
+        val target = Target(Operation.Reply, 1, topic.ref)
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val before = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>" +
+            "<div class=k_flr id=pid22><div class=k_flr_body>旧楼</div></div>"
+        val after = before + """<div class=k_flr id=pid23><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>山间的雾散了</div></div>"""
+        for (change in listOf("none", "scroll", "return", "compose", "account")) {
+            val store = Store()
+            var writes = 0
+            var jumps = 0
+            var session = ReadingSession(Destination(topic, PageKey.Read(topic.ref)), Recording.Normal)
+            val engine = MockEngine { req -> when {
+                req.method == HttpMethod.Post -> { writes++; throw IOException("lost") }
+                req.url.encodedPath == "/post.php" -> respond(form)
+                else -> respond(before)
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val library = Library(backgroundScope, store) { fail() }
+                val composer = Composer(backgroundScope, library, ForumRepository(backgroundScope, store, { fail() }), api,
+                    { fail() }, { fail() }, readingSession = { session }) { _, link, _, _ ->
+                    assertEquals(PostId.Reply(23), link?.post); jumps++
+                }
+                composer.open(target); composer.edit(composer.ready().draft.copy(body = "山间的雾散了", category = "2"))
+                composer.send(); composer.awaitBackgroundResult()
+                when (change) {
+                    "scroll" -> session.userMoved()
+                    "return" -> session = ReadingSession(session.destination, Recording.Returning)
+                    "compose" -> { composer.open(target); composer.edit(composer.ready().draft.copy(body = "另一篇新内容")) }
+                    "account" -> api.bindOwner(72)
+                }
+                val page = ForumParser.parse(PageKey.Read(topic.ref), after) as ForumPage.Reading
+                val result = matchReading(store.records.attempts, page, 71, after).single()
+                library.resolve(listOf(result))
+                val saved = store.records.historyOfActions.single()
+                repeat(2) { composer.replyResolved(saved, requireNotNull(result.reply)) }
+                assertEquals(if (change == "none") 1 else 0, jumps, change)
+                if (change == "compose") assertEquals("另一篇新内容", composer.state.value?.draft?.body)
+                assertEquals(1, writes)
             }
         }
     }
@@ -300,7 +347,8 @@ class ComposerTest {
                 api.recoveryRows = { library.data.value.attempts.filter { it.state == ResultState.Checking } }
                 val editor = Composer(backgroundScope, library, ForumRepository(backgroundScope, store, { fail() }), api, { fail() }, { fail() })
                 editor.open(target); editor.ready(); editor.edit(draft, extras(index)); editor.send(); editor.send()
-                assertEquals(Receipt.Unknown, editor.state.first { it == null || !it.sending }?.receipt)
+                editor.awaitBackgroundResult()
+                assertEquals(ResultState.Checking, store.records.attempts.last().state)
                 library.archive(store.records.attempts); library.awaitWrites(); editor.close()
                 store.records = Json.decodeFromString(Json.encodeToString(store.records))
                 assertTrue(store.records.historyOfActions.isEmpty())
@@ -343,7 +391,7 @@ class ComposerTest {
             api.bindOwner(71)
             fun target() = CommunityPages.parse(CommunityRoute(Section.Growth), page(day), 71).rows.flatMap { it.actions }.single { it.operation == Operation.Claim }
             val first = backgroundScope.editor(store, api)
-            first.open(target()); first.ready(); first.send(true); first.ready()
+            first.open(target()); first.ready(); first.send(true); first.awaitBackgroundResult()
             assertEquals(1, writes)
             store.records = Json.decodeFromString(Json.encodeToString(store.records))
             assertTrue(store.records.riskFor(Draft(target()), Extras()))
@@ -402,7 +450,8 @@ class ComposerTest {
             composer.edit(draft, input(1))
             composer.send()
             composer.send()
-            assertEquals(Receipt.Unknown, composer.ready().receipt)
+            composer.awaitBackgroundResult()
+            assertEquals(ResultState.Checking, store.records.attempts.single().state)
             library.archive(store.records.attempts)
             library.awaitWrites()
             composer.close()
@@ -523,7 +572,8 @@ class ComposerTest {
             assertEquals(0, submissions)
             assertEquals(listOf(draft), store.records.drafts)
             editor.compared(latest); editor.send()
-            assertEquals(Receipt.Unknown, editor.ready().receipt)
+            editor.awaitBackgroundResult()
+            assertEquals(ResultState.Checking, store.records.attempts.single().state)
             assertEquals(1, submissions)
         }
     }
@@ -650,7 +700,7 @@ class ComposerTest {
             editor.close(); editor.edit(note.copy(body = "重复")); editor.flush()
             assertTrue(editor.state.value!!.sending)
             release.complete(Unit)
-            assertEquals(Receipt.Unknown, editor.ready().receipt)
+            editor.awaitBackgroundResult()
             assertEquals(0, store.invalidations)
             editor.close()
             val restored = backgroundScope.editor(store, client)
@@ -659,7 +709,7 @@ class ComposerTest {
             restored.send(); restored.prepare(); restored.close(); restored.remove(lock.copy(pending = false))
             assertEquals(note, store.records.attempts.single().creation)
             assertEquals(1, posted)
-            restored.recover(store.records.attempts.single()); restored.ready(); restored.newCreation()
+            restored.open(target)
             assertTrue(restored.ready().draft.body.isEmpty())
             restored.edit(note); restored.send()
             assertEquals(1, posted)
@@ -711,7 +761,8 @@ class ComposerTest {
             editor.send(); editor.flush()
             assertTrue(store.records.drafts.isEmpty()); assertEquals(1, engine.requestHistory.size)
             editor.send(accepted = true)
-            assertEquals(Receipt.Unknown, editor.ready().receipt)
+            editor.awaitBackgroundResult()
+            assertContains(editor.message.value.orEmpty(), "转账结果未核实")
             assertTrue(store.records.drafts.isEmpty())
             assertNull(store.records.attempts.single().creation)
             assertEquals(transfer, store.records.attempts.single().target)
@@ -752,7 +803,7 @@ class ComposerTest {
             assertTrue(editor.message.value.orEmpty().contains("本机操作记录未更新"))
             assertTrue(store.records.drafts.isEmpty())
             store.full = false
-            editor.open(target); assertTrue(editor.ready().draft.pending); editor.send()
+            editor.open(target); assertFalse(editor.ready().draft.pending); editor.edit(note); editor.send()
             assertEquals(1, sent)
         }
     }
@@ -784,7 +835,8 @@ class ComposerTest {
             api.bindOwner(71)
             val editor = backgroundScope.editor(store, api)
             editor.open(target); editor.ready(); editor.send(true); editor.send(true)
-            assertEquals(Receipt.Paid, editor.ready().receipt)
+            editor.awaitBackgroundResult()
+            assertContains(editor.message.value.orEmpty(), "已付款")
             assertEquals(3, reads)
             assertTrue(store.records.attempts.isEmpty())
             assertTrue(store.records.historyOfActions.single().paid)
@@ -834,14 +886,14 @@ class ComposerTest {
             client.bindOwner(71)
             val editor = backgroundScope.editor(store, client)
             editor.open(target); editor.ready(); editor.edit(draft); editor.send()
-            assertEquals(Receipt.Unknown, editor.ready().receipt)
+            editor.awaitBackgroundResult()
             assertTrue(store.records.drafts.isEmpty())
             val saved = store.records.attempts.single()
             assertEquals(PostId.Reply(40), saved.replyCheck?.last)
             editor.close()
             store.records = Json.decodeFromString<AccountData>(Json.encodeToString(store.records))
             val next = backgroundScope.editor(store, client)
-            next.open(target); assertEquals(saved, next.ready().attempt)
+            next.recover(saved); assertEquals(saved, next.ready().attempt)
             assertEquals(2, reads)
             next.checkReply(); next.checkReply(); next.send()
             assertEquals(Problem.Offline, next.ready().issue)

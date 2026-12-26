@@ -504,7 +504,17 @@ private val refreshUrl = Regex("""[0-9]{1,3}\s*;\s*url\s*=\s*['"]?([^\s'"<>]+)['
 internal fun String.writeDestination(draft: Draft): PostLink? {
     val target = draft.target
     val url = route("read.php") ?: return null
-    val page = url.readKey() ?: return null
+    val page = url.readKey() ?: run {
+        // A reply receipt may identify the thread without carrying a usable navigation URL.
+        // Only the already authenticated topic can supply the locator for a read-only check.
+        val topic = target.topic ?: return null
+        val fields = url.parameters
+        if (target.operation !in setOf(Reply, Quote) || !topic.locator.matches(locatorPattern) ||
+            url.fragment.isBlank() || fields.names().any { it !in setOf("tid", "page") || fields.getAll(it)?.size != 1 } ||
+            url.number("tid") != topic.id) return null
+        val number = if ("page" in fields) url.number("page")?.takeIf { it <= Int.MAX_VALUE }?.toInt() ?: return null else 1
+        PageKey.Read(topic, number, explicitFirst = number == 1 && "page" in fields)
+    }
     val anchor = url.fragment
     val id = if (anchor.isBlank() || anchor == "a") null else (anchor.postId() ?: "pid$anchor".postId() ?: return null)
     if (target.operation == New) {

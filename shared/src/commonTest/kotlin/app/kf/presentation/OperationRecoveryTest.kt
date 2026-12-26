@@ -492,7 +492,8 @@ class OperationRecoveryTest {
             composer.emoticons()
             composer.edit(draft)
             composer.send()
-            composer.state.first { it?.receipt == Receipt.Unknown }
+            assertNull(composer.state.first { it == null || !it.sending })
+            assertEquals(ResultState.Checking, store.records.attempts.single().state)
             assertEquals(1, sent)
             assertEquals(1, engine.requestHistory.count { it.url.encodedPath.endsWith("face.js") })
         }

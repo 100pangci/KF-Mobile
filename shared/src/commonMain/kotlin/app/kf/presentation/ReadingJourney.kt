@@ -25,6 +25,13 @@ internal class ReadingSession(val destination: Destination, var recording: Recor
     val visibleFloor = MutableStateFlow(destination.position?.floor)
     var last: ReadingPosition? = null
     var moved = false
+    var movement = 0L
+        private set
+    fun userMoved() {
+        movement++
+        moved = true
+        recording = Recording.Normal
+    }
     var corrected = false
     val message = MutableStateFlow<String?>(null)
 }
@@ -128,10 +135,7 @@ internal class ReadingJourney(
     fun observe(owner: ReadingSession, position: ReadingPosition, userMoved: Boolean) {
         if (owner !== session || position.entry?.topic?.id != owner.destination.topic.ref.id ||
             position.entry.page != position.page || loader.state.value.problem == Problem.Denied) return
-        if (userMoved) {
-            owner.moved = true
-            owner.recording = Recording.Normal
-        }
+        if (userMoved) owner.userMoved()
         if (position == owner.last) return
         owner.last = position
         owner.visibleFloor.value = position.floor

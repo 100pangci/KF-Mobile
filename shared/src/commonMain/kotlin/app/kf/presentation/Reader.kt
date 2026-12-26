@@ -61,7 +61,8 @@ internal class Reader(
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
     val favoriteSync = FavoriteSync(scope, library, client, expired, ::warn)
-    val composer = Composer(scope, library, repository, client, expired, ::warn, favoriteSync::moved) { target, verified, page, mailbox ->
+    private fun readingSession() = journey.session?.takeIf { route.value.panel == null && route.value.topic != null }
+    val composer = Composer(scope, library, repository, client, expired, ::warn, favoriteSync::moved, ::readingSession) { target, verified, page, mailbox ->
         val current = route.value
         val profile = target.operation == Operation.Profile
         if (target.operation.post || profile) home.invalidate()

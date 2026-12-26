@@ -84,8 +84,7 @@ internal class ReadingViewport(private val reader: Reader, private val owner: Re
             list.interactionSource.interactions.collect {
                 if (it is DragInteraction.Start) {
                     marker = null
-                    owner.moved = true
-                    owner.recording = Recording.Normal
+                    owner.userMoved()
                     restoring = false
                 }
             }

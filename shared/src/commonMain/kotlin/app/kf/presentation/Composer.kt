@@ -21,11 +21,12 @@ internal data class Editing(
     val replyNotFound: Boolean = false,
 )
 
-/** One editor per account. Recovery can finish only the still-visible, matching attempt. */
+/** One editor per account. The operation record outlives the editor. */
 internal class Composer(
     private val scope: CoroutineScope, private val library: Library, private val repository: ForumRepository,
     private val client: ForumClient?, private val expired: () -> Unit, private val warn: (Problem) -> Unit,
     private val onMove: (Long, Long, CommunityPage) -> Unit = { _, _, _ -> },
+    private val readingSession: () -> ReadingSession? = { null },
     private val confirmed: (Target, PostLink?, ForumPage.Reading?, Pair<Section, CommunityPage>?) -> Unit = { _, _, _, _ -> },
 ) {
     private val current = MutableStateFlow<Editing?>(null)
@@ -39,6 +40,8 @@ internal class Composer(
     private var changed = false
     private var generation = 0
     private val checked = mutableSetOf<String>()
+    private data class Follow(val id: String, val session: ReadingSession, val movement: Long)
+    private var follow: Follow? = null
 
     init {
         client?.publicationRows = { library.data.value.operations }
@@ -63,6 +66,15 @@ internal class Composer(
     }
 
     fun replyResolved(saved: Attempt, match: MatchedPost) {
+        val waiting = follow
+        if (waiting?.id == saved.id) {
+            follow = null
+            if (current.value != null || waiting.session !== readingSession() || waiting.session.movement != waiting.movement ||
+                saved.replyCheck?.viewer != client?.viewer || saved.evidenceId == null || match.link.evidenceId() != saved.evidenceId) return
+            if (saved.state == ResultState.Partial) feedback.value = saved.reason
+            confirmed(saved.target, match.link, match.page, null)
+            return
+        }
         val active = current.value ?: return
         val pending = active.attempt ?: return
         if (!active.draft.pending || active.loading || active.sending || pending.id != saved.id || pending.target != saved.target ||
@@ -82,6 +94,7 @@ internal class Composer(
     fun open(target: Target) {
         if (current.value != null || target.operation.search) return
         if (client?.viewer == null) { warn(Problem.UnknownOwner); return }
+        follow = null
         changed = false
         current.value = Editing(Draft(target))
         prepare()
@@ -97,9 +110,7 @@ internal class Composer(
         if (attempt.target.operation == Operation.Buy && checked.add(attempt.id)) checkPurchase()
     }
 
-    fun prepare() = prepare(false)
-
-    private fun prepare(separate: Boolean) {
+    fun prepare() {
         val active = current.value ?: return
         if (active.sending || active.closing || active.loading || active.draft.pending || active.receipt == Receipt.Confirmed) return
         val token = ++generation
@@ -117,11 +128,10 @@ internal class Composer(
                     library.problem.value?.let { throw ForumFailure(it) }
                 }
                 val stored = library.data.value.drafts.firstOrNull { it.target.key == target.key }
-                val previous = library.data.value.operations.firstOrNull {
-                    it.covers(target) && (target.operation == Operation.Buy && (it.state == ResultState.Refresh || it in library.data.value.attempts) ||
-                        target.operation.writing && it.creation != null && !it.archived && it in library.data.value.attempts)
-                }
-                if (previous != null && !separate && (stored == null || stored.files == 0 && previous.blocks(stored))) {
+                val previous = if (target.operation == Operation.Buy) library.data.value.operations.firstOrNull {
+                    it.covers(target) && (it.state == ResultState.Refresh || it in library.data.value.attempts)
+                } else null
+                if (previous != null) {
                     current.value = null
                     recover(previous)
                     return@launch
@@ -276,15 +286,6 @@ internal class Composer(
         }
     }
 
-    /** A different message or contribution can be written without clearing the old guard. */
-    fun newCreation() {
-        val active = current.value ?: return
-        if (active.sending || active.loading || active.attempt == null ||
-            active.draft.target.operation !in setOf(Operation.New, Operation.Mail, Operation.Reply, Operation.Quote, Operation.Edit)) return
-        current.value = Editing(Draft(active.draft.target))
-        prepare(true)
-    }
-
     fun send(accepted: Boolean = false, newIntent: Boolean = false) {
         val active = current.value ?: return
         val form = prepared ?: return
@@ -377,6 +378,24 @@ internal class Composer(
                     currentCoroutineContext().ensureActive()
                     localIssues += "本机缓存未更新"
                 }
+            }
+            // begin() has already persisted the intent and removed the editable draft. Never
+            // publish a locked editor for an uncertain result, even for a single UI frame.
+            if (pending && form.dispatched) {
+                val session = readingSession()
+                if (outstanding?.state == ResultState.Checking && outstanding.replyCheck != null &&
+                    session != null && session.destination.topic.ref.id == target.topic?.id) {
+                    follow = Follow(id, session, session.movement)
+                }
+                changed = false
+                current.value = null
+                feedback.value = when {
+                    localIssues.isNotEmpty() -> localIssues.joinToString("、")
+                    outcome == Receipt.Paid -> "已付款，正在恢复正文，不会再次扣款"
+                    target.operation.money || target.operation.needsConsent || attempt.packet -> "${target.operation.label}结果未核实，已保留记录"
+                    else -> null
+                }
+                return@launch
             }
             current.value = active.copy(receipt = outcome,
                 extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,
