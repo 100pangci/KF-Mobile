@@ -515,6 +515,30 @@ class ComposerTest {
         }
     }
 
+    @Test fun reopeningGuardedFloorsCannotShowAnotherSheetOrSpendRecoveryReads() = runTest {
+        val buy = Target(Operation.Buy, topic = TopicRef(2, "abc"), post = PostId.Original, floor = 0)
+        for (state in listOf(ResultState.Checking, ResultState.Unverifiable, ResultState.Refresh, ResultState.Completed, ResultState.Satisfied)) {
+            val row = Attempt("previous", buy, price = 10, origin = "1.2.1", state = state,
+                paid = state == ResultState.Refresh || state == ResultState.Completed, archived = true,
+                checks = if (state == ResultState.Checking) 1 else 3)
+            val store = Store().apply { records = AccountData(1, attempts = listOf(row)).replaceRecord(row, row) }
+            val engine = MockEngine { respond(buyExample) }
+            api(engine).use { client ->
+                val library = Library(backgroundScope, store) { fail() }
+                val editor = Composer(backgroundScope, library, ForumRepository(backgroundScope, store, { fail() }), client, { fail() }, { fail() })
+                val same = buy.copy(topic = TopicRef(2, "rotated"), page = 2)
+                repeat(2) { editor.open(same); editor.send(true, newIntent = true) }
+                assertNull(editor.state.value, state.name)
+                assertTrue(engine.requestHistory.isEmpty())
+                assertFailsWith<ForumFailure> { library.begin(Attempt("again", same), Draft(same), acknowledged = true) }
+                assertEquals(row, store.records.operations.single())
+                val other = buy.copy(post = PostId.Reply(50), floor = 2)
+                library.begin(Attempt("other", other), Draft(other))
+                assertEquals(2, store.records.operations.size)
+            }
+        }
+    }
+
     @Test fun restoringAnUncertainPurchaseOnlyReadsTheOriginalFloorAndCannotReplayPayment() = runTest {
         val buy = Target(Operation.Buy, topic = TopicRef(2, "abc"), post = PostId.Original, floor = 0)
         val marker = Draft(buy, pending = true)

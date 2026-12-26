@@ -15,6 +15,43 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class FavoriteSyncTest {
+    @Test fun delayedBookmarkMembershipAcrossRestartNeverRepeatsTheWrite() = runTest {
+        val topic = Topic(TopicRef(1, "abc"), "游记")
+        val store = Store()
+        var writes = 0
+        var visible = false
+        val engine = MockEngine { req -> when (req.url.encodedPath) {
+            "/profile.php" -> {
+                val rows = if (visible) "<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=1&sf=abc'>游记</a></td><td><input name='delid[]' value=1></td></tr>" else ""
+                respond(viewerMenu + "<div class=k_fav><div class=k_fav_sub>收藏主题 ${if (visible) 1 else 0} 篇</div><table class=k_fav_tbl>$rows</table></div>")
+            }
+            "/read.php" -> respond(viewerMenu + "<div class=k_head_acts><a href='kf_tidfavor.php?action=favor&tid=1&sf=abc'>收藏</a></div>")
+            "/kf_tidfavor.php" -> { writes++; respond("操作完成") }
+            else -> fail()
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val notices = mutableListOf<Problem>()
+            repeat(2) {
+                val library = Library(backgroundScope, store) { fail() }
+                val sync = FavoriteSync(backgroundScope, library, api, { fail() }, { notices += it })
+                sync.change(listOf(topic), true)
+                sync.state.first { !it.busy }
+            }
+            assertEquals(1, writes)
+            assertTrue(notices.isEmpty())
+            assertEquals(app.kf.data.ResultState.Checking, store.data.attempts.single().state)
+            assertTrue(store.data.confirmedBookmarks.isEmpty())
+            visible = true
+            val library = Library(backgroundScope, store) { fail() }
+            val sync = FavoriteSync(backgroundScope, library, api, { fail() }, { fail() })
+            sync.refresh(); sync.state.first { !it.busy }
+            assertEquals(setOf(1L), store.data.confirmedBookmarks)
+            assertEquals(app.kf.data.ResultState.Satisfied, store.data.historyOfActions.single().state)
+            assertEquals(1, writes)
+        }
+    }
+
     @Test fun busyInventoryOrMutationStopsBatchWithoutAutomaticFollowUps() = runTest {
         for (limitOn in listOf("/profile.php", "/read.php", "/kf_tidfavor.php")) {
             val engine = MockEngine { req ->

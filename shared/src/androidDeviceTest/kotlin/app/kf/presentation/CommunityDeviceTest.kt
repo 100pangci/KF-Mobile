@@ -475,6 +475,9 @@ class CommunityDeviceTest {
         ui.waitUntil(15_000) { reader.composer.state.value == null }
         assertEquals(ResultState.Checking, reader.library.data.value.attempts.single().state)
         assertEquals(3, forum.readRequests.size)
+        ui.onNodeWithText("购买前核对 · 10 KFB").assertDoesNotExist()
+        ui.onNodeWithText("支付 10 KFB").assertDoesNotExist()
+        ui.onNodeWithText("请勿重复购买", substring = true).assertDoesNotExist()
         ui.onNodeWithText("重新加载本楼").assertDoesNotExist()
         forum.customPage = { _, _ -> unlocked }
         ui.waitUntil(25_000) { reader.composer.state.value == null && reader.reading.state.value.value?.posts?.singleOrNull()?.controls?.price == null }
