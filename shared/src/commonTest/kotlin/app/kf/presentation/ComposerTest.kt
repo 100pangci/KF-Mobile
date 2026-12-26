@@ -501,8 +501,10 @@ class ComposerTest {
             respond(bankExample)
         }
         api(engine).use { client ->
-            val first = backgroundScope.editor(store, client)
-            store.records.attempts.forEach { first.recover(it); first.close() }
+            val first = Library(backgroundScope, store) { fail() }
+            first.awaitWrites()
+            assertEquals(5, first.data.value.attempts.size)
+            assertTrue(engine.requestHistory.isEmpty())
             store.records = Json.decodeFromString(Json.encodeToString(store.records))
             val restarted = backgroundScope.editor(store, client)
             restarted.open(transfer)
@@ -542,25 +544,36 @@ class ComposerTest {
     @Test fun restoringAnUncertainPurchaseOnlyReadsTheOriginalFloorAndCannotReplayPayment() = runTest {
         val buy = Target(Operation.Buy, topic = TopicRef(2, "abc"), post = PostId.Original, floor = 0)
         val marker = Draft(buy, pending = true)
-        val store = Store().apply { records = AccountData(1, drafts = listOf(marker)) }
+        val store = Store().apply { records = AccountData(1, drafts = listOf(marker)).migrateDrafts() }
         var html = buyExample
         val engine = MockEngine { request ->
             assertEquals("/read.php", request.url.encodedPath)
             assertEquals(HttpMethod.Get, request.method)
             respond(html)
         }
-        api(engine).use { client ->
-            val editor = backgroundScope.editor(store, client)
-            editor.open(buy)
-            assertEquals(Receipt.Unknown, editor.ready().receipt)
-            editor.send(accepted = true)
-            assertEquals(listOf(marker), store.records.drafts)
+        val clock = object : kotlin.time.Clock {
+            @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+            override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime)
+        }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { client ->
+            client.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            val repo = ForumRepository(backgroundScope, store, { fail() })
+            val editor = Composer(backgroundScope, library, repo, client, { fail() }, { fail() })
+            val loaded = CompletableDeferred<ForumPage.Reading>()
+            OperationRecovery(backgroundScope, library, client, repo, { false }, { fail() }) { loaded.complete(it) }
+            library.data.first { it.attempts.any { row -> row.checks == 1 && !row.checkingNow } }
+            assertFalse(loaded.isCompleted)
+            assertNull(editor.state.value)
+            assertEquals(1, engine.requestHistory.size)
             html = buyExample.substringBefore("<input type=button") + "</legend>可读的新段落</fieldset></div></div>"
-            editor.checkPurchase()
-            editor.checkPurchase()
-            editor.state.first { it == null }
+            val unlocked = loaded.await()
+            assertNull(unlocked.posts.single().controls.price)
+            assertEquals(ResultState.Satisfied, store.records.historyOfActions.single().state)
+            editor.open(buy); editor.send(accepted = true)
+            assertNull(editor.state.value)
             assertEquals(2, engine.requestHistory.size)
-            assertEquals(1, store.invalidations)
+            assertEquals(unlocked, repo.pages(PageKey.Read(requireNotNull(buy.topic))).first())
             assertTrue(store.records.drafts.isEmpty())
         }
     }
@@ -729,9 +742,7 @@ class ComposerTest {
             assertEquals(0, store.invalidations)
             editor.close()
             val restored = backgroundScope.editor(store, client)
-            restored.recover(store.records.attempts.single()); val lock = restored.ready().draft
-            assertTrue(lock.pending)
-            restored.send(); restored.prepare(); restored.close(); restored.remove(lock.copy(pending = false))
+            restored.send(); restored.prepare(); restored.close(); restored.remove(note)
             assertEquals(note, store.records.attempts.single().creation)
             assertEquals(1, posted)
             restored.open(target)
@@ -867,20 +878,30 @@ class ComposerTest {
             assertTrue(store.records.historyOfActions.single().paid)
             assertTrue(store.records.drafts.isEmpty())
             editor.close()
-            val next = backgroundScope.editor(store, api)
-            next.open(target); assertEquals(Receipt.Paid, next.ready().receipt)
-            assertEquals(4, reads)
-            next.send(true)
+            store.records = Json.decodeFromString<AccountData>(Json.encodeToString(store.records)).let {
+                it.copy(historyOfActions = it.historyOfActions.map { row -> row.copy(nextAt = 0) })
+            }
+            val library = Library(backgroundScope, store) { fail() }
+            val repo = ForumRepository(backgroundScope, store, { fail() })
+            val next = Composer(backgroundScope, library, repo, api, { fail() }, { fail() })
+            next.open(target); next.send(true)
+            assertNull(next.state.value)
+            assertEquals(3, reads)
             available = true
-            next.checkPurchase(); next.checkPurchase()
-            next.state.first { it == null }
+            val loaded = CompletableDeferred<ForumPage.Reading>()
+            OperationRecovery(backgroundScope, library, api, repo, { false }, { fail() }) { loaded.complete(it) }
+            assertNull(loaded.await().posts.single().controls.price)
+            next.open(target); next.send(true)
+            assertNull(next.state.value)
+            assertEquals(ResultState.Completed, store.records.historyOfActions.single().state)
+            assertTrue(store.records.historyOfActions.single().paid)
             assertEquals(1, payments)
             assertTrue(store.records.attempts.isEmpty())
-            assertEquals(5, reads)
+            assertEquals(4, reads)
         }
     }
 
-    @Test fun replyRecoverySurvivesRestartAndOnlyReadsOnAnExplicitCheck() = runTest {
+    @Test fun replyRecoverySurvivesRestartAndReconnectWithoutAnotherGesture() = runTest {
         val topic = TopicRef(2, "abc")
         val target = Target(Operation.Reply, 1, topic)
         val draft = Draft(target, body = "傍晚的树林。\n[img]https://example.org/tree.png[/img]", category = "2")
@@ -916,21 +937,26 @@ class ComposerTest {
             val saved = store.records.attempts.single()
             assertEquals(PostId.Reply(40), saved.replyCheck?.last)
             editor.close()
-            store.records = Json.decodeFromString<AccountData>(Json.encodeToString(store.records))
-            val next = backgroundScope.editor(store, client)
-            next.recover(saved); assertEquals(saved, next.ready().attempt)
+            store.records = Json.decodeFromString<AccountData>(Json.encodeToString(store.records)).copy(attempts = listOf(saved.copy(nextAt = 0)))
+            val library = Library(backgroundScope, store) { fail() }
+            val repo = ForumRepository(backgroundScope, store, { fail() })
+            val next = Composer(backgroundScope, library, repo, client, { fail() }, { fail() })
+            val worker = OperationRecovery(backgroundScope, library, client, repo, { false }, { fail() }, next::replyResolved) {}
             assertEquals(2, reads)
-            next.checkReply(); next.checkReply(); next.send()
-            assertEquals(Problem.Offline, next.ready().issue)
+            library.data.first { it.attempts.any { row -> row.checks == 1 && !row.checkingNow } }
+            assertNull(next.state.value)
             assertEquals(3, reads)
-            assertEquals(saved, store.records.attempts.single())
+            assertEquals(draft, store.records.attempts.single().creation)
             client.bindOwner(72)
-            next.checkReply(); assertEquals(Problem.UnknownOwner, next.ready().issue)
+            assertFailsWith<ForumFailure> { client.checkReply(draft, requireNotNull(saved.replyCheck)) }
             assertEquals(3, reads)
             client.bindOwner(71)
             available = true
-            next.checkReply(); next.checkReply(); next.send()
-            next.state.first { it == null }
+            store.records = store.records.copy(attempts = store.records.attempts.map { it.copy(nextAt = 0) })
+            library.reload(); library.awaitWrites()
+            worker.connected(); worker.connected()
+            library.data.first { it.historyOfActions.any { row -> row.evidenceId == "2/41" } }
+            assertNull(next.state.value)
             assertEquals(4, reads)
             assertEquals(1, writes)
             assertTrue(store.records.attempts.isEmpty())

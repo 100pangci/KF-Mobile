@@ -17,8 +17,6 @@ internal data class Editing(
     val receipt: Receipt? = null, val saved: Boolean = false,
     val restored: Boolean = false, val closing: Boolean = false, val saveIssue: Boolean = false,
     val checkCurrent: Boolean = false,
-    val attempt: Attempt? = null,
-    val replyNotFound: Boolean = false,
 )
 
 /** One editor per account. The operation record outlives the editor. */
@@ -39,49 +37,18 @@ internal class Composer(
     private var saving: Job? = null
     private var changed = false
     private var generation = 0
-    private val checked = mutableSetOf<String>()
     private data class Follow(val id: String, val session: ReadingSession, val movement: Long)
     private var follow: Follow? = null
 
     init {
         client?.publicationRows = { library.data.value.operations }
-        scope.launch {
-            library.data.collect { data ->
-                val active = current.value ?: return@collect
-                val pending = active.attempt ?: return@collect
-                if (!active.draft.pending || active.loading || active.sending) return@collect
-                val row = data.operations.singleOrNull { it.id == pending.id && it.target == pending.target } ?: return@collect
-                if (row.state == ResultState.Unverifiable && pending.state != row.state) {
-                    current.value = active.copy(attempt = row)
-                }
-                // The verified reply callback brings the already loaded page, including across a page boundary.
-                if (pending.replyCheck != null && row.evidenceId != null) return@collect
-                if (row.state in setOf(ResultState.Completed, ResultState.Satisfied, ResultState.Accepted, ResultState.Partial)) {
-                    feedback.value = row.reason
-                    changed = false
-                    close()
-                }
-            }
-        }
     }
 
     fun replyResolved(saved: Attempt, match: MatchedPost) {
-        val waiting = follow
-        if (waiting?.id == saved.id) {
-            follow = null
-            if (current.value != null || waiting.session !== readingSession() || waiting.session.movement != waiting.movement ||
-                saved.replyCheck?.viewer != client?.viewer || saved.evidenceId == null || match.link.evidenceId() != saved.evidenceId) return
-            if (saved.state == ResultState.Partial) feedback.value = saved.reason
-            confirmed(saved.target, match.link, match.page, null)
-            return
-        }
-        val active = current.value ?: return
-        val pending = active.attempt ?: return
-        if (!active.draft.pending || active.loading || active.sending || pending.id != saved.id || pending.target != saved.target ||
-            pending.replyCheck == null || pending.replyCheck.viewer != client?.viewer ||
-            saved.evidenceId == null || match.link.evidenceId() != saved.evidenceId) return
-        changed = false
-        close()
+        val waiting = follow?.takeIf { it.id == saved.id } ?: return
+        follow = null
+        if (current.value != null || waiting.session !== readingSession() || waiting.session.movement != waiting.movement ||
+            saved.replyCheck?.viewer != client?.viewer || saved.evidenceId == null || match.link.evidenceId() != saved.evidenceId) return
         if (saved.state == ResultState.Partial) feedback.value = saved.reason
         confirmed(saved.target, match.link, match.page, null)
     }
@@ -94,20 +61,11 @@ internal class Composer(
     fun open(target: Target) {
         if (current.value != null || target.operation.search) return
         if (client?.viewer == null) { warn(Problem.UnknownOwner); return }
+        if (library.data.value.purchaseFor(target) != null) return
         follow = null
         changed = false
         current.value = Editing(Draft(target))
         prepare()
-    }
-
-    fun recover(attempt: Attempt) {
-        if (current.value != null || attempt !in library.data.value.operations ||
-            attempt.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable, ResultState.Unknown)) return
-        changed = false
-        val locked = (attempt.creation ?: Draft(attempt.target)).copy(pending = true)
-        current.value = Editing(locked, receipt = if (attempt.paid) Receipt.Paid else Receipt.Unknown,
-            saved = true, restored = true, attempt = attempt)
-        if (attempt.target.operation == Operation.Buy && checked.add(attempt.id)) checkPurchase()
     }
 
     fun prepare() {
@@ -128,12 +86,8 @@ internal class Composer(
                     library.problem.value?.let { throw ForumFailure(it) }
                 }
                 val stored = library.data.value.drafts.firstOrNull { it.target.key == target.key }
-                val previous = if (target.operation == Operation.Buy) library.data.value.operations.firstOrNull {
-                    it.covers(target) && (it.state == ResultState.Refresh || it in library.data.value.attempts)
-                } else null
-                if (previous != null) {
+                if (library.data.value.purchaseFor(target) != null) {
                     current.value = null
-                    recover(previous)
                     return@launch
                 }
                 if (!active.restored) {
@@ -233,59 +187,6 @@ internal class Composer(
         }
     }
 
-    fun checkPurchase() = recheck(purchase = true)
-    fun checkReply() = recheck(purchase = false)
-
-    private fun recheck(purchase: Boolean) {
-        val active = current.value ?: return
-        val target = active.draft.target
-        val attempt = active.attempt ?: return
-        if (!active.draft.pending || active.sending || active.loading || client == null || attempt.target != target) return
-        if (purchase && target.operation != Operation.Buy) return
-        if (!purchase && (attempt.replyCheck == null || attempt.creation != active.draft.copy(pending = false) ||
-                target.operation != Operation.Reply && target.operation != Operation.Quote)) return
-        if (target.topic == null || purchase && (target.post == null || target.floor == null || target.page < 1)) {
-            current.value = active.copy(issue = Problem.FormChanged)
-            return
-        }
-        val idle = active.copy(issue = null, replyNotFound = false)
-        current.value = idle.copy(loading = true)
-        val token = ++generation
-        loading = scope.launch {
-            try {
-                val reply = if (purchase) null else client.checkReply(requireNotNull(attempt.creation), requireNotNull(attempt.replyCheck), attempt.faces, attempt.id)
-                val page = if (purchase) client.checkPurchase(target, attempt.price) else reply?.page
-                if (token != generation) return@launch
-                if (page == null) { current.value = idle.copy(replyNotFound = !purchase); return@launch }
-                current.value = idle.copy(sending = true)
-                val failures = mutableListOf<String>()
-                try { repository.invalidate(target, page) } catch (e: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    failures += "正文未缓存"
-                }
-                try { library.finish(attempt, partial = reply?.partial(active.draft.files), evidence = reply?.link?.evidenceId()) } catch (e: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    failures += if (purchase) "付款记录未更新" else "操作记录未更新"
-                }
-                val partial = reply?.partial(active.draft.files)
-                val local = failures.joinToString("、")
-                feedback.value = when {
-                    failures.isEmpty() -> partial
-                    purchase -> "本楼已解锁，本机$local。请勿重复购买。"
-                    partial != null -> "$partial。本机$local。"
-                    else -> "已找到这条回复，本机$local。请勿重复发送。"
-                }
-                current.value = null
-                confirmed(target, reply?.link, page, null)
-            } catch (e: Exception) {
-                val issue = e.problem()
-                if (token != generation) return@launch
-                if (issue == Problem.Expired) expired()
-                current.value = idle.copy(issue = issue)
-            }
-        }
-    }
-
     fun send(accepted: Boolean = false, newIntent: Boolean = false) {
         val active = current.value ?: return
         val form = prepared ?: return
@@ -294,7 +195,7 @@ internal class Composer(
         val target = active.draft.target
         if (active.draft.requiresConfirmation(active.extras) && !accepted) return
         if (library.data.value.claimBlocked(target)) {
-            feedback.value = "这个周期已有领取记录，请勿重复领取"
+            feedback.value = "这个周期已有领取记录，已阻止重复领取"
             return
         }
         if (library.data.value.riskFor(active.draft, active.extras) && !newIntent) {
@@ -401,9 +302,7 @@ internal class Composer(
             }
             current.value = active.copy(receipt = outcome,
                 extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,
-                draft = active.draft.copy(pending = pending), saved = pending || saved,
-                saveIssue = outcome is Receipt.Rejected && target.operation.writing && !saved,
-                attempt = outstanding)
+                saved = saved, saveIssue = outcome is Receipt.Rejected && target.operation.writing && !saved)
             if (complete) {
                 changed = false
                 if (target.operation == Operation.Move) form.verifiedFavorites?.let { all ->
@@ -422,14 +321,14 @@ internal class Composer(
                 if (target.operation == Operation.Claim) feedback.value = "领取成功，明天再来"
                 if (target.operation == Operation.Equip) feedback.value = "装备完毕"
                 if (form.currentOnly) feedback.value = library.data.value.operations.singleOrNull { it.id == id }?.reason
-                if (target.operation in setOf(Operation.Buy, Operation.Claim, Operation.Equip, Operation.Move) || target.operation.writing || form.verifiedPost != null) close()
+                close()
                 val status = form.partial ?: when {
                     target.operation == Operation.Mail || outcome == Receipt.Moderated -> feedback.value
                     target.operation == Operation.Buy -> "本楼已解锁"
                     target.operation.post -> "正文已发表"
                     else -> "操作已完成"
                 }
-                if (localIssues.isNotEmpty()) feedback.value = "$status。${localIssues.joinToString("、")}，请勿重复提交。"
+                if (localIssues.isNotEmpty()) feedback.value = "$status。${localIssues.joinToString("、")}。"
                 else if (form.partial != null) feedback.value = form.partial
                 if (publication == null) confirmed(target, form.verifiedPost, form.verifiedPage, form.verifiedMailbox)
             } else if (localIssues.isNotEmpty()) feedback.value = localIssues.joinToString("、")

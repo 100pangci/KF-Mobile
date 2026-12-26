@@ -2,6 +2,8 @@ package app.kf.presentation
 
 import app.kf.domain.*
 import app.kf.data.Attempt
+import app.kf.data.duplicate
+import app.kf.domain.Target
 import app.kf.data.nowMillis
 import kotlin.uuid.Uuid
 import app.kf.site.ForumClient
@@ -66,16 +68,22 @@ internal class FavoriteSync(private val scope: CoroutineScope, private val libra
             val inventory = if (reuse) null else api.inventory(if (add) emptyList() else distinct.map { it.ref })
             inventory?.let { apply(it.page) }
             val unchecked = mutableSetOf<Long>()
-            suspend fun verify() {
-                if (unchecked.isEmpty()) return
+            suspend fun verify(): Boolean {
+                if (unchecked.isEmpty()) return true
                 apply(api.inventory().page)
-                if (unchecked.any { (it in library.data.value.confirmedBookmarks) != add }) throw ForumFailure(Problem.Changed)
+                if (unchecked.any { (it in library.data.value.confirmedBookmarks) != add }) return false
                 unchecked.clear()
+                return true
             }
             for ((index, topic) in distinct.withIndex()) {
                 if (current.value.stopping) break
                 val id = topic.ref.id
                 if ((id in library.data.value.confirmedBookmarks) != add) {
+                    val target = Target(if (add) Operation.Favorite else Operation.Unfavorite, topic = topic.ref)
+                    if (library.data.value.duplicate(Draft(target), Extras()) != null) {
+                        current.value = current.value.copy(processed = index + 1)
+                        continue
+                    }
                     var intent: Attempt? = null
                     val accepted = try {
                         api.changeBookmark(topic.ref, add, inventory?.removals?.get(id), beforeSend = { draft ->
@@ -88,7 +96,7 @@ internal class FavoriteSync(private val scope: CoroutineScope, private val libra
                         intent?.let { row -> library.finish(row, if (e.problem in setOf(Problem.Denied, Problem.Busy, Problem.Verification))
                             Receipt.Rejected(e.problem) else Receipt.Unknown) }
                         if (e.problem in setOf(Problem.Busy, Problem.Expired, Problem.Verification)) throw e
-                        if (e.problem in setOf(Problem.Offline, Problem.Unexpected, Problem.Changed)) unchecked += id
+                        if (intent != null && e.problem in setOf(Problem.Offline, Problem.Unexpected, Problem.Changed)) return@run
                         verify()
                         throw e
                     }
@@ -97,7 +105,7 @@ internal class FavoriteSync(private val scope: CoroutineScope, private val libra
                         return@run
                     }
                     unchecked += id
-                    if (!accepted) verify()
+                    if (!accepted && !verify()) return@run
                 } else if (!add) {
                     library.removeBookmarks(setOf(id))
                     library.awaitWrites()

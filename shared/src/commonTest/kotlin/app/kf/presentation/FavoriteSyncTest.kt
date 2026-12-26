@@ -1,7 +1,6 @@
 package app.kf.presentation
 
-import app.kf.data.AccountData
-import app.kf.data.LibraryStore
+import app.kf.data.*
 import app.kf.domain.*
 import app.kf.site.ForumClient
 import app.kf.site.Session
@@ -40,14 +39,16 @@ class FavoriteSyncTest {
             }
             assertEquals(1, writes)
             assertTrue(notices.isEmpty())
-            assertEquals(app.kf.data.ResultState.Checking, store.data.attempts.single().state)
+            assertEquals(ResultState.Checking, store.data.attempts.single().state)
             assertTrue(store.data.confirmedBookmarks.isEmpty())
             visible = true
+            store.data = store.data.copy(attempts = store.data.attempts.map { it.copy(nextAt = 0) })
             val library = Library(backgroundScope, store) { fail() }
-            val sync = FavoriteSync(backgroundScope, library, api, { fail() }, { fail() })
-            sync.refresh(); sync.state.first { !it.busy }
+            OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            library.data.first { it.confirmedBookmarks == setOf(1L) }
             assertEquals(setOf(1L), store.data.confirmedBookmarks)
-            assertEquals(app.kf.data.ResultState.Satisfied, store.data.historyOfActions.single().state)
+            assertEquals(ResultState.Satisfied, store.data.historyOfActions.single().state)
+            assertEquals(1, store.data.historyOfActions.single().checks)
             assertEquals(1, writes)
         }
     }
@@ -102,7 +103,8 @@ class FavoriteSyncTest {
                 api.bindOwner(71)
                 val sync = FavoriteSync(backgroundScope, Library(backgroundScope, store) { fail() }, api, { fail() }, {})
                 sync.change(topics, true)
-                assertEquals(Problem.Changed, sync.state.first { !it.busy }.problem)
+                assertNull(sync.state.first { !it.busy }.problem)
+                assertTrue(store.data.attempts.all { it.state == ResultState.Checking })
                 assertEquals(if (reply == notice) listOf(1L, 2L) else listOf(1L), actions)
                 assertEquals(2, lists)
                 assertTrue(store.data.confirmedBookmarks.isEmpty())
@@ -132,7 +134,7 @@ class FavoriteSyncTest {
         }
     }
 
-    @Test fun stoppingDuringRateWaitDoesNotDispatchAndA429RequiresManualReconciliation() = runTest {
+    @Test fun stoppingDuringRateWaitDoesNotDispatchAndA429CannotReplayActions() = runTest {
         for (limit in listOf(false, true)) {
             val topics = (1L..3L).map { Topic(TopicRef(it, "abc"), "夜景") }
             val store = Store().apply { data = data.withBookmarks(topics) }
@@ -179,7 +181,11 @@ class FavoriteSyncTest {
             }
         }
     }
-    private class Store : LibraryStore {
+    private class Store : LibraryStore, PageStore {
+        override suspend fun get(key: String): Snapshot? = null
+        override suspend fun put(key: String, value: Snapshot) = Unit
+        override suspend fun keys() = emptySet<String>()
+        override suspend fun removeTopic(topicId: Long) = Unit
         var data = AccountData(1)
         override suspend fun read() = data
         override suspend fun update(transform: (AccountData) -> AccountData) = transform(data).also { data = it }

@@ -21,6 +21,31 @@ class ReadingDeviceTest {
 
     @After fun close() = forum.close()
 
+    @Test fun delayedFavoriteUpdatesInPlaceWithoutAnyFurtherGesture() {
+        forum.delayBookmark = true
+        forum.customPage = { _, _ -> app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+            <div class=k_head_acts><a href='kf_tidfavor.php?action=favor&tid=2&sf=abc'>收藏</a></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_body>山里下雪了</div></div>""" }
+        val reader = runBlocking { withTimeout(15_000) { forum.signIn() } }
+        ui.setContent { KfApp(forum.model, handleBack = { _, _ -> }) }
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.favoriteSync.state.value.refreshed && !reader.favoriteSync.state.value.busy }
+        val session = reader.journey.session
+        val reads = forum.inventoryReads.get()
+        ui.onNodeWithContentDescription("加入收藏").performClick()
+        ui.waitUntil(12_000) { forum.bookmarkWrites.get() == 1 && !reader.favoriteSync.state.value.busy }
+        ui.onNodeWithText("山里下雪了").assertIsDisplayed()
+        assertTrue(reader.library.data.value.confirmedBookmarks.isEmpty())
+        assertNull(reader.notice.value)
+        forum.saved.add(2L)
+        ui.waitUntil(25_000) { 2L in reader.library.data.value.confirmedBookmarks }
+        ui.onNodeWithContentDescription("取消收藏").assertIsDisplayed()
+        assertSame(session, reader.journey.session)
+        assertEquals(1, forum.bookmarkWrites.get())
+        assertEquals(3, forum.inventoryReads.get() - reads)
+        assertEquals(1, reader.library.data.value.historyOfActions.single().checks)
+    }
+
     @Test fun bookmarkButtonWritesOnceAndUpdatesTheSameLibraryFromTheForum() {
         forum.customPage = { _, _ -> app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='kf_tidfavor.php?action=favor&tid=2&sf=abc'>收藏</a></div>

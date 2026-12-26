@@ -44,6 +44,7 @@ internal class OfflineForum : AutoCloseable {
     val resultPages = java.util.concurrent.atomic.AtomicInteger()
     val saved = java.util.concurrent.CopyOnWriteArraySet<Long>()
     val bookmarkWrites = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile var delayBookmark = false
     val inventoryReads = java.util.concurrent.atomic.AtomicInteger()
     val copyChoices = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
     val purchases = java.util.concurrent.atomic.AtomicInteger()
@@ -81,7 +82,7 @@ internal class OfflineForum : AutoCloseable {
             }
             if (request.url.encodedPath == "/kf_tidfavor.php") {
                 bookmarkWrites.incrementAndGet()
-                saved.add(request.url.parameters["tid"]!!.toLong())
+                if (!delayBookmark) saved.add(request.url.parameters["tid"]!!.toLong())
                 return@MockEngine respond("收藏成功")
             }
             if (!community && request.url.encodedPath == "/profile.php" && request.url.parameters["action"] == "favor") {

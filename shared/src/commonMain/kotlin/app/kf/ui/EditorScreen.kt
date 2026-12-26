@@ -4,7 +4,6 @@ import app.kf.data.riskFor
 import app.kf.data.awaitingFloor
 import app.kf.data.claimBlocked
 import app.kf.data.duplicate
-import app.kf.data.ResultState
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
@@ -110,7 +109,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         else records.duplicate(draft, extras)
     }
     val issue = edit.validation() ?: when {
-        records.claimBlocked(draft.target) -> "这个周期已有领取记录，请勿重复领取。"
+        records.claimBlocked(draft.target) -> "这个周期已有领取记录。"
         duplicate == null -> null
         draft.files > 0 && duplicate.digest == null -> "旧记录没有附件摘要，无法区分同文同数量附件。请补充正文说明或调整附件数量。"
         duplicate.awaitingFloor -> "相同内容已发表。"
@@ -389,7 +388,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
 private fun PurchaseSheet(reader: Reader, edit: Editing, title: String?, floor: String?) {
     val composer = reader.composer
     val busy = edit.loading || edit.sending
-    val price = edit.defaults?.price ?: edit.attempt?.price
+    val price = edit.defaults?.price
     val heading = edit.defaults?.notice?.substringBefore('\n') ?: listOfNotNull(title, floor).joinToString(" · ")
     ModalBottomSheet(onDismissRequest = composer::close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !edit.sending || it != SheetValue.Hidden })) {
@@ -398,14 +397,6 @@ private fun PurchaseSheet(reader: Reader, edit: Editing, title: String?, floor: 
             Text(heading.ifBlank { "购买付费内容" }, style = MaterialTheme.typography.titleLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             when {
-                edit.draft.pending -> {
-                    Text(when {
-                        edit.issue == Problem.FormChanged -> "旧记录缺少主题或楼层信息，暂时无法确认付款。请勿重复购买。"
-                        edit.receipt == Receipt.Paid -> "已付款，正文暂时无法显示。不会再次扣款。"
-                        edit.attempt?.state == ResultState.Checking -> "付款结果会自动更新，可以继续阅读。请勿重复购买。"
-                        else -> "未收到明确的付款结果，请勿重复购买。"
-                    })
-                }
                 edit.receipt is Receipt.Rejected || edit.issue != null -> {
                     val rejected = edit.receipt as? Receipt.Rejected
                     Text(rejected?.reason ?: (edit.issue ?: rejected?.problem ?: Problem.Changed).message, color = MaterialTheme.colorScheme.error)
