@@ -635,12 +635,21 @@ class ComposerTest {
             else if (++posted == 1) respond("操作频繁") else respond("<form name=login></form>")
         }
         val expired = CompletableDeferred<Unit>()
-        api(engine).use { client ->
+        var time = 10_000L
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(time) }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { client ->
+            client.bindOwner(71)
             val editor = backgroundScope.editor(store, client) { expired.complete(Unit) }
             editor.open(target); editor.ready(); editor.edit(note); editor.send()
             assertEquals(Problem.Busy, assertIs<Receipt.Rejected>(editor.ready().receipt).problem)
             assertEquals(note, store.records.drafts.single())
             editor.send(); assertEquals(1, posted)
+            editor.prepare(); editor.ready(); editor.send()
+            assertEquals(Problem.Busy, assertIs<Receipt.Rejected>(editor.ready().receipt).problem)
+            assertEquals(1, posted)
+            assertEquals(note, store.records.drafts.single())
+            assertTrue(client.cooldown > 0)
+            time += client.cooldown
             editor.prepare(); editor.ready(); editor.send(); expired.await()
             assertEquals(2, posted)
             assertEquals(note, store.records.attempts.single().creation)
