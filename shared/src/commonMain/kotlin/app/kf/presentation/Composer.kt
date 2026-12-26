@@ -357,7 +357,8 @@ internal class Composer(
                     active.draft.saveCopy -> "论坛已受理私信，尚未确认发件副本"
                     else -> "论坛已受理私信，暂时无法确认送达"
                 }
-                if (target.operation == Operation.Buy || target.operation.writing || form.verifiedPost != null) close()
+                if (target.operation == Operation.Claim) feedback.value = "领取成功，明天再来"
+                if (target.operation == Operation.Buy || target.operation.writing || form.verifiedPost != null || target.operation == Operation.Claim) close()
                 val status = form.partial ?: when {
                     target.operation == Operation.Mail || outcome == Receipt.Moderated -> feedback.value
                     target.operation == Operation.Buy -> "本楼已解锁"

@@ -22,13 +22,16 @@ internal val Operation.evidence: Evidence get() = when (this) {
 
 @Serializable
 internal enum class ResultState(val label: String) {
-    Prepared("尚未提交"), Checking("正在核验"), Unverifiable("历史结果无法核实"),
+    Prepared("尚未提交"), Checking("正在核验"), Unverifiable("结果未能核实"),
     Completed("已完成"), Accepted("已受理"), Moderated("审核中"), Partial("部分成功"),
     Rejected("明确拒绝"), Satisfied("当前状态已满足"), Refresh("已付款，仅需加载正文"),
     NotSent("未提交"), Query("查询已结束"), Unknown("结果未知")
 }
 
 internal fun nowMillis() = Clock.System.now().toEpochMilliseconds()
+
+internal val Attempt.resultLabel get() = if (state == ResultState.Unverifiable && submittedAt == null && origin != "1.2.1")
+    "历史结果无法核实" else state.label
 
 internal fun PostLink.evidenceId(): String? = (post as? PostId.Reply)?.let { "${page?.topic?.id}/${it.id}" }
 
@@ -71,7 +74,7 @@ internal fun Attempt.missingReason() = when {
     target.operation.money -> "没有可唯一关联的流水凭据，不能判断是否扣款"
     target.operation == Operation.Mail -> "缺少唯一发送凭据，同名消息不能证明送达"
     target.operation == Operation.Buy && !canRead() -> "原主题或楼层不完整，不能判断是否付款"
-    target.operation == Operation.Claim -> "缺少当时的领取周期和发放凭据"
+    target.operation == Operation.Claim -> if (submittedAt == null) "缺少当时的领取周期和发放凭据" else "未收到明确领取回执，不能确认本次奖励是否发放，请勿重复领取"
     target.operation.post && replyCheck == null -> "缺少可信的新楼编号或提交前边界，保留创作内容"
     else -> "缺少唯一业务凭据，不能根据当前余额或次数推断结果"
 }

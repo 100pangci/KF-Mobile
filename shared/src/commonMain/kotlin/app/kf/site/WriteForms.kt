@@ -428,14 +428,15 @@ internal object WriteForms {
     }
 
     /** An HTTP 200, a redirect or an echoed message is never enough evidence of a successful write. */
-    fun receipt(op: Operation, html: String, uid: Long, destination: (String) -> Unit = {},
+    fun receipt(op: Operation, html: String, uid: Long, destination: (String) -> Unit = {}, direct: DirectContext? = null,
                 attachments: (List<Long>) -> Unit = {}): Receipt {
         val doc = Ksoup.parse(html)
         if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
         if ('\uFFFD' in html || doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
         // The standalone response to the authenticated write form has no account menu.
         // Both links and the entire visible template must agree. Never follow the inbox link.
-        if (op == Mail && doc.mailCompletion()) return Receipt.Accepted
+        if (op == Mail && doc.standaloneNotice("message.php?action=receivebox", "1") == "操作完成") return Receipt.Accepted
+        if (op == Claim && direct?.matches(op, uid) == true && direct.claim(doc, html)) return Receipt.Confirmed
         if (op.post) {
             // Present but malformed or contradictory destinations must not fall back to the thread tail.
             for (refresh in doc.select("meta[http-equiv]").filter { it.attr("http-equiv").equals("refresh", true) }) {
@@ -487,21 +488,6 @@ internal object WriteForms {
 }
 
 private val refreshUrl = Regex("""[0-9]{1,3}\s*;\s*url\s*=\s*['"]?([^\s'"<>]+)['"]?""", RegexOption.IGNORE_CASE)
-
-private fun Document.mailCompletion(): Boolean {
-    val refresh = select("meta[http-equiv]").singleOrNull { it.attr("http-equiv").equals("refresh", true) } ?: return false
-    val inbox = "message.php?action=receivebox"
-    if (refresh.parent() !== head() || refresh.attr("content") != "1;url=$inbox" || selectFirst("script,form,iframe") != null) return false
-    val center = body().children().singleOrNull() ?: return false
-    val panel = center.children().singleOrNull() ?: return false
-    if (center.tagName() != "center" || panel.tagName() != "div" || center.ownText().isNotBlank() || body().ownText().isNotBlank() ||
-        panel.ownText() != "提示信息" || panel.children().map { it.tagName() } != listOf("br", "span", "br", "a")) return false
-    if (body().getAllElements().any { it.invisible() || it.hasAttr("class") }) return false
-    val result = panel.child(1)
-    val fallback = panel.child(3)
-    return result.children().isEmpty() && result.text() == "操作完成" && fallback.children().isEmpty() &&
-        fallback.attr("href") == inbox && fallback.text() == "如果您的浏览器没有自动跳转,请点击这里"
-}
 
 internal fun String.writeDestination(draft: Draft): PostLink? {
     val target = draft.target

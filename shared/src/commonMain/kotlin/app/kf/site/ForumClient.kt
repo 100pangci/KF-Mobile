@@ -520,7 +520,8 @@ internal class ForumClient(
                     destination(location)
                     Receipt.Unknown
                 }) { html ->
-                    WriteForms.receipt(op, html, uid, ::destination) { prepared.attachmentIds = it }
+                    if (owner != uid) throw ForumFailure(Problem.Expired)
+                    WriteForms.receipt(op, html, uid, ::destination, DirectContext(uid, draft, form, send)) { prepared.attachmentIds = it }
                 }
             } catch (e: ForumFailure) {
                 when (e.problem) {

@@ -16,6 +16,47 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
+    @Test fun onlyTheBoundClaimCanUseTheStandaloneRewardNotice() = runTest {
+        // R2-007 structure, destinations and affirmative clause. Timing, style and last two characters are synthetic.
+        val notice = """<html><head><meta http-equiv=refresh content='2;url=kf_growup.php'></head><body><center><div>提示信息<br><span style='color:red'>领取成功，请明天再来</span><br><a href='kf_growup.php'>如果您的浏览器没有自动跳转,请点击这里</a></div></center></body></html>"""
+        val claim = Target(Operation.Claim)
+        val other = Target(Operation.NameColor, item = 2)
+        for ((target, html) in listOf(claim to notice, other to notice, claim to notice.replaceFirst("kf_growup", "index"),
+            claim to notice.replace("href='kf_growup", "href='index"), claim to notice.replace("领取成功", "已经领取"),
+            claim to notice.replace("领取成功", "领取失�"), claim to notice.replace("<span", "<span hidden"),
+            claim to notice.replace("<center>", "<blockquote><center>"), claim to notice.substringBefore("</center>"),
+            claim to notice.replace("</body>", "<div class=error>失败</div></body>"), claim to "权限不足")) {
+            val store = Store()
+            val engine = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                assertEquals("/kf_growup.php", req.url.encodedPath)
+                respond(if (req.url.parameters["ok"] == null) growthExample else html)
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val composer = backgroundScope.editor(store, api)
+                composer.open(target)
+                composer.ready()
+                composer.send(accepted = true)
+                composer.send(accepted = true)
+                composer.state.first { it == null || !it.sending }
+                val row = store.records.operations.single()
+                val expected = when {
+                    html == "权限不足" -> ResultState.Rejected
+                    target == claim && html == notice -> ResultState.Completed
+                    else -> ResultState.Unverifiable
+                }
+                assertEquals(expected, row.state)
+                if (expected == ResultState.Completed) {
+                    assertNull(composer.state.value)
+                    assertTrue(store.records.attempts.isEmpty())
+                    assertContains(composer.message.value.orEmpty(), "领取成功")
+                }
+                assertEquals(3, engine.requestHistory.size)
+                assertEquals(1, engine.requestHistory.count { it.url.parameters["ok"] != null })
+            }
+        }
+    }
     private val target = Target(Operation.Mail)
     private val note = Draft(target, "周末", "周末去爬山吗？", recipient = "小川")
     private class Store : LibraryStore, PageStore {

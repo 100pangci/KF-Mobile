@@ -50,6 +50,16 @@ internal class CommunityFrame(
     }
 
     fun results(page: CommunityPage) { current.value = CommunityState(page = page) }
+
+    fun claimed() {
+        if (route.section != Section.Growth) return
+        val state = current.value
+        val page = state.page ?: return
+        current.value = state.copy(page = CommunityPage(page.title, page.detail, page.rows.map { row ->
+            if (row.actions.none { it.operation == Operation.Claim }) row
+            else Entry("奖励已领取，明天再来")
+        }), version = state.version + 1)
+    }
     fun restore(state: CommunityState, index: Int, offset: Int) {
         current.value = state.copy(loading = false, wait = 0, pagingPaused = state.pagingPaused || state.loading)
         firstIndex = index

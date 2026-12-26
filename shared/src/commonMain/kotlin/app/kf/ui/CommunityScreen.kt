@@ -28,6 +28,7 @@ import app.kf.domain.Target
 import app.kf.data.Attempt
 import app.kf.data.ResultState
 import app.kf.data.operations
+import app.kf.data.resultLabel
 import kotlin.time.Instant
 import app.kf.presentation.*
 import kotlinx.coroutines.flow.collectLatest
@@ -103,7 +104,7 @@ private fun OperationHistory(reader: Reader, rows: List<Attempt>, dismiss: () ->
     var detail by remember { mutableStateOf<String?>(null) }
     val selected = rows.firstOrNull { it.id == detail }
     val ordered = remember(rows) { rows.sortedByDescending { it.createdAt ?: 0 } }
-    val counts = remember(rows) { rows.groupingBy { it.state }.eachCount() }
+    val counts = remember(rows) { rows.groupingBy { it.resultLabel }.eachCount() }
     val unfiled = rows.filter { !it.archived && it.state != ResultState.Prepared }
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(.85f), contentPadding = PaddingValues(bottom = 20.dp)) {
@@ -112,21 +113,21 @@ private fun OperationHistory(reader: Reader, rows: List<Attempt>, dismiss: () ->
                     Text("操作记录 · ${rows.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     if (unfiled.isNotEmpty()) TextButton({ reader.library.archive(unfiled) }) { Text("全部归档") }
                 }
-                Text(if (rows.isEmpty()) "暂无操作记录" else counts.entries.joinToString("　") { "${it.key.label} ${it.value}" },
+                Text(if (rows.isEmpty()) "暂无操作记录" else counts.entries.joinToString("　") { "${it.key} ${it.value}" },
                     Modifier.padding(horizontal = 20.dp, vertical = 10.dp), style = MaterialTheme.typography.bodyMedium)
                 Text("归档保留创作和防重保护，不会重新提交。", Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
             items(ordered, key = { it.id }) { row ->
                 HorizontalDivider()
-                MenuRow(row.target.operation.label + " · " + row.state.label, row.description() + if (row.archived) " · 已归档" else "") { detail = row.id }
+                MenuRow(row.target.operation.label + " · " + row.resultLabel, row.description() + if (row.archived) " · 已归档" else "") { detail = row.id }
             }
         }
     }
     if (selected != null) AlertDialog(onDismissRequest = { detail = null }, title = { Text(selected.target.operation.label) },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(selected.description())
-            Text(selected.state.label, style = MaterialTheme.typography.titleMedium)
+            Text(selected.resultLabel, style = MaterialTheme.typography.titleMedium)
             if (selected.reason.isNotEmpty()) Text(selected.reason)
             if (selected.state == ResultState.Unverifiable) Text("无法确认当时是否执行。归档不会解除重复操作保护。")
             if (selected.state == ResultState.Refresh) Text("下次打开原帖也会检查正文。")

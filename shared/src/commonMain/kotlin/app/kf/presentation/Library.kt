@@ -225,7 +225,11 @@ internal class Library(
                 Receipt.Moderated -> "已提交，等待版主审核"
                 is Receipt.Rejected -> outcome.reason ?: "本次操作被拒绝"
                 Receipt.Unknown -> if (attempt.canRead()) "等待只读复查" else attempt.missingReason()
-                Receipt.Confirmed -> if (state == ResultState.Satisfied) "本楼已可读，不能据此推断扣款" else "已取得业务回执或唯一匹配结果"
+                Receipt.Confirmed -> when {
+                    attempt.target.operation == Operation.Claim -> "论坛确认领取成功，下一次请明天再查看"
+                    state == ResultState.Satisfied -> "本楼已可读，不能据此推断扣款"
+                    else -> "已取得业务回执或唯一匹配结果"
+                }
             })
         profile.value = store.update { original ->
             val data = original.migrateDrafts()
