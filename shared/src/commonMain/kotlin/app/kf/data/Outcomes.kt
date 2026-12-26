@@ -135,9 +135,14 @@ internal fun AccountData.purchaseFor(target: Target): Attempt? {
 internal val Attempt.awaitingFloor get() = (state == ResultState.Completed || state == ResultState.Partial) &&
     evidenceId == null && replyCheck != null && (target.operation == Operation.Reply || target.operation == Operation.Quote) && canRead()
 
+internal fun AccountData.pendingBookmark(topic: Long, add: Boolean): Attempt? {
+    val operation = if (add) Operation.Favorite else Operation.Unfavorite
+    return attempts.firstOrNull { it.target.operation == operation && it.target.topic?.id == topic }
+}
+
 internal fun AccountData.duplicate(draft: Draft, extras: Extras) = when (draft.target.operation) {
     Operation.Buy -> purchaseFor(draft.target)
-    Operation.Favorite, Operation.Unfavorite -> attempts.firstOrNull { it.covers(draft.target) }
+    Operation.Favorite, Operation.Unfavorite -> draft.target.topic?.let { pendingBookmark(it.id, draft.target.operation == Operation.Favorite) }
     else -> attempts.firstOrNull { it.blocks(draft, extras) }
         ?: historyOfActions.firstOrNull { (it.state == ResultState.Partial && it.target.operation.post || it.awaitingFloor) && it.blocks(draft, extras) }
 }

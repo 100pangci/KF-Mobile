@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.data.AccountData
+import app.kf.data.pendingBookmark
 import app.kf.data.CachedPages
 import app.kf.data.ReadingPosition
 import app.kf.domain.Topic
@@ -223,7 +224,7 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
                         DropdownMenuItem({ Text(if (history) "删除这条历史" else if (confirmed) "取消收藏" else "合并到论坛") }, {
                             menu = false
                             if (history) remove = setOf(id) else reader.favoriteSync.change(listOf(topic), !confirmed)
-                        }, enabled = history || reader.viewer != null && !sync.busy)
+                        }, enabled = history || reader.viewer != null && !sync.busy && data.pendingBookmark(id, !confirmed) == null)
                     }
                 }
             }

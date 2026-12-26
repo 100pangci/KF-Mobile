@@ -2,8 +2,7 @@ package app.kf.presentation
 
 import app.kf.domain.*
 import app.kf.data.Attempt
-import app.kf.data.duplicate
-import app.kf.domain.Target
+import app.kf.data.pendingBookmark
 import app.kf.data.nowMillis
 import kotlin.uuid.Uuid
 import app.kf.site.ForumClient
@@ -65,6 +64,7 @@ internal class FavoriteSync(private val scope: CoroutineScope, private val libra
             if (waiting != null) current.value.problem?.let { throw ForumFailure(it) }
             library.awaitWrites()
             library.problem.value?.let { throw ForumFailure(it) }
+            if (distinct.all { library.data.value.pendingBookmark(it.ref.id, add) != null }) return@run
             val inventory = if (reuse) null else api.inventory(if (add) emptyList() else distinct.map { it.ref })
             inventory?.let { apply(it.page) }
             val unchecked = mutableSetOf<Long>()
@@ -79,8 +79,7 @@ internal class FavoriteSync(private val scope: CoroutineScope, private val libra
                 if (current.value.stopping) break
                 val id = topic.ref.id
                 if ((id in library.data.value.confirmedBookmarks) != add) {
-                    val target = Target(if (add) Operation.Favorite else Operation.Unfavorite, topic = topic.ref)
-                    if (library.data.value.duplicate(Draft(target), Extras()) != null) {
+                    if (library.data.value.pendingBookmark(id, add) != null) {
                         current.value = current.value.copy(processed = index + 1)
                         continue
                     }

@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.presentation.*
+import app.kf.data.pendingBookmark
+import app.kf.data.ResultState
 import app.kf.domain.ForumPage
 import app.kf.domain.Section
 import app.kf.domain.Operation
@@ -116,7 +118,6 @@ private fun ReaderShell(
         if (title == null) origin else origin.copy(title = title)
     }
     editor?.let { editing -> key(editing.draft.target.key) { EditorScreen(reader, editing, topic) } }
-    val selected = if (nav.topic == null) false else nav.topic.ref.id in reader.library.data.collectAsStateWithLifecycle().value.confirmedBookmarks
     CompositionLocalProvider(LocalReselect provides reselect) {
     Scaffold(
         modifier = Modifier.safeDrawingPadding(), contentWindowInsets = WindowInsets(0),
@@ -125,7 +126,7 @@ private fun ReaderShell(
         topBar = {
             if (settings) SettingsBar(::closeSettings)
             else if (nav.panel != null && nav.topic == null && !nav.atRoot) CommunityBar(reader, nav.panel)
-            else Toolbar(nav, selected, reader, current::refresh, load, slot, model, more, save) { settings = true }
+            else Toolbar(nav, reader, current::refresh, load, slot, model, more, save) { settings = true }
         },
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
@@ -204,7 +205,7 @@ private fun MainNavigation(current: Tab, select: (Tab) -> Unit) {
 }
 
 @Composable
-private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: () -> Unit, load: Load<*>,
+private fun Toolbar(nav: Navigation, reader: Reader, refresh: () -> Unit, load: Load<*>,
                      slot: String?, model: ForumModel, more: FocusRequester, save: (Appearance) -> Unit, settings: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var action by remember { mutableStateOf<LocalAction?>(null) }
@@ -268,17 +269,21 @@ private fun Toolbar(nav: Navigation, saved: Boolean, reader: Reader, refresh: ()
         }
         if (nav.topic != null) {
             val sync by reader.favoriteSync.state.collectAsStateWithLifecycle()
+            val records by reader.library.data.collectAsStateWithLifecycle()
+            val saved = nav.topic.ref.id in records.confirmedBookmarks
+            val pending = records.pendingBookmark(nav.topic.ref.id, !saved)
             LaunchedEffect(reader, load.value != null) {
                 if (load.value != null && !sync.refreshed && sync.problem == null) reader.favoriteSync.refresh()
             }
             val haptic = LocalHapticFeedback.current
             val scale by animateFloatAsState(if (saved) 1.09f else 1f)
             IconButton({ reader.favoriteSync.change(listOf(nav.topic), !saved); haptic.performHapticFeedback(HapticFeedbackType.ContextClick) },
-                Modifier.size(48.dp), enabled = reader.viewer != null && sync.changing.isEmpty()) {
+                Modifier.size(48.dp), enabled = reader.viewer != null && sync.changing.isEmpty() && pending == null) {
                 Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
                     if (nav.topic.ref.id in sync.changing) CircularProgressIndicator(Modifier.size(22.dp).semantics {
                         contentDescription = "正在更新收藏"
                     }, strokeWidth = 2.dp)
+                    else if (pending != null) Glyph(Symbol.Timer, if (pending.state == ResultState.Checking) "收藏正在同步" else "收藏状态未确认", 22)
                     else if (saved) Glyph(Symbol.Saved, "取消收藏", 22, colors.primary) else Glyph(Symbol.Save, "加入收藏", 22)
                 }
             }
