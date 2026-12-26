@@ -7,18 +7,19 @@ import okio.ByteString.Companion.encodeUtf8
 
 internal val CommunityPage.topicIds get() = rows.mapNotNull { it.topic?.ref?.id }.toSet()
 
-// Save this binding only after observing the inverse partition before submission.
-internal fun CommunityPage.singleMoveBinding(owner: Long, salt: String, topic: Long, destination: Long,
-                                            source: Long? = categoryChoices.keys.singleOrNull { it != destination }): String? {
-    if (!complete || topicIds != setOf(topic) || categoryChoices.size !in 2..7 || 0L !in categoryChoices) return null
-    if (source == null || source == destination || source !in categoryChoices) return null
+// Before submission only the moving topic is outside the destination. Preserve the
+// original format for one-item inventories, and bind every other ID for larger lists.
+internal fun CommunityPage.inverseMoveBinding(owner: Long, salt: String, topic: Long, destination: Long, source: Long): String? {
+    if (!complete || topic !in topicIds || categoryChoices.size !in 2..7 || 0L !in categoryChoices) return null
+    if (source == destination || source !in categoryChoices) return null
     val label = categoryChoices[destination] ?: return null
-    return moveDigest(moveDigest("$salt/$owner/$topic", source, categoryChoices.getValue(source)), destination, label)
+    val key = if (topicIds.size == 1) "$salt/$owner/$topic" else inventoryBinding(owner, salt, topic, destination) ?: return null
+    return moveDigest(moveDigest(key, source, categoryChoices.getValue(source)), destination, label)
 }
 
 internal fun CommunityPage.matchesMoveBinding(binding: String, owner: Long, salt: String, topic: Long, destination: Long) =
     categoryChoices.size in 2..7 && categoryChoices.keys.any { source ->
-        binding == singleMoveBinding(owner, salt, topic, destination, source)
+        binding == inverseMoveBinding(owner, salt, topic, destination, source)
     }
 
 internal fun CommunityPage.inventoryBinding(owner: Long, salt: String, topic: Long, destination: Long): String? {
@@ -37,7 +38,7 @@ internal suspend fun CommunityPage.continuePartition(
     val found = target.topicIds
     if (!complete || categoryChoices.size !in 4..7 || category !in categoryChoices || 0L !in categoryChoices ||
         target.categoryPage != category || target.categoryChoices != categoryChoices || found.isEmpty() ||
-        !all.containsAll(found) || found == all && !inverse) return false
+        !all.containsAll(found) || (found == all) != inverse) return false
     val binding = "$inventory/${found.sorted()}/$inverse".encodeUtf8().sha256().hex()
     val siblings = (categoryChoices.keys - category).sorted()
     val start = saved?.siblings ?: 0
@@ -66,7 +67,7 @@ internal suspend fun CommunityPage.verifyCategory(
     if (target.activeCategory == category && !inverseObserved) return true
     // The immediate path never fans out beyond one four-GET window. Larger unmarked
     // inventories use continuePartition in the bounded, persisted background recovery.
-    if (found == all && !inverseObserved || categoryChoices.size !in 2..3 || 0L !in categoryChoices || category !in categoryChoices ||
+    if ((found == all) != inverseObserved || categoryChoices.size !in 2..3 || 0L !in categoryChoices || category !in categoryChoices ||
         target.categoryChoices != categoryChoices) return false
     val seen = found.toMutableSet()
     for (id in categoryChoices.keys - category) {

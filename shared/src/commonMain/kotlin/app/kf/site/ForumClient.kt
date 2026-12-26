@@ -367,27 +367,33 @@ internal class ForumClient(
         val topic = draft.target.topic?.id ?: throw ForumFailure(Problem.FormChanged)
         val to = draft.category.toLongOrNull() ?: throw ForumFailure(Problem.FormChanged)
         if (!all.complete || topic !in all.topicIds) throw ForumFailure(Problem.FormChanged)
-        if (all.topicIds.size != 1 || all.categoryChoices.size !in 2..7) return null
+        if (all.categoryChoices.size !in 2..7) return null
         // A previously verified destination only chooses a prospective source. Check both
         // live pages before the write, without searching through all of the user's folders.
         val previous = publicationRows().firstOrNull { it.target.operation == Operation.Move &&
             it.target.topic?.id == topic && it.state == ResultState.Satisfied }
-        val from = previous?.let { prior -> all.categoryChoices.keys.singleOrNull { id ->
+        val known = previous?.let { prior -> all.categoryChoices.keys.singleOrNull { id ->
             id != to && moveDigest(prior.id, id, all.categoryChoices.getValue(id)) == prior.digest
-        } } ?: if (to != 0L) 0L else all.categoryChoices.keys.singleOrNull { it != to } ?: return null
-        val binding = all.singleMoveBinding(uid, salt, topic, to, from) ?: return null
+        } }
+        val from = known ?: when {
+            to == 0L -> all.categoryChoices.keys.singleOrNull { it != to } ?: return null
+            all.topicIds.size == 1 -> 0L
+            else -> return null
+        }
         suspend fun category(id: Long): CommunityPage {
             val route = CommunityRoute(Section.Favorites, id = id)
             val page = request(route.address(), automatic = true) { CommunityPages.parse(route, it, uid) }
             if (page.categoryPage != id || page.categoryChoices != all.categoryChoices) throw ForumFailure(Problem.FormChanged)
             return page
         }
-        if (category(to).rows.isNotEmpty()) throw ForumFailure(Problem.FormChanged)
+        val before = category(to).topicIds
+        if (topic in before || !all.topicIds.containsAll(before)) throw ForumFailure(Problem.FormChanged)
+        if (before != all.topicIds - topic) return null
         if (category(from).topicIds != setOf(topic)) {
             if (all.categoryChoices.size > 2) return null
             throw ForumFailure(Problem.FormChanged)
         }
-        return binding
+        return all.inverseMoveBinding(uid, salt, topic, to, from)
     }
 
     internal class Inventory(val page: CommunityPage, val removals: Map<Long, Prepared>)

@@ -280,6 +280,57 @@ class OperationRecoveryTest {
         assertEquals(listOf(null, 1L, 0L, 2L, null, 1L, 2L, 3L), calls)
     }
 
+    @Test fun roundFourReturnToPopulatedDefaultRequiresBeforeAndAfterPartitions() = runTest {
+        for (case in listOf("returned", "lost", "unchanged", "overlap", "fallback", "changed")) {
+            val target = Target(Operation.Move, topic = topic)
+            val earlier = Attempt("prior", target, state = ResultState.Satisfied, digest = moveDigest("prior", 1, "类1"))
+            val calls = mutableListOf<Long?>()
+            var writes = 0
+            val engine = MockEngine { req ->
+                assertEquals("/profile.php", req.url.encodedPath)
+                if (req.method == HttpMethod.Post) {
+                    writes++
+                    respond("操作完成")
+                } else {
+                    val id = req.url.parameters["type"]?.toLong()
+                    calls += id
+                    val moved = writes > 0 && case != "unchanged"
+                    val members = when {
+                        id == null -> if (moved && case == "changed") listOf(2, 3, 4) else listOf(2, 3)
+                        case == "fallback" -> listOf(2, 3)
+                        id == 0L -> if (moved) listOf(2, 3) else listOf(3)
+                        !moved || case == "overlap" -> listOf(2)
+                        else -> emptyList()
+                    }
+                    respond(if (moved && case == "lost" && calls.size == 5) "" else favoritePage(2, null, members))
+                }
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                api.publicationRows = { listOf(earlier) }
+                val form = api.prepare(target).apply { attemptId = "back" }
+                val result = api.submit(form, Draft(target, category = "0"), Extras())
+                if (case == "returned") {
+                    assertEquals(Receipt.Confirmed, result)
+                    assertTrue(form.currentOnly)
+                    assertEquals(listOf(null, null, 0L, 1L, 0L, null, 1L), calls)
+                } else assertNotEquals(Receipt.Confirmed, result, case)
+                assertEquals(if (case == "fallback") 0 else 1, writes)
+                if (case != "lost") return@use
+                val row = Attempt("back", target, origin = "1.2.1", digest = moveDigest("back", 0, "类0"),
+                    state = ResultState.Checking, moveBefore = assertNotNull(form.moveBefore), moveInventory = assertNotNull(form.moveBinding))
+                val restored = Json.decodeFromString<Attempt>(Json.encodeToString(row))
+                val store = Store(AccountData(1, attempts = listOf(restored), historyOfActions = listOf(earlier)))
+                val library = Library(backgroundScope, store) { fail() }
+                OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+                val done = library.data.first { it.attempts.isEmpty() || it.attempts.single().checks > 0 && !it.attempts.single().checkingNow }
+                assertEquals(ResultState.Satisfied, done.operations.single { it.id == "back" }.state)
+                assertEquals(listOf(null, 0L, 1L), calls.takeLast(3))
+                assertEquals(1, writes)
+            }
+        }
+    }
+
     @Test fun roundFourSingleTopicCanReturnToDefaultAfterVerifiedMoveAcrossSixTabs() = runTest {
         val target = Target(Operation.Move, topic = topic)
         val earlier = Attempt("prior", target, origin = "1.2.1", state = ResultState.Satisfied, digest = moveDigest("prior", 1, "类1"))
