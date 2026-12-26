@@ -17,6 +17,56 @@ import kotlin.test.*
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
+    @Test fun roundThreeUndispatchedReservationDoesNotConsumeTheLastCheck() = runTest {
+        for (used in listOf(0, 2)) {
+            val row = old.copy(origin = "1.2.1", state = ResultState.Checking, checks = used)
+            val store = Store(AccountData(1, attempts = listOf(row)))
+            val library = Library(backgroundScope, store) { fail() }
+            val engine = MockEngine { fail("dispatched") }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                assertFailsWith<ForumFailure> {
+                    api.recoverReading(PageKey.Read(topic)) {
+                        assertEquals(1, library.reserveChecks(listOf(row), 10).size)
+                        api.bindOwner(72)
+                    }
+                }
+                assertTrue(engine.requestHistory.isEmpty())
+                val restarted = Json.decodeFromString<AccountData>(Json.encodeToString(store.records)).recoverInterrupted()
+                assertEquals(row, restarted.attempts.single())
+            }
+        }
+    }
+
+    @Test fun roundThreeUnmarkedFavoriteCategoriesNeedDisjointCompleteMembership() = runTest {
+        for (destination in listOf(5L, 0L)) {
+            val draft = Draft(Target(Operation.Move, topic = topic), category = destination.toString())
+            val row = Attempt("move", draft.target, origin = "1.2.1", digest = draft.intentDigest(Extras(), "move"), state = ResultState.Checking)
+            val store = Store(AccountData(1, attempts = listOf(row)))
+            val library = Library(backgroundScope, store) { fail() }
+            val engine = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                assertEquals("/profile.php", req.url.encodedPath)
+                assertEquals("favor", req.url.parameters["action"])
+                val category = req.url.parameters["type"]?.toLong()
+                val ids = listOf(2,3).filter { category == null || (it == 2) == (category == destination) }
+                val rows = ids.joinToString("") { """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$it&sf=abc'>星空</a></td>
+                    <td><input type=checkbox name='delid[]' value=$it></td></tr>""" }
+                respond(viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${ids.size} 篇</div><div class=k_fav_cate>
+                    <a class=k_fav_catea href='profile.php?action=favor&type=0'>默认</a><a class=k_fav_catea href='profile.php?action=favor&type=5'>摄影</a></div>
+                    <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>$rows</table>
+                    <input type=radio name=job value=change><select name=type><option value=0>默认</option><option value=5>摄影</option></select></form></div>""")
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+                val result = library.data.first { it.operations.singleOrNull()?.let { r -> r.state == ResultState.Satisfied || r.checks == 3 || r.nextAt > 0 && r.reason.contains("稍后") } == true }
+                assertEquals(ResultState.Satisfied, result.operations.single().state)
+                assertEquals(setOf(2L, 3L), result.confirmedBookmarks)
+                assertEquals(listOf(null, destination, 5L - destination), engine.requestHistory.map { it.url.parameters["type"]?.toLong() })
+            }
+        }
+    }
     @Test fun automaticCategoryReadsRejectOtherSelectorsAndExpiredLimits() = runTest {
         val engine = MockEngine { fail("no automatic dispatch") }
         ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->

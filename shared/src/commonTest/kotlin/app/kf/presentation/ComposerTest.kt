@@ -188,6 +188,123 @@ class ComposerTest {
     }
     private suspend fun Composer.ready() = state.first { it != null && !it.loading && !it.sending && it.restored }!!
 
+    @Test fun roundThreeEditsNeverConsumeTheOriginalReplyProof() = runTest {
+        val topic = TopicRef(2, "abc")
+        val edit = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(33), 2)
+        val store = Store()
+        val header = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>" +
+            "<div class=k_flr id=pid32><div class=k_flr_body>旧楼</div></div>"
+        val versions = listOf("山顶原来的文字", "第一次修正文字", "第二次修正文字", "山顶原来的文字")
+        var sent = 0
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> {
+                assertEquals("/post.php", req.url.encodedPath)
+                when (++sent) {
+                    2 -> respond("<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;sf=abc#pid33'>")
+                    4 -> respond(viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>编辑成功</div></div>")
+                    else -> throw IOException("lost")
+                }
+            }
+            req.url.encodedPath == "/post.php" -> respond(if (sent > 0) editExample.replace(versions.first(), versions[sent - 1])
+                else newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2"))
+            else -> {
+                assertEquals("/read.php", req.url.encodedPath)
+                respond(header + if (sent == 0) "" else """<div class=k_flr id=pid33><div class=k_flr_no data-no=2></div>
+                    <a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a><div class=k_flr_body>${versions[sent-1]}</div></div>""")
+            }
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            for ((index, body) in versions.withIndex()) {
+                store.records = Json.decodeFromString(Json.encodeToString(store.records))
+                val editor = backgroundScope.editor(store, api)
+                editor.open(if (index == 0) Target(Operation.Reply, 1, topic) else edit)
+                editor.edit(editor.ready().draft.copy(body = body, category = "2"))
+                editor.send(); editor.send()
+                editor.state.first { it == null || !it.sending }
+                assertEquals(index + 1, sent)
+                assertTrue(store.records.attempts.isEmpty(), "pending after version $index")
+                assertEquals(index + 1, store.records.historyOfActions.size)
+                assertEquals(listOf("2/33"), store.records.historyOfActions.mapNotNull { it.evidenceId })
+                assertEquals(if (index in 1..2) ResultState.Satisfied else ResultState.Completed, store.records.historyOfActions.first().state)
+            }
+        }
+    }
+
+    @Test fun roundThreeLostImagesCannotStealTheFirstVisiblePost() = runTest {
+        val topic = TopicRef(2, "abc")
+        val target = Target(Operation.Reply, 1, topic)
+        val draft = Draft(target, body = "补图", category = "2", files = 1)
+        val store = Store()
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val before = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>" +
+            "<div class=k_flr id=pid81><div class=k_flr_body>旧楼</div></div>"
+        fun post(id: Int) = """<div class=k_flr id=pid$id><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>补图<img data-aid=$id src='attachment/$id.png'></div></div>"""
+        var sent = 0
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> { sent++; throw IOException("lost") }
+            req.url.encodedPath == "/post.php" -> respond(form)
+            else -> respond(if (sent == 2) before + post(82) else before)
+        } }
+        fun extras(n: Int) = Extras(uploads = listOf(Upload("png", byteArrayOf(n.toByte()))))
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            for (index in 1..2) {
+                val library = Library(backgroundScope, store) { fail() }
+                api.recoveryRows = { library.data.value.attempts.filter { it.state == ResultState.Checking } }
+                val editor = Composer(backgroundScope, library, ForumRepository(backgroundScope, store, { fail() }), api, { fail() }, { fail() })
+                editor.open(target); editor.ready(); editor.edit(draft, extras(index)); editor.send(); editor.send()
+                assertEquals(Receipt.Unknown, editor.state.first { it == null || !it.sending }?.receipt)
+                library.archive(store.records.attempts); library.awaitWrites(); editor.close()
+                store.records = Json.decodeFromString(Json.encodeToString(store.records))
+                assertTrue(store.records.historyOfActions.isEmpty())
+                assertTrue(store.records.attempts.single { it.blocks(draft, extras(index)) }.archived)
+            }
+            assertEquals(List(2) { listOf("GET/post.php", "GET/read.php", "POST/post.php", "GET/read.php") }.flatten(),
+                engine.requestHistory.map { it.method.value + it.url.encodedPath })
+            fun matches(rows: List<Attempt>, ids: List<Int>): List<Resolution> {
+                val html = before + ids.joinToString("") { post(it) }
+                return matchReading(rows, ForumParser.parse(PageKey.Read(topic), html) as ForumPage.Reading, 71, html)
+            }
+            val rows = store.records.attempts
+            val bound = rows.mapIndexed { i, row -> row.copy(replyCheck = row.replyCheck!!.copy(issued = listOf(82L + i))) }
+            for (ids in listOf(listOf(82), listOf(83), listOf(82,83), listOf(83,82))) {
+                assertTrue(matches(rows, ids).isEmpty())
+                assertEquals(ids.map { "2/$it" }.toSet(), matches(bound, ids).map { it.proof }.toSet())
+            }
+            assertEquals(ResultState.Partial, matches(rows.take(1), listOf(82)).single().state)
+        }
+    }
+
+    @Test fun roundThreeClaimPeriodMustSurviveRestartAndRequireFreshEligibility() = runTest {
+        fun page(day: String) = growthExample.replace("每日奖励", "每日奖励（领取周期：$day）")
+        val store = Store()
+        var day = "2026-12-26"
+        var writes = 0
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals("/kf_growup.php", req.url.encodedPath)
+            if (req.url.parameters["ok"] == null) respond(page(day)) else { writes++; respond("未知") }
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            fun target() = CommunityPages.parse(CommunityRoute(Section.Growth), page(day), 71).rows.flatMap { it.actions }.single { it.operation == Operation.Claim }
+            val first = backgroundScope.editor(store, api)
+            first.open(target()); first.ready(); first.send(true); first.ready()
+            assertEquals(1, writes)
+            store.records = Json.decodeFromString(Json.encodeToString(store.records))
+            assertTrue(store.records.riskFor(Draft(target()), Extras()))
+            day = "2026-12-27"
+            assertFalse(store.records.riskFor(Draft(target()), Extras()))
+            val next = backgroundScope.editor(store, api)
+            next.open(target()); next.ready(); day = "2026-12-28"; next.send(true)
+            assertIs<Receipt.Rejected>(next.ready().receipt)
+            assertEquals(1, writes)
+            assertEquals(ResultState.Unverifiable, store.records.attempts.single().state)
+        }
+    }
+
     @Test fun archivedUploadRejectsIdenticalReselectionButSendsDifferentBytesExactlyOnce() = runTest {
         val topic = TopicRef(2, "abc")
         val target = Target(Operation.Reply, 1, topic)
