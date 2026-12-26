@@ -33,6 +33,7 @@ kotlin {
             implementation(libs.coroutines.core)
             implementation(libs.json)
             implementation(libs.ktor.core)
+            implementation(libs.okio)
             implementation(libs.ksoup)
             implementation(libs.sqlite)
             implementation(libs.coil.compose)

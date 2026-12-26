@@ -35,7 +35,7 @@ def validate(apk):
     info = run(TOOLS / 'aapt2', 'dump', 'badging', apk)
     count = ((ROOT / 'version-code.txt').read_text().strip() if not (ROOT / '.git').exists()
              else run('git', 'rev-list', '--count', 'HEAD'))
-    if (int(count) <= 134 or f"package: name='{PACKAGE}' versionCode='{count}' versionName='1.2.0'" not in info
+    if (int(count) <= 168 or f"package: name='{PACKAGE}' versionCode='{count}' versionName='1.2.1'" not in info
             or 'application-debuggable' in info or "minSdkVersion:'26'" not in info):
         raise ValueError('Invalid Release metadata')
     with zipfile.ZipFile(apk) as z:
@@ -146,7 +146,7 @@ def smoke(args):
             if label == 'release':
                 validate(signed)
                 if args.keep_test_apk:
-                    shutil.copyfile(signed, args.out / f'KF-Mobile-1.2.0-{count}-test.apk')
+                    shutil.copyfile(signed, args.out / f'KF-Mobile-1.2.1-{count}-test.apk')
             if 'Success' not in adb('install', '-r', signed):
                 raise ValueError('Installation failed')
             if label == 'seed':
