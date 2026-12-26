@@ -86,8 +86,8 @@ internal class Reader(
                     if (frame === current.panel) frame.load()
                 }
             }
-        } else if (target.operation == Operation.Claim) {
-            current.panel?.claimed()
+        } else if (target.operation == Operation.Claim || target.operation == Operation.Equip) {
+            current.panel?.activityCompleted(target)
         } else if (target.operation in setOf(Operation.Move, Operation.Folder, Operation.Favorite, Operation.Unfavorite)) {
             favoriteSync.refresh()
         } else if (current.panel?.route?.section in setOf(Section.Member, Section.Banned)) {

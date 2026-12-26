@@ -4,11 +4,25 @@ import app.kf.domain.Draft
 import app.kf.domain.Operation
 import app.kf.domain.Target
 import com.fleeksoft.ksoup.nodes.Document
+import io.ktor.client.request.forms.FormDataContent
+
+private val equipped = Regex("""装备完毕\s*<br\s*/?>\s*请刷新""", RegexOption.IGNORE_CASE)
 
 /** Created inside the serial dispatch, never reconstructed from action history. */
 internal class DirectContext(val owner: Long, val draft: Draft, val form: Prepared, val request: Submission) {
     fun matches(op: Operation, uid: Long) = owner == uid && draft.target.operation == op &&
         draft.target == form.defaults.draft.target && form.source == WriteForms.source(draft.target)
+
+    // R2-045 is an AJAX fragment without an owner menu or an echoed item ID.
+    fun equip(html: String): Boolean {
+        val item = draft.target.item?.takeIf { it > 0 } ?: return false
+        if (draft.target != Target(Operation.Equip, item = item) || request.address != ROOT + "kf_fw_ig_mybpdt.php" ||
+            !equipped.matches(html.trim())) return false
+        val fields = (request.body as? FormDataContent)?.formData ?: return false
+        return fields.names() == setOf("do", "id", "safeid") && fields.getAll("do") == listOf("4") &&
+            fields.getAll("id") == listOf(item.toString()) &&
+            fields.getAll("safeid")?.singleOrNull()?.matches(Regex("[A-Za-z0-9_-]{1,128}")) == true
+    }
 
     fun claim(doc: Document, html: String): Boolean {
         if (draft.target != Target(Operation.Claim) || request.body != null || !form.defaults.notice.startsWith("你可以领取") ||

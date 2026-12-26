@@ -227,6 +227,7 @@ internal class Library(
                 Receipt.Unknown -> if (attempt.canRead()) "等待只读复查" else attempt.missingReason()
                 Receipt.Confirmed -> when {
                     attempt.target.operation == Operation.Claim -> "论坛确认领取成功，下一次请明天再查看"
+                    attempt.target.operation == Operation.Equip -> "论坛返回装备完毕，请刷新背包查看当前属性"
                     state == ResultState.Satisfied -> "本楼已可读，不能据此推断扣款"
                     else -> "已取得业务回执或唯一匹配结果"
                 }

@@ -93,6 +93,11 @@ internal class OfflineForum : AutoCloseable {
             }
             if (community && request.url.encodedPath != "/login.php" && request.method == HttpMethod.Post) {
                 submissions.incrementAndGet()
+                if (request.url.encodedPath == "/kf_fw_ig_mybpdt.php") {
+                    val fields = (request.body as io.ktor.client.request.forms.FormDataContent).formData
+                    check(fields["do"] == "4" && fields["id"] == "105")
+                    return@MockEngine respond("装备完毕<br>请刷新")
+                }
                 if (request.url.encodedPath == "/message.php") {
                     val fields = parseQueryString((request.body as io.ktor.client.request.forms.FormDataContent).bytes().decodeToString())
                     if (fields["action"] == "write") copyChoices += fields["ifsave"] != null

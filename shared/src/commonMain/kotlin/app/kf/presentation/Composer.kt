@@ -362,7 +362,8 @@ internal class Composer(
                     else -> "论坛已受理私信，暂时无法确认送达"
                 }
                 if (target.operation == Operation.Claim) feedback.value = "领取成功，明天再来"
-                if (target.operation == Operation.Buy || target.operation.writing || form.verifiedPost != null || target.operation == Operation.Claim) close()
+                if (target.operation == Operation.Equip) feedback.value = "装备完毕，请刷新背包查看当前属性"
+                if (target.operation in setOf(Operation.Buy, Operation.Claim, Operation.Equip) || target.operation.writing || form.verifiedPost != null) close()
                 val status = form.partial ?: when {
                     target.operation == Operation.Mail || outcome == Receipt.Moderated -> feedback.value
                     target.operation == Operation.Buy -> "本楼已解锁"

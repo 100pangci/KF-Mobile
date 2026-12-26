@@ -35,6 +35,27 @@ class CommunityDeviceTest {
         reader.navigation.value.panel?.let { it.route.section == section && it.state.value.page != null } == true
     }
 
+    @Test fun equipmentReceiptRemovesBothStaleControlsAndPersists() {
+        val reader = open()
+        ui.runOnIdle { reader.show(CommunityRoute(Section.Inventory)) }
+        panel(reader, Section.Inventory)
+        ui.onNodeWithText("装备").performScrollTo().performClick()
+        editor(reader)
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, forum.submissions.get())
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("确认提交").performClick()
+        ui.waitUntil(15_000) { reader.composer.state.value == null }
+        ui.onNodeWithText("装备").assertDoesNotExist()
+        ui.onNodeWithText("熔炼").assertDoesNotExist()
+        ui.onNodeWithText("打开盒子").assertExists()
+        assertEquals(1, forum.submissions.get())
+        val saved = runBlocking { app.kf.data.AccountRecords(forum.files, forum.files.accountSlot(71)).read() }
+        assertEquals(ResultState.Completed, saved.operations.single().state)
+        assertContains(saved.operations.single().reason.orEmpty(), "装备完毕")
+    }
+
     @Test fun claimRequiresConsentAndReplacesTheActionInTheVisiblePanel() {
         val reader = open()
         ui.runOnIdle { reader.show(CommunityRoute(Section.Growth)) }

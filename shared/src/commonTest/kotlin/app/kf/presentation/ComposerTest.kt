@@ -16,6 +16,50 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
+    @Test fun onlyTheDispatchedGearAcceptsTheCompleteRefreshFragment() = runTest {
+        val equip = Target(Operation.Equip, item = 105)
+        val notice = "装备完毕<br>请刷新"
+        assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Equip, notice, 71))
+        for ((action, html) in listOf(equip to notice, equip to "装备完毕<br />请刷新\n",
+            Target(Operation.Smelt, item = 105) to notice, Target(Operation.OpenBox, item = 1) to notice,
+            equip to "装备完毕", equip to "操作完成", equip to "no", equip to "", equip to "装备完毕<br>请刷",
+            equip to "<blockquote>$notice</blockquote>", equip to "$notice 失败", equip to "$notice$notice",
+            equip to "<script></script>$notice", equip to "装备完毕<br hidden>请刷新", equip to "权限不足")) {
+            val store = Store()
+            val engine = MockEngine { req ->
+                if (req.method == HttpMethod.Post) {
+                    assertEquals("/kf_fw_ig_mybpdt.php", req.url.encodedPath)
+                    val args = parseQueryString((req.body as io.ktor.client.request.forms.FormDataContent).bytes().decodeToString())
+                    assertEquals(action.item.toString(), args["id"])
+                    assertEquals(when (action.operation) { Operation.Equip -> "4"; Operation.Smelt -> "5"; else -> "3" }, args["do"])
+                    respond(html)
+                } else {
+                    assertEquals("/kf_fw_ig_mybp.php", req.url.encodedPath)
+                    respond(inventoryExample)
+                }
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val editor = backgroundScope.editor(store, api)
+                editor.open(action); editor.ready()
+                repeat(2) { editor.send(accepted = true) }
+                editor.state.first { it == null || !it.sending }
+                val row = Json.decodeFromString<AccountData>(Json.encodeToString(store.records)).operations.single()
+                val expected = when {
+                    action == equip && html in listOf(notice, "装备完毕<br />请刷新\n") -> ResultState.Completed
+                    html == "权限不足" -> ResultState.Rejected
+                    else -> ResultState.Unverifiable
+                }
+                assertEquals(expected, row.state)
+                if (expected == ResultState.Completed) {
+                    assertNull(editor.state.value)
+                    assertContains(row.reason.orEmpty(), "装备完毕")
+                    assertTrue(store.records.attempts.isEmpty())
+                } else if (expected == ResultState.Unverifiable) assertTrue(store.records.riskFor(Draft(action), Extras()))
+                assertEquals(listOf(HttpMethod.Get, HttpMethod.Get, HttpMethod.Post), engine.requestHistory.map { it.method })
+            }
+        }
+    }
     @Test fun onlyTheBoundClaimCanUseTheStandaloneRewardNotice() = runTest {
         // R2-007 structure, destinations and affirmative clause. Timing, style and last two characters are synthetic.
         val notice = """<html><head><meta http-equiv=refresh content='2;url=kf_growup.php'></head><body><center><div>提示信息<br><span style='color:red'>领取成功，请明天再来</span><br><a href='kf_growup.php'>如果您的浏览器没有自动跳转,请点击这里</a></div></center></body></html>"""

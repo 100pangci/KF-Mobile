@@ -442,6 +442,7 @@ internal object WriteForms {
         // Both links and the entire visible template must agree. Never follow the inbox link.
         if (op == Mail && doc.standaloneNotice("message.php?action=receivebox", "1") == "操作完成") return Receipt.Accepted
         if (op == Claim && direct?.matches(op, uid) == true && direct.claim(doc, html)) return Receipt.Confirmed
+        if (op == Equip && direct?.matches(op, uid) == true && direct.equip(html)) return Receipt.Confirmed
         if (op.post) {
             // Present but malformed or contradictory destinations must not fall back to the thread tail.
             for (refresh in doc.select("meta[http-equiv]").filter { it.attr("http-equiv").equals("refresh", true) }) {
