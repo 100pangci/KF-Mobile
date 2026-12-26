@@ -12,6 +12,18 @@ internal val gamePaths = mapOf(Game to "kf_fw_ig_index.php", Inventory to "kf_fw
     Auras to "kf_fw_ig_halo.php", GameRank to "kf_fw_ig_pklist.php", Shop to "kf_fw_ig_shop.php")
 private val safe = Regex("[A-Za-z0-9_-]{1,128}")
 private val colorStyle = Regex("""color:#([0-9a-fA-F]{6});font-size:18px;""")
+private val swatch = Regex("""background-color\s*:\s*#([0-9a-fA-F]{6})""", RegexOption.IGNORE_CASE)
+
+private fun Element.rewardColor(): String? {
+    val ink = colorStyle.matchEntire(attr("style"))?.groupValues?.get(1) ?: return null
+    val cell = parent()?.takeIf { it.tagName() == "td" && !it.invisible() } ?: return null
+    val style = cell.attr("style").trim()
+    // The current site prints all twenty link labels in white on colored cells.
+    if (style.isEmpty()) return ink.takeUnless { it.equals("ffffff", true) }
+    val declarations = style.split(';').map(String::trim).filter(String::isNotEmpty)
+    val background = declarations.singleOrNull { it.startsWith("background", true) } ?: return null
+    return swatch.matchEntire(background)?.groupValues?.get(1)
+}
 private val pointNames = mapOf("s1" to "力量", "s2" to "体质", "d1" to "敏捷", "d2" to "灵活",
     "i1" to "智力", "i2" to "意志", "p" to "耐力", "l" to "幸运")
 private val pointChanges = Regex("""当前修改配点可用\[([0-9]+)]次""")
@@ -29,7 +41,7 @@ private fun Document.rewardLinks() = select(".dcol table a[href]").mapNotNull { 
     val target = when (url.parameters["ok"]) {
         "3" -> Target(Claim).takeIf { url.only("ok", "safeid") && link.text().startsWith("你可以领取") && "KFB" in link.text() }
         "2" -> Target(NameColor, item = url.number("color")).takeIf {
-            url.only("ok", "safeid", "color") && it.item in 1L..20L && link.text() == "选择该颜色" && colorStyle.matches(link.attr("style"))
+            url.only("ok", "safeid", "color") && it.item in 1L..20L && link.text() == "选择该颜色" && link.rewardColor() != null
         }
         else -> null
     } ?: return@mapNotNull null
@@ -43,7 +55,7 @@ internal fun growthPage(doc: Document): CommunityPage {
     for ((target, link) in doc.rewardLinks()) {
         if (target.operation == Claim) rows.add(0, Entry(link.text().removeSuffix("请点击这里").trimEnd(), actions = listOf(target)))
         else {
-            val color = colorStyle.matchEntire(link.attr("style"))!!.groupValues[1]
+            val color = link.rewardColor() ?: continue
             rows.add(Entry("颜色 ${target.item} · #$color", actions = listOf(target), color = color.toInt(16)))
         }
     }
@@ -183,7 +195,7 @@ internal fun prepareActivity(doc: Document, target: Target, source: String): Pre
     if (op.activity == Growth) {
         val (_, link, address) = doc.rewardLinks().singleOrNull { it.first == target } ?: malformed()
         val notice = if (op == Claim) link.text() else {
-            val color = colorStyle.matchEntire(link.attr("style"))?.groupValues?.get(1) ?: malformed()
+            val color = link.rewardColor() ?: malformed()
             "等级颜色 ${target.item} · #$color\n" + (link.closest("table")?.selectFirst("tr")?.text() ?: malformed())
         }
         return Prepared(EditorDefaults(Draft(target), notice = notice), source, address.toString(), emptyMap(), getAction = true)
