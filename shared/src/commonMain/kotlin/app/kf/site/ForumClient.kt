@@ -2,6 +2,8 @@ package app.kf.site
 
 import app.kf.data.Evidence
 import app.kf.data.Attempt
+import app.kf.data.ResultState
+import app.kf.data.moveDigest
 import app.kf.data.evidence
 import app.kf.domain.ForumFailure
 import app.kf.domain.ForumPage
@@ -365,14 +367,21 @@ internal class ForumClient(
         val topic = draft.target.topic?.id ?: throw ForumFailure(Problem.FormChanged)
         val to = draft.category.toLongOrNull() ?: throw ForumFailure(Problem.FormChanged)
         if (!all.complete || topic !in all.topicIds) throw ForumFailure(Problem.FormChanged)
-        val binding = all.singleMoveBinding(uid, salt, topic, to) ?: return null
+        if (all.topicIds.size != 1 || all.categoryChoices.size !in 2..7) return null
+        // A previously verified destination only chooses a prospective source. Check both
+        // live pages before the write, without searching through all of the user's folders.
+        val previous = publicationRows().firstOrNull { it.target.operation == Operation.Move &&
+            it.target.topic?.id == topic && it.state == ResultState.Satisfied }
+        val from = previous?.let { prior -> all.categoryChoices.keys.singleOrNull { id ->
+            id != to && moveDigest(prior.id, id, all.categoryChoices.getValue(id)) == prior.digest
+        } } ?: if (to != 0L) 0L else all.categoryChoices.keys.singleOrNull { it != to } ?: return null
+        val binding = all.singleMoveBinding(uid, salt, topic, to, from) ?: return null
         suspend fun category(id: Long): CommunityPage {
             val route = CommunityRoute(Section.Favorites, id = id)
             val page = request(route.address(), automatic = true) { CommunityPages.parse(route, it, uid) }
             if (page.categoryPage != id || page.categoryChoices != all.categoryChoices) throw ForumFailure(Problem.FormChanged)
             return page
         }
-        val from = if (to != 0L) 0L else all.categoryChoices.keys.single { it != to }
         if (category(to).rows.isNotEmpty()) throw ForumFailure(Problem.FormChanged)
         if (category(from).topicIds != setOf(topic)) {
             if (all.categoryChoices.size > 2) return null
@@ -710,7 +719,7 @@ internal class ForumClient(
                                 prepared.attemptId.orEmpty(), target.topic?.id ?: return false, category)) return false
                         if (all.tabs.singleOrNull { it.second.id == category }?.first != prepared.defaults.categories[draft.category]) return false
                         val prior = prepared.moveBefore
-                        if (prior != null && prior != all.singleMoveBinding(uid, prepared.attemptId.orEmpty(), target.topic?.id ?: return false, category)) return false
+                        if (prior != null && !all.matchesMoveBinding(prior, uid, prepared.attemptId.orEmpty(), target.topic?.id ?: return false, category)) return false
                         if (!all.verifyCategory(category, favorites, prior != null) { id -> communityPage(CommunityRoute(Section.Favorites, id = id)) }) return false
                         prepared.verifiedFavorites = all
                         true

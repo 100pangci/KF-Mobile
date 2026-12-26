@@ -8,12 +8,18 @@ import okio.ByteString.Companion.encodeUtf8
 internal val CommunityPage.topicIds get() = rows.mapNotNull { it.topic?.ref?.id }.toSet()
 
 // Save this binding only after observing the inverse partition before submission.
-internal fun CommunityPage.singleMoveBinding(owner: Long, salt: String, topic: Long, destination: Long): String? {
+internal fun CommunityPage.singleMoveBinding(owner: Long, salt: String, topic: Long, destination: Long,
+                                            source: Long? = categoryChoices.keys.singleOrNull { it != destination }): String? {
     if (!complete || topicIds != setOf(topic) || categoryChoices.size !in 2..7 || 0L !in categoryChoices) return null
-    val source = if (destination != 0L) 0L else categoryChoices.keys.singleOrNull { it != destination } ?: return null
+    if (source == null || source == destination || source !in categoryChoices) return null
     val label = categoryChoices[destination] ?: return null
     return moveDigest(moveDigest("$salt/$owner/$topic", source, categoryChoices.getValue(source)), destination, label)
 }
+
+internal fun CommunityPage.matchesMoveBinding(binding: String, owner: Long, salt: String, topic: Long, destination: Long) =
+    categoryChoices.size in 2..7 && categoryChoices.keys.any { source ->
+        binding == singleMoveBinding(owner, salt, topic, destination, source)
+    }
 
 internal fun CommunityPage.inventoryBinding(owner: Long, salt: String, topic: Long, destination: Long): String? {
     if (!complete || topic !in topicIds || destination !in categoryChoices || 0L !in categoryChoices) return null

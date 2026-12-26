@@ -13,7 +13,7 @@ import app.kf.site.verifyCategory
 import app.kf.site.continuePartition
 import app.kf.site.inventoryBinding
 import app.kf.site.topicIds
-import app.kf.site.singleMoveBinding
+import app.kf.site.matchesMoveBinding
 import app.kf.site.faceIds
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -104,7 +104,7 @@ internal class OperationRecovery(
             if (row.moveInventory != null && inventory != row.moveInventory) { conflict(); continue }
             val page = read(category) ?: return
             val prior = row.moveBefore
-            if (prior != null && prior != all.singleMoveBinding(uid, row.id, topic, category)) continue
+            if (prior != null && !all.matchesMoveBinding(prior, uid, row.id, topic, category)) continue
             if (topic !in page.topicIds) {
                 if (row.partition != null) conflict()
                 continue

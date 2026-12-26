@@ -280,6 +280,45 @@ class OperationRecoveryTest {
         assertEquals(listOf(null, 1L, 0L, 2L, null, 1L, 2L, 3L), calls)
     }
 
+    @Test fun roundFourSingleTopicCanReturnToDefaultAfterVerifiedMoveAcrossSixTabs() = runTest {
+        val target = Target(Operation.Move, topic = topic)
+        val earlier = Attempt("prior", target, origin = "1.2.1", state = ResultState.Satisfied, digest = moveDigest("prior", 1, "类1"))
+        val calls = mutableListOf<Long?>()
+        var writes = 0
+        val engine = MockEngine { req ->
+            if (req.method == HttpMethod.Post) {
+                writes++
+                respond("操作完成")
+            } else {
+                val id = req.url.parameters["type"]?.toLong()
+                calls += id
+                respond(favoritePage(6, if (id == null) null else if (id == (1 - writes).toLong()) 1 else 4, listOf(2)))
+            }
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            api.publicationRows = { listOf(earlier) }
+            val form = api.prepare(target).apply { attemptId = "back" }
+            assertEquals(Receipt.Unknown, api.submit(form, Draft(target, category = "0"), Extras()))
+            assertNotNull(form.moveBefore)
+            assertEquals(listOf(null, null, 0L, 1L, 0L, null), calls)
+            assertEquals(1, writes)
+            val row = Attempt("back", target, origin = "1.2.1", digest = moveDigest("back", 0, "类0"),
+                state = ResultState.Checking, moveBefore = form.moveBefore, moveInventory = form.moveBinding)
+            val store = Store(AccountData(1, attempts = listOf(row), historyOfActions = listOf(earlier)))
+            val library = Library(backgroundScope, store) { fail() }
+            val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+            ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { worker ->
+                worker.bindOwner(71)
+                OperationRecovery(backgroundScope, library, worker, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+                val done = library.data.first { it.operations.size == 2 && it.attempts.all { a -> a.archived } }
+                assertEquals(ResultState.Satisfied, done.operations.single { it.id == "back" }.state)
+                assertEquals(listOf(null, 0L, 1L, 2L, null, 0L, 3L, 4L, null, 0L, 5L), calls.drop(6))
+                assertEquals(1, writes)
+            }
+        }
+    }
+
     @Test fun maskedAndUnboundRoundTwoFragmentsRemainUnknown() {
         val fragments = mapOf(
             Operation.Claim to "领取成功，请明天??",
