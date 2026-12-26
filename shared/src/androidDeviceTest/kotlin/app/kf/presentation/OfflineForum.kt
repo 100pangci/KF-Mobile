@@ -60,6 +60,7 @@ internal class OfflineForum : AutoCloseable {
     @Volatile var favoriteFixture: ((String?) -> String)? = null
     @Volatile var growthFixture: String? = null
     @Volatile var loseReply = false
+    @Volatile var postReceipt: String? = null
     @Volatile var onMessage: suspend () -> Unit = {}
     var model = newModel()
         private set
@@ -97,6 +98,7 @@ internal class OfflineForum : AutoCloseable {
             if (community && request.url.encodedPath != "/login.php" && request.method == HttpMethod.Post) {
                 submissions.incrementAndGet()
                 if (loseReply && request.url.encodedPath == "/post.php") throw kotlinx.io.IOException("lost")
+                if (request.url.encodedPath == "/post.php") postReceipt?.let { return@MockEngine respond(it) }
                 if (request.url.encodedPath == "/kf_fw_ig_mybpdt.php") {
                     val fields = (request.body as io.ktor.client.request.forms.FormDataContent).formData
                     check(fields["do"] == "4" && fields["id"] == "105")

@@ -10,6 +10,39 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class RichReplyTest {
+    @Test fun sameTopicAnchorWithoutLocatorUsesOnlyTheAuthenticatedOriginalRoute() = runTest {
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val old = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>" +
+            "<div class=k_flr id=pid81><div class=k_flr_body>旧楼</div></div>"
+        val addition = """<div class=k_flr id=pid82><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>山间的雾散了</div></div>"""
+        for (path in listOf("read.php?tid=2#a", "read.php?tid=2&amp;page=1#pid82", "read.php?tid=2&amp;action=delete#a",
+            "read.php?tid=2&amp;tid=2#a", "read.php?tid=2&amp;sf=#a", "read.php?tid=4#a", "https://example.org/read.php?tid=2#a")) {
+            val valid = path in setOf("read.php?tid=2#a", "read.php?tid=2&amp;page=1#pid82")
+            var sent = 0
+            var reads = 0
+            val engine = MockEngine { req -> when {
+                req.method == HttpMethod.Post -> { sent++; respond("<meta http-equiv=refresh content='0;url=$path'>") }
+                req.url.encodedPath == "/post.php" -> respond(form)
+                else -> {
+                    assertEquals("/read.php", req.url.encodedPath)
+                    assertEquals("abc", req.url.parameters["sf"])
+                    assertEquals("2", req.url.parameters["tid"])
+                    reads++; respond(old + if (sent == 1) addition else "")
+                }
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val ready = api.prepare(target)
+                val result = api.submit(ready, Draft(target, body = "山间的雾散了", category = "2"), Extras())
+                assertEquals(if (valid) Receipt.Confirmed else Receipt.Unknown, result, path)
+                assertEquals(if (valid) PostId.Reply(82) else null, ready.verifiedPost?.post)
+                assertEquals(if (valid) 2 else 1, reads)
+                assertEquals(1, sent)
+            }
+        }
+    }
+
     private val topic = TopicRef(2, "abc")
     private val target = Target(Operation.Reply, 1, topic)
     private fun render(html: String) = Post(1, null, null, bodyBlocks(Ksoup.parse("<div class=k_flr_body>$html</div>").selectFirst(".k_flr_body")!!))

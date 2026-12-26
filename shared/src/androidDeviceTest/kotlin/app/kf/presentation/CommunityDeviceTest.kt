@@ -18,6 +18,32 @@ import org.junit.Rule
 import kotlin.test.*
 
 class CommunityDeviceTest {
+    @Test fun conflictingReceiptReturnsToTheTopicWithoutASecondGesture() {
+        forum.customPage = { _, _ -> app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+            <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山间小路</div></div>""" }
+        forum.postReceipt = "<meta http-equiv=refresh content='0;url=read.php?tid=9&amp;sf=abc#a'>"
+        val reader = open()
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        val session = reader.journey.session
+        ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
+        ui.onNodeWithText("正文").performTextInput("山间的雾散了")
+        ui.onNodeWithText("发送").performClick()
+        ui.waitUntil(15_000) { reader.composer.state.value == null }
+        ui.onNodeWithText("山间小路").assertIsDisplayed()
+        ui.onNodeWithContentDescription("快捷回复").assertIsDisplayed()
+        ui.onNodeWithText("无法确认", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("另写一篇").assertDoesNotExist()
+        assertSame(session, reader.journey.session)
+        val row = reader.library.data.value.attempts.single()
+        assertEquals(ResultState.Unverifiable, row.state)
+        assertEquals("山间的雾散了", row.creation?.body)
+        assertTrue(row.blocks(requireNotNull(row.creation)))
+        assertEquals(1, forum.submissions.get())
+        assertEquals(2, forum.readRequests.size)
+    }
+
     @Test fun twoLostUploadsCannotBothClaimTheOnlyVisibleImage() {
         val first = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>

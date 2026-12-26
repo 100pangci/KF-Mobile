@@ -188,6 +188,48 @@ class ComposerTest {
     }
     private suspend fun Composer.ready() = state.first { it != null && !it.loading && !it.sending && it.restored }!!
 
+    @Test fun uncertainReplyReturnsToReadingAndNeverReopensTheSentDraft() = runTest {
+        val target = Target(Operation.Reply, 1, TopicRef(2, "abc"))
+        val draft = Draft(target, body = "山间的雾散了", category = "2")
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val before = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>" +
+            "<div class=k_flr id=pid22><div class=k_flr_body>旧楼</div></div>"
+        for (conflict in listOf(true, false)) {
+            val store = Store()
+            var writes = 0
+            val engine = MockEngine { req -> when {
+                req.method == HttpMethod.Post -> {
+                    writes++
+                    if (!conflict) throw IOException("lost")
+                    respond("<meta http-equiv=refresh content='0;url=read.php?tid=3&amp;sf=abc#a'>")
+                }
+                req.url.encodedPath == "/post.php" -> respond(form)
+                else -> { assertEquals("2", req.url.parameters["tid"]); respond(before) }
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val editor = backgroundScope.editor(store, api)
+                editor.open(target); editor.ready(); editor.edit(draft); editor.send(); editor.send()
+                assertNull(editor.state.first { it == null || !it.sending })
+                assertNull(editor.message.value)
+                assertEquals(if (conflict) 3 else 4, engine.requestHistory.size)
+                store.records = Json.decodeFromString(Json.encodeToString(store.records))
+                val pending = store.records.attempts.single()
+                assertEquals(if (conflict) ResultState.Unverifiable else ResultState.Checking, pending.state)
+                assertEquals(draft, pending.creation)
+                assertTrue(pending.blocks(draft))
+                val restarted = backgroundScope.editor(store, api)
+                restarted.open(target)
+                val fresh = restarted.ready()
+                assertFalse(fresh.draft.pending)
+                assertTrue(fresh.draft.body.isBlank())
+                restarted.edit(draft); restarted.send()
+                assertEquals(1, writes)
+                assertEquals(pending, store.records.attempts.single())
+            }
+        }
+    }
+
     @Test fun roundThreeEditsNeverConsumeTheOriginalReplyProof() = runTest {
         val topic = TopicRef(2, "abc")
         val edit = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(33), 2)
