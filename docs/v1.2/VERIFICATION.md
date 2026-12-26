@@ -2,6 +2,14 @@
 
 开发分支 `dev/v1.2`，基于 v1.1.0 `1b07d07`。使用 KMP、Compose Multiplatform 和原生阅读器，Android 包名 `app.kf.mobile`，最低 API 26，保留 arm64-v8a、armeabi-v7a、x86、x86_64 及 R8 和资源裁剪。`versionCode` 取完整 Git 历史计数，必须大于 134。无 Git 的源码包从归档中的 `version-code.txt` 读取同一个数。PR 检查可能构建 GitHub 临时合并提交，其计数和摘要与分支头不同。
 
+## 发布版本
+
+[Android v1.2.0](https://github.com/100pangci/KF-Mobile/releases/tag/v1.2.0) 的版本号为 168，使用 [PR #4](https://github.com/100pangci/KF-Mobile/pull/4) 合入的应用代码。合并后只更新了文档和测量记录。正式版与 v1.1.0 沿用相同的签名身份。正式包、对应源码、公开证书和校验表见发布页。
+
+合并前的 `b5f85d0` 版本号为 166。[Android 检查](https://github.com/100pangci/KF-Mobile/actions/runs/51789164120)使用同一源码树的临时合并提交，版本号为 167。主机 169 项和 API 36 设备 253 项通过，未记录应用 ANR。另在 API 26 通过三组 GIF 多帧测试。[Apple 模拟器](https://github.com/100pangci/KF-Mobile/actions/runs/51789160253)通过 167 项共享测试。跨端用例有重叠，目前没有 iOS 应用宿主。
+
+166 的优化 APK 使用临时签名，先安装无联网权限的虚构数据样本 4，再依次覆盖到 134 和 166。两版各冷启动两次，均从收藏打开同一篇缓存正文。另在空白数据盘全新安装 166，两次冷启动都显示登录页。未在正式安装或用户数据上执行覆盖测试。实站验证使用较早的 145、155 和 159，范围见[逐项记录](SITE.md)。
+
 ## 旧行为和修复后的检查
 
 |场景|旧行为或失败记录|判定依据|
@@ -41,7 +49,7 @@
 
 155 比同环境旧未签名包增加 23,620 字节，其中 23,446 字节来自 DEX。未签名 SHA-256 为 `37adce2edd14a108ea6c93c9fd36b41c9ca53f6813ecf6161b75bfa8fc0a62de`。独立 API 36 设备用同一临时签名先安装无网络权限的虚构数据样本 4，再覆盖 134、155。后两版各冷启动两次，均能从收藏打开原缓存正文。`am start -W` 分别为 765、698 ms 和 821、506 ms，仅为启动冒烟记录。另一台空设备首次测试受 Android System UI 无响应弹窗影响，恢复后两次均看到 155 登录界面。
 
-使用 [release_check.py](../../tools/release_check.py) 校验对齐、四种 SQLite 库、调试标记、包名、版本和诊断文件。归档按提交与未签名 APK 摘要命名，包含 mapping、usage、seeds、configuration、资源报告和摘要清单。用当前 mapping 构造混淆帧并经 SDK Retrace 还原应用方法。映射和签名密钥不放进 APK。测试密钥只在临时目录使用，不能升级已安装的正式版。未执行正式签名、发布或正式版真机覆盖安装。
+使用 [release_check.py](../../tools/release_check.py) 校验对齐、四种 SQLite 库、调试标记、包名、版本和诊断文件。归档按提交与未签名 APK 摘要命名，包含 mapping、usage、seeds、configuration、资源报告和摘要清单。用当前 mapping 构造混淆帧并经 SDK Retrace 还原应用方法。映射和签名密钥不放进 APK。测试密钥只在临时目录使用，不能升级已安装的正式版。正式签名由独立的 [Signed Android APK 工作流](../../.github/workflows/signed-apk.yml)完成。
 
 159（`9852990`）比旧未签名包增加 23,596 字节，未签名 SHA-256 为 `eea745f576a8592cff70b88c3934d25f6f68a6ba2e5fb95c3c5085b62d136f54`。新装后两次登录页启动为 1,164、743 ms。159 的 R8 合成栈还原到 `AccountData.copy`。PR 临时合并提交 `d59e95a` 的独立 Linux 构建为 160，CI 中完成了同签名覆盖升级和两次离线阅读。
 

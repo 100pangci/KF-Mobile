@@ -4,13 +4,13 @@
 
 绯月论坛的非官方原生客户端。使用 Kotlin Multiplatform、Compose Multiplatform 与 Material 3 Expressive，支持 Android 8.0 及以上。首页、版块、消息和我的分别保留浏览位置，支持连续阅读、图片手势、快捷回复与完整编辑。
 
-**[下载 Android v1.1.0](https://github.com/100pangci/KF-Mobile/releases/tag/v1.1.0)** · [安装与升级](#安装与升级) · [反馈问题](https://github.com/100pangci/KF-Mobile/issues)
+**[下载 Android v1.2.0](https://github.com/100pangci/KF-Mobile/releases/tag/v1.2.0)** · [安装与升级](#安装与升级) · [反馈问题](https://github.com/100pangci/KF-Mobile/issues)
 
 |首页|主题列表|阅读|深色模式|
 |---|---|---|---|
 |![首页](docs/screenshots/v4/home-resume.png)|![列表](docs/screenshots/v4/listing.png)|![阅读](docs/screenshots/v4/read.png)|![深色](docs/screenshots/v4/read-dark.png)|
 
-当前开发版为 **v1.2.0**，上方下载链接仍指向已发布的 v1.1.0。见[开发版变更和界面对照](docs/v1.2/README.md)、[验证记录](docs/v1.2/VERIFICATION.md)和[设计规范](docs/DESIGN.md)。以下截图仅使用独立 Android 测试宿主中的虚构数据。
+**v1.2.0** 减少了搜索和收藏的重复请求，支持从「我的」直接写信、稍后核对图文回复，以及在阅读页底部确认购买。见[版本变更和界面对照](docs/v1.2/README.md)、[验证记录](docs/v1.2/VERIFICATION.md)和[设计规范](docs/DESIGN.md)。以下截图仅使用独立 Android 测试宿主中的虚构数据。
 
 |论坛搜索|我的收藏|私信详情|付款面板|
 |---|---|---|---|
@@ -18,13 +18,13 @@
 
 ## 安装与升级
 
-在发布页下载以 `-release.apk` 结尾的安装包。`v1.1.0` 的包名为 `app.kf.mobile`，Android 版本号为 134。发布页同时提供对应的 MPL-2.0 源码 ZIP、公开签名证书 `signer.cer` 和 `SHA256SUMS.txt`。可用 `sha256sum -c SHA256SUMS.txt` 核对下载的三个文件。安装时无需导入证书。
+在发布页下载以 `-release.apk` 结尾的安装包。`v1.2.0` 的包名为 `app.kf.mobile`，Android 版本号为 168。发布页同时提供对应的 MPL-2.0 源码 ZIP、公开签名证书 `signer.cer` 和 `SHA256SUMS.txt`。可用 `sha256sum -c SHA256SUMS.txt` 核对下载的三个文件。安装时无需导入证书。
 
-- **已安装 v1.0.0 正式版时，直接覆盖升级即可。** 请先保留重要草稿，升级后不保证能直接降级。联网打开「我的收藏」后，旧版仅存在本机的项目可以逐条或一起合并到论坛。应用不会在后台自动上传旧收藏。
-- 本机或 CI 的 Debug 包与正式包签名不同，无法直接覆盖。**卸载会删除未合并的旧收藏、阅读历史、草稿等本机数据**。论坛收藏不受影响。遇到签名冲突请保留原安装，先在另一台设备试用。
+- **已安装 v1.0.0 或 v1.1.0 正式版时，直接覆盖升级即可。** 请先保留重要草稿，升级后不保证能直接降级。结果未确认的操作可在「我的 → 最近未完成的操作」中查看。联网打开「我的收藏」后，旧版仅存在本机的项目可以逐条或一起合并到论坛。应用不会在后台自动上传旧收藏。
+- Debug 包和临时签名的测试包与正式包签名不同，无法直接覆盖。**卸载会删除未合并的旧收藏、阅读历史、草稿等本机数据**。论坛收藏不受影响。遇到签名冲突请保留原安装，先在另一台设备试用。
 - 系统提示允许从当前来源安装时，请确认安装包来自本仓库。正式签名证书的 SHA-256 为 `2a95ed85036c682d0d86bcce6d14dedd5325b180796eb64a03341cf30b3f959b`。详见[签名核对](docs/PHASE_3A.md#android-正式签名)。
 
-**开发版测试包使用临时签名**，请在未安装正式版的独立设备上试用。交易前请核对楼层和费用。参阅[已发布版本说明](docs/v1.1/README.md)、[功能矩阵](docs/FEATURE_MATRIX.md)和[开发版实站范围](docs/v1.2/SITE.md)。反馈问题时请附 Android 版本和复现步骤，隐去账号、私信、凭据及带参数的网址。
+交易前请核对楼层和费用。参阅[版本说明](docs/v1.2/README.md)、[功能矩阵](docs/FEATURE_MATRIX.md)和[实站验证范围](docs/v1.2/SITE.md)。反馈问题时请附 Android 版本和复现步骤，隐去账号、私信、凭据及带参数的网址。
 
 ## 使用
 
@@ -110,6 +110,7 @@ macOS 或 Linux 可将 `.\gradlew.bat` 替换为 `sh gradlew`。生成的 APK �
 
 ## 维护入口
 
+- [v1.2.0 交付记录](docs/v1.2/README.md)汇总操作变化、实站范围、请求耗时、设备性能和升级验证。
 - [v1.1.0 交付记录](docs/v1.1/README.md)汇总交互、动图、实站核验、兼容性、性能和已知限制。
 - [实站调研](docs/SITE_RESEARCH.md) 记录页面证据与未确认行为。
 - [架构](docs/ARCHITECTURE.md) 说明站点边界、缓存和会话生命周期。

@@ -1,0 +1,128 @@
+{
+  "before": {
+    "emulator": true,
+    "model": "sdk_gphone64_x86_64",
+    "sdk": "36",
+    "size": "Physical size: 1080x2400",
+    "density": "Physical density: 420",
+    "refreshHz": "60.000004",
+    "batteryTenthsC": "250",
+    "thermalStatus": "0"
+  },
+  "after": {
+    "emulator": true,
+    "model": "sdk_gphone64_x86_64",
+    "sdk": "36",
+    "size": "Physical size: 1080x2400",
+    "density": "Physical density: 420",
+    "refreshHz": "60.000004",
+    "batteryTenthsC": "250",
+    "thermalStatus": "0"
+  },
+  "timing": {
+    "backToList": {
+      "iterations": 10,
+      "requests": 0,
+      "KFBackFirstMs": {
+        "p50": 32.59,
+        "p95": 43.75,
+        "p99": 47.82
+      },
+      "frames": 34,
+      "frameDurationCpuMs": {
+        "p50": 12.36,
+        "p95": 30.24,
+        "p99": 31.99
+      },
+      "frameOverrunMs": {
+        "p50": -1.88,
+        "p95": 15.16,
+        "p99": 17.02
+      },
+      "missed": 16,
+      "missedPercent": 47.06
+    },
+    "openTopic": {
+      "iterations": 10,
+      "requests": 0,
+      "KFOpenFirstMs": {
+        "p50": 31.6,
+        "p95": 33.91,
+        "p99": 34.26
+      },
+      "frames": 28,
+      "frameDurationCpuMs": {
+        "p50": 22.95,
+        "p95": 28.67,
+        "p99": 29.86
+      },
+      "frameOverrunMs": {
+        "p50": 11.21,
+        "p95": 14.2,
+        "p99": 17.41
+      },
+      "missed": 18,
+      "missedPercent": 64.29
+    },
+    "coldStart": {
+      "iterations": 10,
+      "requests": 0,
+      "timeToInitialDisplayMs": {
+        "p50": 1221.04,
+        "p95": 1351.12,
+        "p99": 1395.19
+      },
+      "timeToFullDisplayMs": {
+        "p50": 2003.36,
+        "p95": 2123.18,
+        "p99": 2158.47
+      }
+    },
+    "scrollTopic": {
+      "iterations": 10,
+      "requests": 0,
+      "frames": 2203,
+      "frameDurationCpuMs": {
+        "p50": 10.13,
+        "p95": 14.18,
+        "p99": 17.95
+      },
+      "frameOverrunMs": {
+        "p50": -4.89,
+        "p95": -0.48,
+        "p99": 3.73
+      },
+      "missed": 76,
+      "missedPercent": 3.45
+    }
+  },
+  "samples": [
+    "home pssKiB=104758 pages=0 requests=0",
+    "scroll0 pssKiB=100177 pages=1 requests=0",
+    "back0 pssKiB=98825 pages=0 requests=0",
+    "scroll1 pssKiB=100069 pages=1 requests=0",
+    "back1 pssKiB=98741 pages=0 requests=0",
+    "scroll2 pssKiB=100141 pages=1 requests=0",
+    "back2 pssKiB=98813 pages=0 requests=0",
+    "scroll3 pssKiB=100084 pages=1 requests=0",
+    "back3 pssKiB=98756 pages=0 requests=0",
+    "scroll4 pssKiB=100176 pages=1 requests=0",
+    "back4 pssKiB=98844 pages=0 requests=0",
+    "scroll5 pssKiB=100140 pages=1 requests=0",
+    "back5 pssKiB=99044 pages=0 requests=0",
+    "scroll6 pssKiB=100168 pages=1 requests=0",
+    "back6 pssKiB=98768 pages=0 requests=0",
+    "scroll7 pssKiB=100188 pages=1 requests=0",
+    "back7 pssKiB=98888 pages=0 requests=0",
+    "scroll8 pssKiB=100376 pages=1 requests=0",
+    "back8 pssKiB=98932 pages=0 requests=0",
+    "scroll9 pssKiB=100212 pages=1 requests=0",
+    "back9 pssKiB=98916 pages=0 requests=0",
+    "idle5s pssKiB=96952 pages=0 requests=0",
+    "idle30s pssKiB=96916 pages=0 requests=0"
+  ],
+  "peakSampleKiB": 104758,
+  "idleKiB": 96916,
+  "traces": 40,
+  "sha256": "d084c996951120cc90a7c0d2645394f66124acc569cee3c1afa4c37df976c632"
+}
