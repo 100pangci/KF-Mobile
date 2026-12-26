@@ -1,5 +1,7 @@
 package app.kf.site
 
+import app.kf.data.Evidence
+import app.kf.data.evidence
 import app.kf.domain.ForumFailure
 import app.kf.domain.ForumPage
 import app.kf.domain.PageKey
@@ -18,6 +20,7 @@ import app.kf.domain.PostId
 import app.kf.domain.PostLink
 import app.kf.domain.SearchCursor
 import app.kf.domain.ForumQuery
+import app.kf.domain.FaceProof
 import kotlin.time.TimeSource
 import kotlin.time.Duration.Companion.seconds
 import app.kf.domain.amountAtMost
@@ -73,13 +76,36 @@ internal class ForumClient(
         }
     }
     private val access = Queue(observe)
-    private suspend fun saveSession() = measure(RequestPhase.Persist) { persist(session.encode()) }
+    internal var persistLimits: (suspend (ReadLimits) -> Unit)? = null
+    private suspend fun saveSession() = measure(RequestPhase.Persist) { persist(session.encode(includeLimits = persistLimits == null)) }
     private var owner: Long? = null
     private class ResultLink(val query: ForumQuery, val address: String)
     private val searches = linkedMapOf<SearchCursor, ResultLink>()
     private var bookmark: Prepared? = null
     private val prices = linkedMapOf<Target, Prepared>()
     private var blockedUntil = TimeSource.Monotonic.markNow()
+    internal var recoveryRows: () -> List<app.kf.data.Attempt> = { emptyList() }
+    internal var observedReading: suspend (List<Resolution>) -> Unit = {}
+    internal val limits get() = session.limits
+    internal val now get() = session.now
+    internal val cooldown get() = limits.value.delayAt(now)
+    internal var limitsUnavailable = false
+    internal val automaticPaused get() = limitsUnavailable || limits.value.challenge || cooldown > 0
+
+    private suspend fun checkAutomatic(uid: Long?) {
+        currentCoroutineContext().ensureActive()
+        if (uid == null || uid != owner) throw ForumFailure(Problem.UnknownOwner)
+        if (automaticPaused) throw ForumFailure(Problem.Busy)
+    }
+
+    private suspend fun restrict(next: ReadLimits) {
+        if (next == limits.value) return
+        limits.value = next
+        // A storage failure must not replace the result of a mutation already dispatched.
+        if (owner != null) try {
+            persistLimits?.invoke(next) ?: saveSession()
+        } catch (_: Exception) { currentCoroutineContext().ensureActive() }
+    }
 
     /** Issue at most one query. A continuation is a capability for one result set, never a new POST. */
     suspend fun search(query: ForumQuery, cursor: SearchCursor? = null): CommunityPage = withContext(Dispatchers.Default) {
@@ -142,6 +168,7 @@ internal class ForumClient(
 
     fun bindOwner(uid: Long?) {
         if (owner != uid) {
+            if (owner != null) limits.value = ReadLimits()
             owner?.let { session.rememberSearch(it, null) }
             searches.clear()
             bookmark = null
@@ -161,9 +188,19 @@ internal class ForumClient(
         }
     }
 
-    private suspend fun faceTable(folder: String): Map<Int, String> =
-        icons?.takeIf { it.first == folder }?.second ?: request(ROOT + FACE_INDEX) { parseEmoticons(folder, it) }
+    private suspend fun faceTable(folder: String, reserve: (suspend () -> Unit)? = null): Map<Int, String> {
+        if (!folder.matches(Regex("[0-9]{10}"))) throw ForumFailure(Problem.Changed)
+        return icons?.takeIf { it.first == folder }?.second ?: request(ROOT + FACE_INDEX, reserve = reserve) { parseEmoticons(folder, it) }
             .also { icons = folder to it }
+    }
+
+    internal suspend fun recoverFaces(folder: String, uid: Long, reserve: suspend () -> Unit) = withContext(Dispatchers.Default) {
+        access.withLock {
+            if (uid != owner) throw ForumFailure(Problem.UnknownOwner)
+            if (automaticPaused) throw ForumFailure(Problem.Busy)
+            folder to faceTable(folder, reserve)
+        }
+    }
 
     /** Resolve the site's page locator without handing redirects (or credentials) to the engine. */
     suspend fun resolveReply(topic: TopicRef, post: PostId.Reply): PageKey.Read = withContext(Dispatchers.Default) {
@@ -184,8 +221,14 @@ internal class ForumClient(
         }
     }
 
-    suspend fun community(route: CommunityRoute): CommunityPage = withContext(Dispatchers.Default) {
+    suspend fun community(route: CommunityRoute, automatic: Boolean = false,
+                          reserve: (suspend () -> Unit)? = null): CommunityPage = withContext(Dispatchers.Default) {
         access.withLock {
+            if (automatic) {
+                val favorites = route == CommunityRoute(Section.Favorites, id = route.id) && (route.id ?: 0) >= 0
+                if (automaticPaused || !favorites && route != CommunityRoute(Section.Tracking) && route != CommunityRoute(Section.Game))
+                    throw ForumFailure(Problem.Busy)
+            }
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             val address = if (route.section == Section.GameHelp) {
                 request(CommunityRoute(Section.Game).address()) { gameHelpLink(verifiedDocument(it, uid)) }
@@ -198,7 +241,7 @@ internal class ForumClient(
                         ?.toString() ?: ForumParser.fail(doc)
                 }
             } else route.address()
-            val result = request(address) { CommunityPages.parse(route, it, uid) }
+            val result = request(address, reserve = reserve, automatic = automatic) { CommunityPages.parse(route, it, uid) }
             saveSession()
             result
         }
@@ -208,7 +251,12 @@ internal class ForumClient(
         access.withLock {
             val form = request(LOGIN) { ForumParser.form(it, user, password) }
             request(LOGIN, FormDataContent(form), LOGIN, parse = ForumParser::requireLoginResult)
-            authenticatedHome()
+            val current = owner
+            val login = authenticatedHome()
+            if (login.uid != null && (current == null || login.uid == current)) {
+                restrict(limits.value.copy(challenge = false))
+            }
+            login
         }
     }
 
@@ -232,23 +280,37 @@ internal class ForumClient(
     }
 
     private suspend fun authenticatedHome(): Login = request(INDEX) { html ->
-        val page = ForumParser.parse(PageKey.Home, html, controls(PageKey.Home, html)) { owner = it }
+        val page = ForumParser.parse(PageKey.Home, html, controls(PageKey.Home, html)) {
+            if (owner != null && owner != it) throw ForumFailure(Problem.Expired)
+            bindOwner(it)
+        }
         Login(page as ForumPage.Home, owner)
     }
 
-    suspend fun fetch(key: PageKey): ForumPage = withContext(Dispatchers.Default) {
+    suspend fun fetch(key: PageKey): ForumPage = fetchPage(key, false)
+
+    suspend fun recoverReading(key: PageKey.Read, reserve: suspend () -> Unit = {}) = fetchPage(key, true, reserve) as ForumPage.Reading
+
+    private suspend fun fetchPage(key: PageKey, automatic: Boolean, reserve: (suspend () -> Unit)? = null): ForumPage = withContext(Dispatchers.Default) {
+        var matches = emptyList<Resolution>()
         access.withLock {
+            if (automatic && automaticPaused) throw ForumFailure(Problem.Busy)
             if (key is PageKey.Read) {
                 prices.keys.removeAll { it.topic?.id == key.topic.id && it.page == key.page }
                 if (bookmark?.defaults?.draft?.target?.topic?.id == key.topic.id) bookmark = null
             }
             var verifiedOwner: Long? = null
-            val page = request(key.address()) { html ->
-                ForumParser.parse(key, html, controls(key, html)) { observed ->
+            val page = request(key.address(), reserve = reserve) { html ->
+                val result = ForumParser.parse(key, html, controls(key, html)) { observed ->
                     if (owner != null && observed != null && observed != owner) throw ForumFailure(Problem.Expired)
                     if (owner != null && observed == null && key == PageKey.Home) throw ForumFailure(Problem.Changed)
                     verifiedOwner = observed
                 }
+                val uid = verifiedOwner
+                if (result is ForumPage.Reading && uid != null && uid == owner) {
+                    matches = matchReading(recoveryRows(), result, uid, html, icons)
+                } else if (automatic) throw ForumFailure(Problem.Changed)
+                result
             }
             saveSession()
             if (key is PageKey.Read && page is ForumPage.Reading && !page.title.isNullOrBlank() && verifiedOwner != null && verifiedOwner == owner) {
@@ -261,7 +323,7 @@ internal class ForumClient(
                 }
             }
             page
-        }
+        }.also { if (matches.isNotEmpty()) observedReading(matches) }
     }
 
     suspend fun prepare(target: Target): Prepared = withContext(Dispatchers.Default) {
@@ -291,7 +353,7 @@ internal class ForumClient(
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             val route = CommunityRoute(Section.Favorites)
-            val snapshot = request(route.address()) { html ->
+            val snapshot = request(route.address(), automatic = true) { html ->
                 val page = CommunityPages.parse(route, html, uid)
                 val members = page.rows.mapNotNull { it.topic?.ref?.id }.toSet()
                 val actions = if (!page.complete) emptyMap() else WriteForms.removalForms(html, uid, remove.filter { it.id in members })
@@ -304,11 +366,13 @@ internal class ForumClient(
     }
 
     /** A positive short response only permits continuing this batch. Membership always comes from the list. */
-    suspend fun changeBookmark(topic: TopicRef, add: Boolean, removal: Prepared?, stopped: () -> Boolean): Boolean =
+    suspend fun changeBookmark(topic: TopicRef, add: Boolean, removal: Prepared?, beforeSend: suspend (Draft) -> Unit = {},
+                               stopped: () -> Boolean): Boolean =
         withContext(Dispatchers.Default) {
             access.withLock {
                 val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
                 if (stopped()) return@withLock false
+                checkAutomatic(uid)
                 val form = if (add) {
                     val cached = bookmark?.takeIf { !it.refreshNeeded() && it.defaults.draft.target.topic == topic }
                     if (cached != null) bookmark = null
@@ -321,14 +385,17 @@ internal class ForumClient(
                     throw ForumFailure(Problem.FormChanged)
                 val send = form.consume(draft, Extras())
                 measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
-                currentCoroutineContext().ensureActive()
-                if (owner != uid) throw ForumFailure(Problem.Expired)
+                checkAutomatic(uid)
                 if (stopped()) return@withLock false
-                request(send.address, send.body, form.source, mutation = true, reserved = true, redirect = { false }) { html ->
+                beforeSend(draft)
+                currentCoroutineContext().ensureActive()
+                request(send.address, send.body, form.source, mutation = true, reserved = true, automatic = true, redirect = { false }) { html ->
                     val result = WriteForms.receipt(op, html, uid)
                     if (result is Receipt.Rejected) throw ForumFailure(result.problem)
                     val response = html.trim().trimEnd('。', '！', '!')
-                    if (add) response == "收藏成功" else response in setOf("取消收藏成功", "移除收藏成功")
+                    if (add) response == "收藏成功" || html.contains("</center>", ignoreCase = true) &&
+                        com.fleeksoft.ksoup.Ksoup.parse(html).standaloneNotice("profile.php?action=favor", "3") == "帖子收藏成功"
+                    else response in setOf("取消收藏成功", "移除收藏成功")
                 }
             }
         }
@@ -337,21 +404,22 @@ internal class ForumClient(
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             if (target.operation != Operation.Buy) throw ForumFailure(Problem.FormChanged)
-            request(WriteForms.source(target)) { purchasedPage(it, uid, target, price) }
+            request(WriteForms.source(target), automatic = true) { purchasedPage(it, uid, target, price) }
         }
     }
 
-    private suspend fun readForWrite(key: PageKey.Read, uid: Long): ForumPage.Reading = request(key.address()) { html ->
-        ForumParser.parse(key, html) { seen ->
-            if (seen == null) throw ForumFailure(Problem.Changed)
-            if (seen != uid) throw ForumFailure(Problem.Expired)
-        } as ForumPage.Reading
-    }
+    private suspend fun readForWrite(key: PageKey.Read, uid: Long, automatic: Boolean = false): ForumPage.Reading =
+        request(key.address(), automatic = automatic) { html ->
+            ForumParser.parse(key, html) { seen ->
+                if (seen == null) throw ForumFailure(Problem.Changed)
+                if (seen != uid) throw ForumFailure(Problem.Expired)
+            } as ForumPage.Reading
+        }
 
     private suspend fun tail(topic: TopicRef, uid: Long): ForumPage.Reading {
         val first = readForWrite(PageKey.Read(topic), uid)
         val last = first.last ?: first.links.maxByOrNull { it.page }
-        return if (last != null && last.page > 1) readForWrite(last, uid) else first
+        return if (last != null && last.page > 1) readForWrite(last, uid, automatic = true) else first
     }
 
     /** Only a validated receipt (or a lost response) can supply a read-only recovery target. */
@@ -372,14 +440,14 @@ internal class ForumClient(
             extras.uploads.map { it.extension }, prepared.attachmentIds, smileRoot)
     }
 
-    suspend fun checkReply(draft: Draft, check: ReplyCheck): MatchedPost? = withContext(Dispatchers.Default) {
+    suspend fun checkReply(draft: Draft, check: ReplyCheck, proof: FaceProof? = null): MatchedPost? = withContext(Dispatchers.Default) {
         access.withLock {
             if (owner != check.viewer) throw ForumFailure(Problem.UnknownOwner)
-            findReply(draft, check)
+            findReply(draft, check, proof)
         }
     }
 
-    private suspend fun findReply(draft: Draft, check: ReplyCheck): MatchedPost? {
+    private suspend fun findReply(draft: Draft, check: ReplyCheck, proof: FaceProof?): MatchedPost? {
         val target = draft.target
         val key = check.page
         val uid = check.viewer
@@ -387,7 +455,7 @@ internal class ForumClient(
         if (target.operation != Operation.Reply && target.operation != Operation.Quote || target.board == null ||
             key.topic.id != target.topic?.id || key.page < 1 || !key.topic.locator.matches(locatorPattern) ||
             draft.files != check.extensions.size || check.expected != null && check.expected.id <= high) return null
-        val first = readForWrite(key, uid)
+        val first = readForWrite(key, uid, automatic = true)
         if (first.controls.replyBoard != target.board || owner != uid) return null
         val pages = mutableListOf(first)
         if (check.expected == null) {
@@ -395,20 +463,22 @@ internal class ForumClient(
             val next = first.next
             if (check.requireNext && next == null) return null
             if (next != null) {
-                val other = readForWrite(next, uid)
+                if (next.topic.id != key.topic.id || next.page != key.page + 1) return null
+                val other = readForWrite(next, uid, automatic = true)
                 if (other.controls.replyBoard != target.board || owner != uid) return null
                 pages.add(other)
             }
             val end = pages.last()
             if (end.next != null || end.links.any { it.page > (end.source?.page ?: 0) }) return null
         }
-        val faces = check.smileRoot?.let { faceTable(it) }.orEmpty()
+        val faces = proof?.validated(check.smileRoot) ?: check.smileRoot?.let { faceTable(it) { checkAutomatic(uid) } }.orEmpty()
         if (owner != uid) throw ForumFailure(Problem.Expired)
         val match = pages.uniquePost(draft, uid, check.expected, high, faces, check.extensions, check.issued) ?: return null
         return match.takeUnless { check.requireNext && it.page === first }
     }
 
     suspend fun submit(prepared: Prepared, draft: Draft, extras: Extras,
+                       received: suspend (Receipt) -> Unit = {},
                        beforeSend: suspend () -> Unit = {}): Receipt = withContext(Dispatchers.Default) {
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
@@ -416,7 +486,7 @@ internal class ForumClient(
             if (draft.target != prepared.defaults.draft.target || draft.pending) throw ForumFailure(Problem.FormChanged)
             val op = draft.target.operation
             if ((op.needsConsent || extras.packet.isNotBlank()) && !extras.accepted) throw ForumFailure(Problem.FormChanged)
-            if (op.search) throw ForumFailure(Problem.FormChanged)
+            if (op.evidence == Evidence.Query) throw ForumFailure(Problem.FormChanged)
             if (op == Operation.Buy || op.post) prices.keys.removeAll { it.topic?.id == draft.target.topic?.id }
             val form = if (prepared.refreshNeeded() || op.needsConsent || op in setOf(Operation.Profile, Operation.Edit,
                     Operation.DeleteMail, Operation.Folder, Operation.Move, Operation.Unfavorite, Operation.Block) ||
@@ -449,6 +519,8 @@ internal class ForumClient(
                 }
             } else null
             val reply = op == Operation.Reply || op == Operation.Quote
+            if (sentBefore != null && !draft.saveCopy) prepared.mailCheck = app.kf.domain.MailCheck(uid,
+                sentBefore.rows.mapNotNull { it.target?.id }, sentBefore.complete)
             val before = if (reply) try {
                 val page = tail(draft.target.topic ?: throw ForumFailure(Problem.FormChanged), uid)
                 if (page.controls.replyBoard != draft.target.board) return@withLock Receipt.Rejected(Problem.FormChanged)
@@ -458,9 +530,19 @@ internal class ForumClient(
                 return@withLock Receipt.Rejected(e.problem, "无法核实原主题，回复尚未发送。")
             } else null
             val send = form.consume(draft, extras)
+            if (op.post && draft.body.contains("[s:", true)) form.defaults.smileRoot?.let { root ->
+                val ids = draft.faceIds()
+                if (ids.isNotEmpty()) {
+                    val table = faceTable(root)
+                    if (!table.keys.containsAll(ids)) return@withLock Receipt.Rejected(Problem.Changed, "未能核实表情编号，尚未发送。")
+                    prepared.faces = FaceProof(root, table.filterKeys { it in ids })
+                }
+            }
             measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
             currentCoroutineContext().ensureActive()
             if (owner != uid) throw ForumFailure(Problem.Expired)
+            if (before != null) prepared.replyCheck = replyCheck(before, uid, null, extras, prepared,
+                prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) })
             measure(RequestPhase.Persist) { beforeSend() }
             currentCoroutineContext().ensureActive()
             prepared.dispatched = true
@@ -477,7 +559,8 @@ internal class ForumClient(
                     destination(location)
                     Receipt.Unknown
                 }) { html ->
-                    WriteForms.receipt(op, html, uid, ::destination) { prepared.attachmentIds = it }
+                    if (owner != uid) throw ForumFailure(Problem.Expired)
+                    WriteForms.receipt(op, html, uid, ::destination, DirectContext(uid, draft, form, send)) { prepared.attachmentIds = it }
                 }
             } catch (e: ForumFailure) {
                 when (e.problem) {
@@ -486,8 +569,21 @@ internal class ForumClient(
                     else -> Receipt.Unknown
                 }
             }
-            if (invalidDestination || returned != null && result is Receipt.Rejected) return@withLock Receipt.Unknown
-            if (result != Receipt.Unknown && result != Receipt.Paid && !(result == Receipt.Accepted && draft.saveCopy)) return@withLock result
+            if (invalidDestination || returned != null && result is Receipt.Rejected) {
+                prepared.replyCheck = null
+                return@withLock Receipt.Unknown
+            }
+            if (before != null) prepared.replyCheck = replyCheck(before, uid, returned, extras, prepared,
+                prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) })
+            if (result == Receipt.Confirmed && op.post) {
+                if (draft.files > 0 || extras.packet.isNotBlank()) prepared.partial = "正文已发表，" + listOfNotNull(
+                    "附件仍未核实".takeIf { draft.files > 0 }, "红包是否发放尚不确定".takeIf { extras.packet.isNotBlank() }
+                ).joinToString("，") + "。请勿重复发送"
+                received(result)
+                if (returned == null && draft.files == 0) return@withLock result
+            } else if (result == Receipt.Paid || result == Receipt.Accepted && draft.saveCopy) received(result)
+            else if (result != Receipt.Unknown) return@withLock result
+            if (automaticPaused || op.evidence == Evidence.DirectOnly) return@withLock result
             // After crossing the network boundary even a malformed verification page means unknown.
             try {
                 val verified = confirmState(draft, extras, uid, returned, sentBefore, before, prepared)
@@ -505,29 +601,28 @@ internal class ForumClient(
         }
     }
 
-    private suspend fun outgoing(uid: Long, saved: Boolean): CommunityPage {
+    private suspend fun outgoing(uid: Long, saved: Boolean, automatic: Boolean = false): CommunityPage {
         val route = CommunityRoute(if (saved) Section.Outbox else Section.Tracking)
-        return request(route.address()) { CommunityPages.parse(route, it, uid) }
+        return request(route.address(), automatic = automatic) { CommunityPages.parse(route, it, uid) }
     }
 
     private suspend fun confirmState(draft: Draft, extras: Extras, uid: Long, returned: PostLink?, sentBefore: CommunityPage?,
                                      before: ForumPage.Reading?, prepared: Prepared): Boolean {
         val target = draft.target
         val op = target.operation
-        suspend fun communityPage(route: CommunityRoute) = request(route.address()) { CommunityPages.parse(route, it, uid) }
+        suspend fun communityPage(route: CommunityRoute) = request(route.address(), automatic = true) { CommunityPages.parse(route, it, uid) }
         return when (op) {
             Operation.New, Operation.Reply, Operation.Quote, Operation.Edit -> {
                 val smileRoot = prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", ignoreCase = true) }
                 val match = if (before != null) {
-                    val check = replyCheck(before, uid, returned, extras, prepared, smileRoot) ?: return false
-                    prepared.replyCheck = check
-                    findReply(draft, check)
+                    val check = prepared.replyCheck ?: return false
+                    findReply(draft, check, prepared.faces)
                 } else {
                     val key = returned?.page ?: if (op == Operation.Edit && target.topic != null)
                         PageKey.Read(target.topic, target.page) else return false
-                    val page = readForWrite(key, uid)
+                    val page = readForWrite(key, uid, automatic = true)
                     if (target.board == null || page.controls.replyBoard != target.board) return false
-                    val faces = smileRoot?.let { faceTable(it) }.orEmpty()
+                    val faces = prepared.faces?.validated(smileRoot).orEmpty()
                     listOf(page).uniquePost(draft, uid, returned?.post, null, faces, extras.uploads.map { it.extension }, prepared.attachmentIds)
                 } ?: return false
                 if (op == Operation.New || op == Operation.Edit && match.post.id == PostId.Original) {
@@ -542,7 +637,7 @@ internal class ForumClient(
                 true
             }
             Operation.Buy -> {
-                prepared.verifiedPage = request(WriteForms.source(target)) { purchasedPage(it, uid, target, prepared.defaults.price) }
+                prepared.verifiedPage = request(WriteForms.source(target), automatic = true) { purchasedPage(it, uid, target, prepared.defaults.price) }
                 prepared.verifiedPage != null
             }
             Operation.Folder, Operation.Move, Operation.Favorite, Operation.Unfavorite -> {
@@ -553,29 +648,25 @@ internal class ForumClient(
                 when (op) {
                     Operation.Favorite -> present
                     Operation.Move -> present && favorites.activeCategory == category
-                    Operation.Folder -> favorites.tabs.any { it.first == draft.title.trim() && (it.second.id ?: 0) > 0 }
+                    Operation.Folder -> favorites.tabs.singleOrNull { it.first == draft.title.trim() && (it.second.id ?: 0) > 0 } != null
                     else -> favorites.complete && !present
                 }
             }
             Operation.Mail -> {
                 if (sentBefore == null || draft.recipient.isBlank() || draft.body.isBlank()) return false
-                val after = outgoing(uid, draft.saveCopy)
+                val after = outgoing(uid, draft.saveCopy, automatic = true)
+                if (!draft.saveCopy) {
+                    val mid = prepared.mailCheck?.newTrackingId(draft, after) ?: return false
+                    prepared.trackingProof = "tracking/$mid"
+                    prepared.verifiedMailbox = Section.Tracking to after
+                    return true
+                }
                 val previous = sentBefore.rows.mapNotNull { it.target?.id }
                 val high = previous.maxOrNull() ?: 0L
                 val newCopy = after.rows.singleOrNull { entry ->
                     entry.target?.id != null && entry.target.id > high && entry.title == draft.title &&
                         entry.correspondent == draft.recipient && (target.member == null || target.member.uid == entry.member?.uid)
                 }?.target ?: return false
-                if (!draft.saveCopy) {
-                    if (newCopy.section != Section.Message || newCopy.selector != "readscout") return false
-                    if (!sentBefore.complete || !after.complete) {
-                        // A full first page loses its last row when exactly one new record is inserted.
-                        if (!after.trackingHead || previous.size < 2 || after.rows.size != previous.size ||
-                            after.rows.first().target != newCopy || after.rows.drop(1).map { it.target?.id } != previous.dropLast(1)) return false
-                    }
-                    prepared.verifiedMailbox = Section.Tracking to after
-                    return true
-                }
                 if (newCopy.section != Section.Message || newCopy.selector != "readsnd") return false
                 val copy = communityPage(newCopy)
                 if (copy.title != draft.title || copy.rows.singleOrNull()?.title?.trim() != draft.body.trim()) return false
@@ -588,20 +679,32 @@ internal class ForumClient(
             }
             Operation.Block, Operation.Profile -> {
                 if (extras.uploads.isNotEmpty() || extras.newPassword.isNotEmpty()) return false
-                val after = request(WriteForms.source(target)) { WriteForms.prepare(target, it, uid).defaults }
+                val after = request(WriteForms.source(target), automatic = true) { WriteForms.prepare(target, it, uid).defaults }
                 after.draft.body == draft.body && (op == Operation.Block || after.extras.let {
                     it.email == extras.email && it.topics == extras.topics && it.posts == extras.posts &&
                         it.width == extras.width && it.height == extras.height
                 })
             }
-            else -> false
+            Operation.Transfer, Operation.Withdraw, Operation.Promote, Operation.Recommend, Operation.Dispute,
+            Operation.Rate, Operation.Claim, Operation.NameColor, Operation.Allocate, Operation.Battle,
+            Operation.OpenBox, Operation.Equip, Operation.Smelt, Operation.BuyItem, Operation.Aura -> false
+            Operation.Search, Operation.MoreSearch, Operation.ByMember -> error("Queries never enter the write pipeline")
         }
     }
 
     private suspend fun <T> request(address: String, body: OutgoingContent? = null, referer: String = ROOT,
-                                    mutation: Boolean = false, reserved: Boolean = false, redirect: ((String) -> T?)? = null, parse: (String) -> T): T {
+                                    mutation: Boolean = false, reserved: Boolean = false, redirect: ((String) -> T?)? = null,
+                                    reserve: (suspend () -> Unit)? = null, automatic: Boolean = false,
+                                    parse: (String) -> T): T {
+        val issuingOwner = owner
         if (!reserved) measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
         else session.markDispatch()
+        if (automatic || reserve != null) checkAutomatic(issuingOwner)
+        if (reserve != null) {
+            reserve()
+            // A durable reservation may suspend across sign-out, cancellation or a new restriction.
+            checkAutomatic(issuingOwner)
+        }
         val response = try {
             measure(RequestPhase.Network) {
                 http.request(address) {
@@ -621,11 +724,16 @@ internal class ForumClient(
             currentCoroutineContext().ensureActive()
             throw ForumFailure(Problem.Offline)
         }
+        if (issuingOwner != owner) throw ForumFailure(Problem.UnknownOwner)
+        val retry = response.headers[HttpHeaders.RetryAfter]
+        val status = response.status.value
+        val restricted = status == 429 || status in 500..599 || retry != null
+        if (restricted) restrict(limits.value.backOff(now, status == 429, retry, response.headers[HttpHeaders.Date]))
         when (response.status.value) {
             200 -> Unit
             401 -> throw ForumFailure(Problem.Expired)
             403 -> throw ForumFailure(Problem.Denied)
-            429 -> throw ForumFailure(Problem.Busy, response.headers[HttpHeaders.RetryAfter]?.toIntOrNull()?.takeIf { it in 1..86400 })
+            429 -> throw ForumFailure(Problem.Busy, (cooldown.coerceAtMost(2_147_483_647_000L) + 999).div(1000).toInt())
             in 500..599 -> throw ForumFailure(if (mutation) Problem.Unexpected else Problem.Busy)
             in 300..399 -> {
                 val location = response.headers.getAll(HttpHeaders.Location)?.singleOrNull()
@@ -642,7 +750,16 @@ internal class ForumClient(
             currentCoroutineContext().ensureActive()
             throw ForumFailure(Problem.Offline)
         }
-        val result = measure(RequestPhase.Parse) { parse(html) }
+        val result = try { measure(RequestPhase.Parse) { parse(html) } } catch (e: ForumFailure) {
+            if (e.problem == Problem.Verification) restrict(limits.value.copy(challenge = true))
+            if (e.problem == Problem.Busy && !restricted) restrict(limits.value.backOff(now, true, e.waitSeconds?.toString()))
+            throw e
+        }
+        when ((result as? Receipt.Rejected)?.problem) {
+            Problem.Verification -> restrict(limits.value.copy(challenge = true))
+            Problem.Busy -> if (!restricted) restrict(limits.value.backOff(now, true, null))
+            else -> if (!restricted && !automaticPaused && !mutation && limits.value.failures > 0) restrict(ReadLimits())
+        }
         currentCoroutineContext().ensureActive()
         if (!mutation || result == Receipt.Confirmed) {
             session.receive(response.headers.getAll(HttpHeaders.SetCookie).orEmpty())

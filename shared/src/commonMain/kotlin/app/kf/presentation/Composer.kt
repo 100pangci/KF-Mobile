@@ -1,11 +1,11 @@
 package app.kf.presentation
 
-import app.kf.data.ForumRepository
-import app.kf.data.Attempt
+import app.kf.data.*
 import kotlin.uuid.Uuid
 import app.kf.domain.*
 import app.kf.domain.Target
 import app.kf.site.ForumClient
+import app.kf.site.MatchedPost
 import app.kf.site.Prepared
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +21,7 @@ internal data class Editing(
     val replyNotFound: Boolean = false,
 )
 
-/** One editor per account. No callback from network recovery enters this controller. */
+/** One editor per account. Recovery can finish only the still-visible, matching attempt. */
 internal class Composer(
     private val scope: CoroutineScope, private val library: Library, private val repository: ForumRepository,
     private val client: ForumClient?, private val expired: () -> Unit, private val warn: (Problem) -> Unit,
@@ -39,6 +39,39 @@ internal class Composer(
     private var generation = 0
     private val checked = mutableSetOf<String>()
 
+    init {
+        scope.launch {
+            library.data.collect { data ->
+                val active = current.value ?: return@collect
+                val pending = active.attempt ?: return@collect
+                if (!active.draft.pending || active.loading || active.sending) return@collect
+                val row = data.operations.singleOrNull { it.id == pending.id && it.target == pending.target } ?: return@collect
+                if (row.state == ResultState.Unverifiable && pending.state != row.state) {
+                    current.value = active.copy(attempt = row)
+                }
+                // The verified reply callback brings the already loaded page, including across a page boundary.
+                if (pending.replyCheck != null && row.evidenceId != null) return@collect
+                if (row.state in setOf(ResultState.Completed, ResultState.Satisfied, ResultState.Accepted, ResultState.Partial)) {
+                    feedback.value = row.reason
+                    changed = false
+                    close()
+                }
+            }
+        }
+    }
+
+    fun replyResolved(saved: Attempt, match: MatchedPost) {
+        val active = current.value ?: return
+        val pending = active.attempt ?: return
+        if (!active.draft.pending || active.loading || active.sending || pending.id != saved.id || pending.target != saved.target ||
+            pending.replyCheck == null || pending.replyCheck.viewer != client?.viewer ||
+            saved.evidenceId == null || match.link.evidenceId() != saved.evidenceId) return
+        changed = false
+        close()
+        if (saved.state == ResultState.Partial) feedback.value = saved.reason
+        confirmed(saved.target, match.link, match.page, null)
+    }
+
     suspend fun emoticons(): Map<Int, String> {
         val folder = current.value?.defaults?.smileRoot ?: throw ForumFailure(Problem.FormChanged)
         return client?.emoticons(folder) ?: throw ForumFailure(Problem.UnknownOwner)
@@ -53,7 +86,8 @@ internal class Composer(
     }
 
     fun recover(attempt: Attempt) {
-        if (current.value != null || attempt !in library.data.value.attempts) return
+        if (current.value != null || attempt !in library.data.value.operations ||
+            attempt.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable, ResultState.Unknown)) return
         changed = false
         val locked = (attempt.creation ?: Draft(attempt.target)).copy(pending = true)
         current.value = Editing(locked, receipt = if (attempt.paid) Receipt.Paid else Receipt.Unknown,
@@ -81,8 +115,11 @@ internal class Composer(
                     library.problem.value?.let { throw ForumFailure(it) }
                 }
                 val stored = library.data.value.drafts.firstOrNull { it.target.key == target.key }
-                val previous = library.data.value.attempts.firstOrNull { it.covers(target) }
-                if (previous != null && !separate && (stored == null || previous.blocks(stored))) {
+                val previous = library.data.value.operations.firstOrNull {
+                    it.covers(target) && (target.operation == Operation.Buy && (it.state == ResultState.Refresh || it in library.data.value.attempts) ||
+                        target.operation.writing && it.creation != null && !it.archived && it in library.data.value.attempts)
+                }
+                if (previous != null && !separate && (stored == null || stored.files == 0 && previous.blocks(stored))) {
                     current.value = null
                     recover(previous)
                     return@launch
@@ -96,6 +133,8 @@ internal class Composer(
                 val now = current.value ?: return@launch
                 val draft = when {
                     changed -> now.draft.copy(resource = now.draft.resource ?: form.defaults.draft.resource,
+                        originals = form.defaults.draft.originals,
+                        removed = if (now.draft.originals == form.defaults.draft.originals) now.draft.removed.intersect(form.defaults.removable) else emptySet(),
                         recipient = now.draft.recipient.ifEmpty {
                             if (target.operation == Operation.Mail && now.defaults == null && stored == null) form.defaults.draft.recipient else ""
                         })
@@ -202,7 +241,7 @@ internal class Composer(
         val token = ++generation
         loading = scope.launch {
             try {
-                val reply = if (purchase) null else client.checkReply(requireNotNull(attempt.creation), requireNotNull(attempt.replyCheck))
+                val reply = if (purchase) null else client.checkReply(requireNotNull(attempt.creation), requireNotNull(attempt.replyCheck), attempt.faces)
                 val page = if (purchase) client.checkPurchase(target, attempt.price) else reply?.page
                 if (token != generation) return@launch
                 if (page == null) { current.value = idle.copy(replyNotFound = !purchase); return@launch }
@@ -212,7 +251,7 @@ internal class Composer(
                     currentCoroutineContext().ensureActive()
                     failures += "正文未缓存"
                 }
-                try { library.finish(attempt) } catch (e: Exception) {
+                try { library.finish(attempt, partial = reply?.partial(active.draft.files), evidence = reply?.link?.evidenceId()) } catch (e: Exception) {
                     currentCoroutineContext().ensureActive()
                     failures += if (purchase) "付款记录未更新" else "操作记录未更新"
                 }
@@ -238,20 +277,24 @@ internal class Composer(
     /** A different message or contribution can be written without clearing the old guard. */
     fun newCreation() {
         val active = current.value ?: return
-        if (active.sending || active.loading || active.attempt?.packet != false ||
-            active.draft.target.operation !in setOf(Operation.New, Operation.Mail, Operation.Reply, Operation.Quote)) return
+        if (active.sending || active.loading || active.attempt == null ||
+            active.draft.target.operation !in setOf(Operation.New, Operation.Mail, Operation.Reply, Operation.Quote, Operation.Edit)) return
         current.value = Editing(Draft(active.draft.target))
         prepare(true)
     }
 
-    fun send(accepted: Boolean = false) {
+    fun send(accepted: Boolean = false, newIntent: Boolean = false) {
         val active = current.value ?: return
         val form = prepared ?: return
         if (active.sending || active.closing || active.loading || active.checkCurrent || !active.restored || active.receipt != null || active.draft.pending) return
         val api = client ?: return
         val target = active.draft.target
         if (active.draft.requiresConfirmation(active.extras) && !accepted) return
-        val previous = library.data.value.attempts.firstOrNull { it.blocks(active.draft) }
+        if (library.data.value.riskFor(active.draft, active.extras) && !newIntent) {
+            feedback.value = "存在可能重复的操作，请确认这是另一笔新操作"
+            return
+        }
+        val previous = library.data.value.attempts.firstOrNull { it.blocks(active.draft, active.extras) }
         if (previous != null) {
             feedback.value = "上次发送的结果还不确定，请勿重复发送相同内容"
             return
@@ -260,12 +303,30 @@ internal class Composer(
         saving?.cancel()
         current.value = active.copy(sending = true, issue = null)
         scope.launch {
-            val attempt = Attempt(Uuid.random().toString(), target, active.draft.takeIf { target.operation.writing },
-                price = form.defaults.price, packet = active.extras.packet.isNotBlank())
+            val id = Uuid.random().toString()
+            var attempt = Attempt(id, target, active.draft.takeIf { target.operation.writing },
+                price = form.defaults.price, packet = active.extras.packet.isNotBlank(), origin = "1.2.1",
+                createdAt = nowMillis(), digest = active.draft.intentDigest(active.extras, id))
             val localIssues = mutableListOf<String>()
+            var durable: Receipt? = null
+            suspend fun record(result: Receipt): Attempt {
+                val value = library.finish(attempt.copy(replyCheck = form.replyCheck), result,
+                    active.draft.takeIf { result is Receipt.Rejected }, form.partial, form.verifiedPost?.evidenceId() ?: form.trackingProof)
+                durable = result
+                return value
+            }
             val outcome = try {
                 val extras = active.extras.copy(accepted = accepted)
-                api.submit(form, active.draft, extras) { library.begin(attempt, active.draft) }
+                api.submit(form, active.draft, extras, received = { result ->
+                    try { record(result) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
+                }) {
+                    attempt = attempt.copy(submittedAt = nowMillis(), replyCheck = form.replyCheck, mailCheck = form.mailCheck, faces = form.faces)
+                    if (target.operation == Operation.Allocate) {
+                        val owner = api.viewer ?: throw ForumFailure(Problem.UnknownOwner)
+                        attempt = attempt.copy(allocationOwner = owner, digest = allocationDigest(id, owner, form.points(extras.points)))
+                    }
+                    library.begin(attempt, active.draft, extras, newIntent)
+                }
             } catch (e: Exception) {
                 val issue = e.problem()
                 if (issue == Problem.Expired) { expired(); return@launch }
@@ -275,22 +336,17 @@ internal class Composer(
                 }
                 if (form.dispatched) Receipt.Unknown else Receipt.Rejected(issue)
             }
-            if (outcome !is Receipt.Rejected && (target.operation.post || target.operation in setOf(Operation.Profile, Operation.Buy))) {
-                try { repository.invalidate(target, form.verifiedPage) } catch (e: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    localIssues += "本机缓存未更新"
-                }
-            }
             val complete = outcome == Receipt.Confirmed || outcome == Receipt.Accepted || outcome == Receipt.Moderated
             val pending = outcome == Receipt.Unknown || outcome == Receipt.Paid
             var outstanding = if (pending) attempt.copy(paid = outcome == Receipt.Paid) else null
             var saved = false
             try {
-                if (form.dispatched && outcome == Receipt.Unknown) form.replyCheck?.let {
-                    outstanding = library.rememberReply(attempt, it)
+                if (form.dispatched && (durable != outcome || form.verifiedPost != null)) {
+                    val row = record(outcome)
+                    if (pending) outstanding = row
+                } else if (pending) {
+                    outstanding = library.data.value.operations.firstOrNull { it.id == id }
                 }
-                if (form.dispatched && outcome != Receipt.Unknown) library.finish(attempt,
-                    active.draft.takeIf { outcome is Receipt.Rejected }, paid = outcome == Receipt.Paid)
                 if (outcome is Receipt.Rejected && target.operation.writing) {
                     if (!form.dispatched) library.saveDraft(active.draft)
                     saved = true
@@ -298,6 +354,16 @@ internal class Composer(
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 localIssues += if (outcome is Receipt.Rejected && target.operation.writing) "本机草稿未恢复" else "本机操作记录未更新"
+                if (form.dispatched && !pending) scope.launch {
+                    delay(5_000)
+                    try { record(outcome) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
+                }
+            }
+            if (outcome !is Receipt.Rejected && (target.operation.post || target.operation in setOf(Operation.Profile, Operation.Buy))) {
+                try { repository.invalidate(target, form.verifiedPage) } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    localIssues += "本机缓存未更新"
+                }
             }
             current.value = active.copy(receipt = outcome,
                 extras = if (target.operation == Operation.Profile) active.extras.copy(oldPassword = "", newPassword = "", confirmPassword = "") else active.extras,
@@ -313,7 +379,9 @@ internal class Composer(
                     active.draft.saveCopy -> "论坛已受理私信，尚未确认发件副本"
                     else -> "论坛已受理私信，暂时无法确认送达"
                 }
-                if (target.operation == Operation.Buy || target.operation.writing || form.verifiedPost != null) close()
+                if (target.operation == Operation.Claim) feedback.value = "领取成功，明天再来"
+                if (target.operation == Operation.Equip) feedback.value = "装备完毕"
+                if (target.operation in setOf(Operation.Buy, Operation.Claim, Operation.Equip) || target.operation.writing || form.verifiedPost != null) close()
                 val status = form.partial ?: when {
                     target.operation == Operation.Mail || outcome == Receipt.Moderated -> feedback.value
                     target.operation == Operation.Buy -> "本楼已解锁"

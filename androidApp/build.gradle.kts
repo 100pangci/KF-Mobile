@@ -28,7 +28,7 @@ android {
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.compileSdk.get().toInt()
         versionCode = commitCount ?: 1
-        versionName = "1.2.0"
+        versionName = "1.2.1"
     }
     buildTypes {
         release {
@@ -51,7 +51,7 @@ android {
 // A shallow development checkout may run Debug but must not create a misleading Release.
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     val count = commitCount
-    doFirst { check(count != null && count > 134) { "Release requires full Git history or version-code.txt newer than v1.1.0" } }
+    doFirst { check(count != null && count > 168) { "Release requires full Git history or version-code.txt newer than v1.2.0" } }
 }
 
 dependencies {

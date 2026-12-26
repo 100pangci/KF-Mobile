@@ -37,6 +37,19 @@ internal val auraExample = gameMenu + """<table class=kf_fw_ig1><tr><td>光环�
     <tr><td><a href='kf_fw_ig_halo.php?do=buy&id=11&safeid=example'>花费[0.1贡献]随机一次战力光环</a></td></tr></table>"""
 
 class ActivityTest {
+    @Test fun colorSelectionBindsTheCellBackgroundAndRejectsAmbiguousSwatches() {
+        val option = Target(Operation.NameColor, item = 2)
+        val html = growthExample.replace("等级颜色</td></tr><tr><td>", "等级颜色</td></tr><tr><td style='background-color:#009CFF;'>")
+            .replace("#1188cc", "#FFFFFF")
+        assertContains(html, "background-color:#009CFF")
+        val page = CommunityPages.parse(CommunityRoute(Section.Growth), html, 71)
+        assertEquals(0x009cff, page.rows.last().color)
+        val form = prepare(option, html)
+        assertContains(form.defaults.notice, "#009CFF")
+        assertFailsWith<ForumFailure> { form.replaceWith(prepare(option, html.replace("009CFF", "9966CC"))) }
+        for (bad in listOf("#009CFF;background-color:#9966CC", "#009CFF;background:red", "red", "#009CFF;display:none"))
+            assertFailsWith<ForumFailure> { prepare(option, html.replace("#009CFF", bad)) }
+    }
     private fun prepare(target: Target, html: String) = WriteForms.prepare(target, html, 71)
 
     @Test fun pointChangeKeepsReadOnlyFieldsAndRechecksLimits() {

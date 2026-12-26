@@ -1,6 +1,9 @@
 package app.kf.presentation
 
 import app.kf.domain.*
+import app.kf.data.Attempt
+import app.kf.data.nowMillis
+import kotlin.uuid.Uuid
 import app.kf.site.ForumClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,9 +69,17 @@ internal class FavoriteSync(private val scope: CoroutineScope, private val libra
                 if (current.value.stopping) break
                 val id = topic.ref.id
                 if ((id in library.data.value.confirmedBookmarks) != add) {
+                    var intent: Attempt? = null
                     val accepted = try {
-                        api.changeBookmark(topic.ref, add, inventory?.removals?.get(id)) { current.value.stopping }
+                        api.changeBookmark(topic.ref, add, inventory?.removals?.get(id), beforeSend = { draft ->
+                            val row = Attempt(Uuid.random().toString(), draft.target, origin = "1.2.1",
+                                createdAt = nowMillis(), submittedAt = nowMillis())
+                            library.begin(row, draft)
+                            intent = row
+                        }) { current.value.stopping }.also { intent?.let { row -> library.finish(row, Receipt.Unknown) } }
                     } catch (e: ForumFailure) {
+                        intent?.let { row -> library.finish(row, if (e.problem in setOf(Problem.Denied, Problem.Busy, Problem.Verification))
+                            Receipt.Rejected(e.problem) else Receipt.Unknown) }
                         if (e.problem in setOf(Problem.Busy, Problem.Expired, Problem.Verification)) throw e
                         if (e.problem in setOf(Problem.Offline, Problem.Unexpected, Problem.Changed)) unchecked += id
                         verify()

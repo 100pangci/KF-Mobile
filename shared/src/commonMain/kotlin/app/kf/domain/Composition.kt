@@ -1,6 +1,7 @@
 package app.kf.domain
 
 import kotlinx.serialization.Serializable
+import okio.ByteString.Companion.toByteString
 
 @Serializable
 internal enum class Operation(val label: String) {
@@ -48,8 +49,14 @@ internal data class Draft(
     val category: String = "", val recipient: String = "", val saveCopy: Boolean = false,
     val pending: Boolean = false, val files: Int = 0,
     val resource: ResourceTitle? = null,
+    val originals: List<Long> = emptyList(), val removed: Set<Long> = emptySet(),
 ) {
     override fun toString() = "Draft(${target.operation})"
+}
+
+@Serializable
+internal data class FaceProof(val root: String, val used: Map<Int, String>) {
+    override fun toString() = "FaceProof"
 }
 
 @Serializable
@@ -59,6 +66,11 @@ internal data class ReplyCheck(
     val extensions: List<String> = emptyList(), val issued: List<Long> = emptyList(), val smileRoot: String? = null,
 ) {
     override fun toString() = "ReplyCheck"
+}
+
+@Serializable
+internal data class MailCheck(val viewer: Long, val previous: List<Long>, val complete: Boolean) {
+    override fun toString() = "MailCheck"
 }
 
 @Serializable
@@ -108,10 +120,14 @@ internal fun Draft.requiresConfirmation(extras: Extras): Boolean {
     val op = target.operation
     return pending || op.needsConsent || op == Operation.DeleteMail || op == Operation.Block ||
         op == Operation.Profile && (extras.newPassword.isNotEmpty() || extras.uploads.isNotEmpty()) ||
-        op.post && (extras.packetEnabled || extras.packet.isNotBlank() || keywords.isNotBlank() || saleTag.containsMatchIn(body))
+        op.post && (removed.isNotEmpty() || extras.packetEnabled || extras.packet.isNotBlank() || keywords.isNotBlank() || saleTag.containsMatchIn(body))
 }
 
-internal class Upload(val extension: String, val bytes: ByteArray)
+/** Constructed on the picker IO dispatcher after conversion. The multipart writer owns the same bytes. */
+internal class Upload(val extension: String, val bytes: ByteArray) {
+    val contentHash = bytes.toByteString().sha256().hex()
+    val wireExtension = if (extension == "jpeg") "jpg" else extension
+}
 
 /** Transient controls. Passwords, selected bytes and financial choices never enter saved drafts. */
 internal data class Extras(
@@ -128,6 +144,7 @@ internal class EditorDefaults(
     val posts: Map<String, String> = emptyMap(), val notice: String = "", val balances: Map<String, String> = emptyMap(),
     val resourceDate: String? = null, val price: Int? = null,
     val cost: Cost? = null, val pointLabels: Map<String, String> = emptyMap(), val smileRoot: String? = null,
+    val removable: Set<Long> = emptySet(),
 )
 
 internal data class Cost(val unit: String, val value: String) {

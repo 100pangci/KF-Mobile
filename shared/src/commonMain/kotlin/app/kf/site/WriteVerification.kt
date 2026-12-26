@@ -138,7 +138,7 @@ internal class MatchedPost(val page: ForumPage.Reading, val post: Post, val body
 
 /** A delayed read uses the same author, post identity and body rules as the first verification. */
 internal fun List<ForumPage.Reading>.uniquePost(
-    draft: Draft, uid: Long, expected: PostId?, after: Long?, faces: Map<Int, String> = emptyMap(),
+    draft: Draft, uid: Long, expected: PostId?, after: Long?, faces: Map<Int, String>,
     extensions: List<String> = emptyList(), issued: List<Long> = emptyList(),
 ): MatchedPost? = flatMap { page ->
     page.posts.mapNotNull { candidate ->

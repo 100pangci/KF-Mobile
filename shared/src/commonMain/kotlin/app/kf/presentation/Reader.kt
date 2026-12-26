@@ -86,6 +86,8 @@ internal class Reader(
                     if (frame === current.panel) frame.load()
                 }
             }
+        } else if (target.operation == Operation.Claim || target.operation == Operation.Equip) {
+            current.panel?.activityCompleted(target)
         } else if (target.operation in setOf(Operation.Move, Operation.Folder, Operation.Favorite, Operation.Unfavorite)) {
             favoriteSync.refresh()
         } else if (current.panel?.route?.section in setOf(Section.Member, Section.Banned)) {
@@ -128,6 +130,16 @@ internal class Reader(
     fun forgetSearches() { library.clearSearches(); savedResults.value = null }
     val journey = ReadingJourney(scope, repository, reading, library, expired, ::warn) { topic ->
         route.value = route.value.copy(topic = topic, step = ++sequence)
+    }
+
+    private val recovery = client?.takeIf { it.viewer != null }?.let { api ->
+        OperationRecovery(scope, library, api, repository, {
+            home.state.value.busy || reading.state.value.busy || listing.state.value.busy ||
+                favoriteSync.state.value.busy || composer.state.value?.let { it.sending || it.loading } == true ||
+                route.value.panel?.state?.value?.loading == true
+        }, expired, composer::replyResolved) { page ->
+            if (reading.state.value.pages.any { it.key.cacheKey == page.source?.cacheKey } && !reading.state.value.busy) reading.accept(page)
+        }
     }
 
     init {
@@ -331,6 +343,7 @@ internal class Reader(
     }
 
     fun recoverOfflinePages() {
+        recovery?.connected()
         reading.recoverOffline()
         listing.recoverOffline()
         home.recoverOffline()
@@ -338,7 +351,13 @@ internal class Reader(
     fun dismiss() { warning.value = null }
     fun warn(problem: Problem) { warning.value = problem }
     fun toggle(topic: Topic) = favoriteSync.change(listOf(topic), topic.ref.id !in library.data.value.confirmedBookmarks)
-    fun retryBookmarks() = library.reload()
+    fun retryBookmarks() {
+        library.reload()
+        scope.launch {
+            library.awaitWrites()
+            if (library.problem.value == null) recovery?.storageRestored()
+        }
+    }
     fun imageKey(address: String) = "$imageNamespace:$address"
 
     fun refreshEntry(topic: Topic) {

@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
@@ -24,6 +25,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.domain.*
 import app.kf.domain.Target
+import app.kf.data.Attempt
+import app.kf.data.ResultState
+import app.kf.data.operations
+import app.kf.data.resultLabel
+import kotlin.time.Instant
 import app.kf.presentation.*
 import kotlinx.coroutines.flow.collectLatest
 
@@ -31,6 +37,8 @@ import kotlinx.coroutines.flow.collectLatest
 internal fun AccountScreen(reader: Reader, settings: () -> Unit) {
     val viewer = reader.viewer
     val data by reader.library.data.collectAsStateWithLifecycle()
+    var records by remember { mutableStateOf(false) }
+    if (records) OperationHistory(reader, data.operations) { records = false }
     val list = rememberLazyListState()
     ScrollToTopOnReselect(list)
     val colors = MaterialTheme.colorScheme
@@ -65,12 +73,8 @@ internal fun AccountScreen(reader: Reader, settings: () -> Unit) {
                 Shortcut(Symbol.Settings, "设置", settings)
             }
         }
-        if (data.attempts.isNotEmpty()) {
-            item { SectionTitle("最近未完成的操作") }
-            items(data.attempts, key = { it.id }) { attempt ->
-                MenuRow(attempt.target.operation.label, if (attempt.paid) "已付款，点此加载正文" else "结果暂时不明，已防止重复提交",
-                    icon = Symbol.Warning) { reader.composer.recover(attempt) }
-            }
+        item {
+            MenuRow("操作记录", "查看结果与历史归档", icon = Symbol.History) { records = true }
         }
         val groups = listOf("论坛" to listOf(Section.Shared to Symbol.Share,
             Section.Rank to Symbol.Trophy, Section.Help to Symbol.Help),
@@ -86,6 +90,50 @@ internal fun AccountScreen(reader: Reader, settings: () -> Unit) {
         item { MenuRow("站内资料与偏好", "签名、头像、每页数量与账户信息", viewer != null, Symbol.User) { reader.composer.open(Target(Operation.Profile)) } }
         item { MenuRow("屏蔽列表", enabled = viewer != null, icon = Symbol.Ban) { reader.composer.open(Target(Operation.Block)) } }
     }
+}
+
+private fun Attempt.description(): String = listOfNotNull(target.topic?.let { "主题 ${it.id}" }
+    ?: target.board?.let { "版块 $it" }, target.floor?.let { if (it == 0) "首楼" else "第 $it 楼" },
+    target.item?.let { "项目 $it" }, createdAt?.let { Instant.fromEpochMilliseconds(it).toString().take(16).replace('T', ' ') + " UTC" }
+        ?: "旧版记录，时间未知").joinToString(" · ")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OperationHistory(reader: Reader, rows: List<Attempt>, dismiss: () -> Unit) {
+    var detail by remember { mutableStateOf<String?>(null) }
+    val selected = rows.firstOrNull { it.id == detail }
+    val ordered = remember(rows) { rows.sortedByDescending { it.createdAt ?: 0 } }
+    val counts = remember(rows) { rows.groupingBy { it.resultLabel }.eachCount() }
+    val unfiled = rows.filter { !it.archived && it.state != ResultState.Prepared }
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(.85f), contentPadding = PaddingValues(bottom = 20.dp)) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("操作记录 · ${rows.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    if (unfiled.isNotEmpty()) TextButton({ reader.library.archive(unfiled) }) { Text("全部归档") }
+                }
+                Text(if (rows.isEmpty()) "暂无操作记录" else counts.entries.joinToString("　") { "${it.key} ${it.value}" },
+                    Modifier.padding(horizontal = 20.dp, vertical = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                Text("归档保留创作和防重保护，不会重新提交。", Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            items(ordered, key = { it.id }) { row ->
+                HorizontalDivider()
+                MenuRow(row.target.operation.label + " · " + row.resultLabel, row.description() + if (row.archived) " · 已归档" else "") { detail = row.id }
+            }
+        }
+    }
+    if (selected != null) AlertDialog(onDismissRequest = { detail = null }, title = { Text(selected.target.operation.label) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(selected.description())
+            Text(selected.resultLabel, style = MaterialTheme.typography.titleMedium)
+            if (selected.reason.isNotEmpty()) Text(selected.reason)
+            if (selected.state == ResultState.Unverifiable) Text("无法确认当时是否执行。归档不会解除重复操作保护。")
+            if (selected.state == ResultState.Refresh) Text("已保留付款记录，不会再次付款。")
+            val draft = selected.creation
+            if (draft != null) SelectionContainer { Text(listOf(draft.title, draft.body).filter { it.isNotBlank() }.joinToString("\n")) }
+        } }, confirmButton = { TextButton({ detail = null }) { Text("关闭") } },
+        dismissButton = { if (!selected.archived) TextButton({ reader.library.archive(listOf(selected)); detail = null }) { Text("归档") } })
 }
 
 @Composable

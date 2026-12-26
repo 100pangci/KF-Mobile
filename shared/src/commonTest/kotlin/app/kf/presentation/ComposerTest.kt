@@ -16,6 +16,92 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
+    @Test fun onlyTheDispatchedGearAcceptsTheCompleteRefreshFragment() = runTest {
+        val equip = Target(Operation.Equip, item = 105)
+        val notice = "装备完毕<br>请刷新"
+        assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Equip, notice, 71))
+        for ((action, html) in listOf(equip to notice, equip to "装备完毕<br />请刷新\n",
+            Target(Operation.Smelt, item = 105) to notice, Target(Operation.OpenBox, item = 1) to notice,
+            equip to "装备完毕", equip to "操作完成", equip to "no", equip to "", equip to "装备完毕<br>请刷",
+            equip to "<blockquote>$notice</blockquote>", equip to "$notice 失败", equip to "$notice$notice",
+            equip to "<script></script>$notice", equip to "装备完毕<br hidden>请刷新", equip to "权限不足")) {
+            val store = Store()
+            val engine = MockEngine { req ->
+                if (req.method == HttpMethod.Post) {
+                    assertEquals("/kf_fw_ig_mybpdt.php", req.url.encodedPath)
+                    val args = parseQueryString((req.body as io.ktor.client.request.forms.FormDataContent).bytes().decodeToString())
+                    assertEquals(action.item.toString(), args["id"])
+                    assertEquals(when (action.operation) { Operation.Equip -> "4"; Operation.Smelt -> "5"; else -> "3" }, args["do"])
+                    respond(html)
+                } else {
+                    assertEquals("/kf_fw_ig_mybp.php", req.url.encodedPath)
+                    respond(inventoryExample)
+                }
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val editor = backgroundScope.editor(store, api)
+                editor.open(action); editor.ready()
+                repeat(2) { editor.send(accepted = true) }
+                editor.state.first { it == null || !it.sending }
+                val row = Json.decodeFromString<AccountData>(Json.encodeToString(store.records)).operations.single()
+                val expected = when {
+                    action == equip && html in listOf(notice, "装备完毕<br />请刷新\n") -> ResultState.Completed
+                    html == "权限不足" -> ResultState.Rejected
+                    else -> ResultState.Unverifiable
+                }
+                assertEquals(expected, row.state)
+                if (expected == ResultState.Completed) {
+                    assertNull(editor.state.value)
+                    assertContains(row.reason.orEmpty(), "装备完毕")
+                    assertTrue(store.records.attempts.isEmpty())
+                } else if (expected == ResultState.Unverifiable) assertTrue(store.records.riskFor(Draft(action), Extras()))
+                assertEquals(listOf(HttpMethod.Get, HttpMethod.Get, HttpMethod.Post), engine.requestHistory.map { it.method })
+            }
+        }
+    }
+    @Test fun onlyTheBoundClaimCanUseTheStandaloneRewardNotice() = runTest {
+        // R2-007 structure, destinations and affirmative clause. Timing, style and last two characters are synthetic.
+        val notice = """<html><head><meta http-equiv=refresh content='2;url=kf_growup.php'></head><body><center><div>提示信息<br><span style='color:red'>领取成功，请明天再来</span><br><a href='kf_growup.php'>如果您的浏览器没有自动跳转,请点击这里</a></div></center></body></html>"""
+        val claim = Target(Operation.Claim)
+        val other = Target(Operation.NameColor, item = 2)
+        for ((target, html) in listOf(claim to notice, other to notice, claim to notice.replaceFirst("kf_growup", "index"),
+            claim to notice.replace("href='kf_growup", "href='index"), claim to notice.replace("领取成功", "已经领取"),
+            claim to notice.replace("领取成功", "领取失\uFFFD"), claim to notice.replace("领取成功", "领取失败"),
+            claim to notice.replace("再来", "扣费"), claim to notice.replace("<span", "<span hidden"),
+            claim to notice.replace("<center>", "<blockquote><center>"), claim to notice.substringBefore("</center>"),
+            claim to notice.replace("</body>", "<div class=error>失败</div></body>"), claim to "权限不足")) {
+            val store = Store()
+            val engine = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                assertEquals("/kf_growup.php", req.url.encodedPath)
+                respond(if (req.url.parameters["ok"] == null) growthExample else html)
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val composer = backgroundScope.editor(store, api)
+                composer.open(target)
+                composer.ready()
+                composer.send(accepted = true)
+                composer.send(accepted = true)
+                composer.state.first { it == null || !it.sending }
+                val row = store.records.operations.single()
+                val expected = when {
+                    html == "权限不足" -> ResultState.Rejected
+                    target == claim && html == notice -> ResultState.Completed
+                    else -> ResultState.Unverifiable
+                }
+                assertEquals(expected, row.state)
+                if (expected == ResultState.Completed) {
+                    assertNull(composer.state.value)
+                    assertTrue(store.records.attempts.isEmpty())
+                    assertContains(composer.message.value.orEmpty(), "领取成功")
+                }
+                assertEquals(3, engine.requestHistory.size)
+                assertEquals(1, engine.requestHistory.count { it.url.parameters["ok"] != null })
+            }
+        }
+    }
     private val target = Target(Operation.Mail)
     private val note = Draft(target, "周末", "周末去爬山吗？", recipient = "小川")
     private class Store : LibraryStore, PageStore {
@@ -35,11 +121,165 @@ class ComposerTest {
     }
 
     private fun api(engine: MockEngine) = ForumClient(Session(), {}, HttpClient(engine) { followRedirects = false }).apply { bindOwner(71) }
+    @Test fun allocationOnlyMatchesAllEightValuesOnTheSameVerifiedAccountAfterRestart() = runTest {
+        val store = Store()
+        val target = Target(Operation.Allocate)
+        var submissions = 0
+        val engine = MockEngine { req ->
+            if (req.method == HttpMethod.Post) {
+                assertEquals("/kf_fw_ig_enter.php", req.url.encodedPath)
+                submissions++
+                throw IOException("lost")
+            }
+            respond(pointsForm)
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val composer = backgroundScope.editor(store, api)
+            composer.open(target)
+            val current = composer.ready()
+            val changed = current.extras.points + mapOf("s1" to "11", "s2" to "9")
+            composer.edit(current.draft, current.extras.copy(points = changed))
+            composer.send(accepted = true)
+            composer.state.first { it?.receipt == Receipt.Unknown }
+            assertEquals(1, submissions)
+        }
+        val row = Json.decodeFromString<Attempt>(Json.encodeToString(store.records.attempts.single()))
+        assertEquals(ResultState.Checking, row.state)
+        val after = pointsForm.replace("s1 value=10", "s1 value=11").replace("s2 value=10", "s2 value=9").replace("[2]次", "[0]次")
+        for ((uid, html) in listOf(71L to pointsForm, 71L to after.replace("p value=10", "p value=12"),
+            71L to after.replace("readonly", ""), 71L to after.replace("name=i2", "name=i1"),
+            72L to after.replace("uid=71", "uid=72"), 71L to after)) {
+            val saved = Store().apply { records = AccountData(1, attempts = listOf(row.copy(nextAt = 0))) }
+            val reads = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                assertEquals("/kf_fw_ig_index.php", req.url.encodedPath)
+                assertTrue(req.url.parameters.isEmpty())
+                respond(html)
+            }
+            val scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob())
+            val clock = object : kotlin.time.Clock {
+                @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime)
+            }
+            try {
+                ForumClient(Session(clock) {}, {}, HttpClient(reads)).use { api ->
+                    api.bindOwner(uid)
+                    val library = Library(scope, saved) { fail() }
+                    OperationRecovery(scope, library, api, ForumRepository(scope, saved, { fail() }), { false }, { fail() }) {}
+                    if (uid == 72L) {
+                        library.data.first { it.operations.single().checksStopped }
+                        assertTrue(reads.requestHistory.isEmpty())
+                    } else {
+                        library.data.first { it.operations.single().checks == 1 }
+                        if (html == after) library.data.first { it.operations.single().state == ResultState.Satisfied }
+                        else library.data.first { it.operations.single().checks > 1 }
+                        assertTrue(reads.requestHistory.size in 1..2)
+                    }
+                    assertEquals(html == after && uid == 71L, saved.records.historyOfActions.isNotEmpty())
+                }
+            } finally { scope.cancel() }
+        }
+    }
+
     private fun CoroutineScope.editor(store: Store, api: ForumClient, expired: () -> Unit = { fail() }): Composer {
         val repo = ForumRepository(this, store, { fail() })
         return Composer(this, Library(this, store) {}, repo, api, expired, {})
     }
     private suspend fun Composer.ready() = state.first { it != null && !it.loading && !it.sending && it.restored }!!
+
+    @Test fun archivedUploadRejectsIdenticalReselectionButSendsDifferentBytesExactlyOnce() = runTest {
+        val topic = TopicRef(2, "abc")
+        val target = Target(Operation.Reply, 1, topic)
+        val draft = Draft(target, body = "补图", category = "2", files = 1)
+        val store = Store()
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val before = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>" +
+            "<div class=k_flr id=pid81><div class=k_flr_body>旧楼</div></div>"
+        val posted = """<div class=k_flr id=pid82><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>补图<img data-aid=7 src='attachment/b.png'></div></div>"""
+        var writes = 0
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> {
+                writes++
+                if (writes == 1) respond("未取得回执") else respond(viewerMenu +
+                    "<div class=k_msgbox><div class=k_msgbox_txt>回复成功</div><i data-aid=7></i></div>")
+            }
+            req.url.encodedPath == "/post.php" -> respond(form)
+            else -> respond(if (writes == 2) before + posted else before)
+        } }
+        fun input(n: Byte) = Extras(uploads = listOf(Upload("png", byteArrayOf(1, n))))
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { client ->
+            client.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            val composer = Composer(backgroundScope, library, ForumRepository(backgroundScope, store, { fail() }), client, { fail() }, { fail() })
+            composer.open(target)
+            composer.ready()
+            composer.edit(draft, input(1))
+            composer.send()
+            composer.send()
+            assertEquals(Receipt.Unknown, composer.ready().receipt)
+            library.archive(store.records.attempts)
+            library.awaitWrites()
+            composer.close()
+            store.records = Json.decodeFromString(Json.encodeToString(store.records))
+            val restarted = backgroundScope.editor(store, client)
+            restarted.open(target)
+            restarted.ready()
+            restarted.edit(draft, input(1))
+            restarted.send()
+            assertFalse(restarted.state.value!!.sending)
+            assertEquals(1, writes)
+            restarted.edit(draft, input(2))
+            restarted.send()
+            restarted.send()
+            restarted.state.first { it == null || !it.sending }
+            assertEquals(2, writes)
+            assertEquals(ResultState.Completed, store.records.historyOfActions.single().state)
+            assertTrue(store.records.attempts.single().archived)
+            assertTrue(store.records.attempts.single().blocks(draft, input(1)))
+        }
+    }
+
+    @Test fun orderedContentIncludesPureImagesAndOriginalAttachmentDecisions() {
+        val draft = Draft(Target(Operation.Edit, 1, TopicRef(2,"abc"), MemberRef(71), PostId.Reply(33)), files = 2, originals = listOf(7, 9))
+        val input = Extras(uploads = listOf(Upload("png", byteArrayOf(1)), Upload("png", byteArrayOf(2))))
+        val row = Attempt("id", draft.target, draft, digest = draft.intentDigest(input, "id"))
+        assertTrue(row.blocks(draft, input))
+        assertFalse(row.blocks(draft, input.copy(uploads = input.uploads.reversed())))
+        assertFalse(row.blocks(draft.copy(removed = setOf(7)), input))
+        assertFalse(row.blocks(draft.copy(target = draft.target.copy(topic = TopicRef(3,"abc"))), input))
+        assertTrue(row.copy(digest = null).blocks(draft, input.copy(uploads = input.uploads.reversed())))
+        assertFalse(row.copy(digest = null).blocks(draft.copy(files = 1), input.copy(uploads = input.uploads.take(1))))
+    }
+
+    @Test fun legacyRoundTripDoesNotLockAnEntireBusiness() = runTest {
+        val topic = TopicRef(2, "abc")
+        val transfer = Target(Operation.Transfer)
+        val buy = Target(Operation.Buy, topic = topic)
+        val claim = Target(Operation.Claim)
+        val illustrated = Draft(Target(Operation.Reply, 1, topic), body = "山景[img]https://example.org/p.jpg[/img]")
+        val old = AccountData(1, drafts = listOf(Draft(transfer), note, Draft(buy), illustrated, Draft(claim)).map { it.copy(pending = true) })
+        val store = Store().apply { records = Json.decodeFromString<AccountData>(Json.encodeToString(old)).migrateDrafts() }
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("/hack.php", request.url.encodedPath)
+            respond(bankExample)
+        }
+        api(engine).use { client ->
+            val first = backgroundScope.editor(store, client)
+            store.records.attempts.forEach { first.recover(it); first.close() }
+            store.records = Json.decodeFromString(Json.encodeToString(store.records))
+            val restarted = backgroundScope.editor(store, client)
+            restarted.open(transfer)
+            assertFalse(restarted.ready().draft.pending)
+            assertEquals(5, store.records.operations.size)
+            assertTrue(store.records.attempts.all { it.archived })
+            val locked = listOf(Draft(transfer, recipient = "另一个人"), Draft(buy.copy(post = PostId.Reply(23), floor = 2)), Draft(claim))
+                .filter { draft -> store.records.attempts.any { it.blocks(draft) } }
+            assertEquals(emptyList(), locked)
+        }
+    }
 
     @Test fun restoringAnUncertainPurchaseOnlyReadsTheOriginalFloorAndCannotReplayPayment() = runTest {
         val buy = Target(Operation.Buy, topic = TopicRef(2, "abc"), post = PostId.Original, floor = 0)
@@ -230,12 +470,12 @@ class ComposerTest {
             assertEquals(0, store.invalidations)
             editor.close()
             val restored = backgroundScope.editor(store, client)
-            restored.open(target); val lock = restored.ready().draft
+            restored.recover(store.records.attempts.single()); val lock = restored.ready().draft
             assertTrue(lock.pending)
             restored.send(); restored.prepare(); restored.close(); restored.remove(lock.copy(pending = false))
             assertEquals(note, store.records.attempts.single().creation)
             assertEquals(1, posted)
-            restored.open(target); restored.ready(); restored.newCreation()
+            restored.recover(store.records.attempts.single()); restored.ready(); restored.newCreation()
             assertTrue(restored.ready().draft.body.isEmpty())
             restored.edit(note); restored.send()
             assertEquals(1, posted)
@@ -295,7 +535,9 @@ class ComposerTest {
         assertEquals(listOf(note), data.drafts)
         assertEquals(2, data.attempts.size)
         assertEquals(2, data.attempts.first().creation?.files)
-        assertTrue(data.attempts.last().blocks(Draft(buy.copy(floor = 2, post = PostId.Reply(42)))))
+        val another = Draft(buy.copy(floor = 2, post = PostId.Reply(42)))
+        assertFalse(data.attempts.last().blocks(another))
+        assertTrue(data.riskFor(another, Extras()))
         assertFalse(data.attempts.last().covers(buy.copy(topic = TopicRef(5, "abc"))))
         assertNull(data.attempts.last().price)
     }
@@ -351,7 +593,8 @@ class ComposerTest {
             editor.open(target); editor.ready(); editor.send(true); editor.send(true)
             assertEquals(Receipt.Paid, editor.ready().receipt)
             assertEquals(3, reads)
-            assertTrue(store.records.attempts.single().paid)
+            assertTrue(store.records.attempts.isEmpty())
+            assertTrue(store.records.historyOfActions.single().paid)
             assertTrue(store.records.drafts.isEmpty())
             editor.close()
             val next = backgroundScope.editor(store, api)

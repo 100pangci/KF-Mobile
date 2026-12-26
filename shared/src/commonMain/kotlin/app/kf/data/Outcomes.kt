@@ -1,0 +1,117 @@
+package app.kf.data
+
+import app.kf.domain.*
+import app.kf.domain.Target
+import kotlinx.serialization.Serializable
+import okio.ByteString.Companion.encodeUtf8
+import kotlin.time.Clock
+
+internal enum class Evidence { Publication, Mailbox, Membership, Settings, Unlock, Query, DirectOnly }
+
+internal val Operation.evidence: Evidence get() = when (this) {
+    Operation.New, Operation.Reply, Operation.Quote, Operation.Edit -> Evidence.Publication
+    Operation.Mail, Operation.DeleteMail -> Evidence.Mailbox
+    Operation.Favorite, Operation.Unfavorite, Operation.Folder, Operation.Move -> Evidence.Membership
+    Operation.Profile, Operation.Block -> Evidence.Settings
+    Operation.Buy -> Evidence.Unlock
+    Operation.Search, Operation.ByMember, Operation.MoreSearch -> Evidence.Query
+    Operation.Transfer, Operation.Withdraw, Operation.Promote, Operation.Recommend, Operation.Rate, Operation.Dispute,
+    Operation.Claim, Operation.NameColor, Operation.Allocate, Operation.Battle, Operation.OpenBox, Operation.Equip,
+    Operation.Smelt, Operation.BuyItem, Operation.Aura -> Evidence.DirectOnly
+}
+
+@Serializable
+internal enum class ResultState(val label: String) {
+    Prepared("尚未提交"), Checking("正在核验"), Unverifiable("结果未能核实"),
+    Completed("已完成"), Accepted("已受理"), Moderated("审核中"), Partial("部分成功"),
+    Rejected("明确拒绝"), Satisfied("当前状态已满足"), Refresh("已付款，仅需加载正文"),
+    NotSent("未提交"), Query("查询已结束"), Unknown("结果未知")
+}
+
+internal fun nowMillis() = Clock.System.now().toEpochMilliseconds()
+
+internal val Attempt.resultLabel get() = if (state == ResultState.Unverifiable && submittedAt == null && origin != "1.2.1")
+    "历史结果无法核实" else state.label
+
+internal fun PostLink.evidenceId(): String? = (post as? PostId.Reply)?.let { "${page?.topic?.id}/${it.id}" }
+
+/** Encrypted with the account. Do not store the payee, memo, amount or account type. */
+internal fun Draft.intentDigest(extras: Extras, salt: String): String? {
+    if (target.operation.post) {
+        if (files != extras.uploads.size) return null
+        val fields = buildList {
+            add(target.key); add(submittedBody().trim()); add(title.trim()); add(recipient.trim().lowercase())
+            resource?.let { add(it.title("", title, true)) }
+            originals.forEach { add(if (it in removed) "remove/$it" else "keep/$it") }
+            extras.uploads.forEachIndexed { index, file -> add("new/${index + 1}/${file.contentHash}") }
+        }
+        return "post-v1:" + (salt + fields.joinToString { "${it.length}:$it" }).encodeUtf8().sha256().hex()
+    }
+    val amount = extras.amount.trimEnd('0').trimEnd('.').takeIf { '.' in extras.amount } ?: extras.amount
+    val fields = when (target.operation) {
+        Operation.Transfer -> listOf(recipient.trim().lowercase(), amount)
+        Operation.Withdraw -> listOf(extras.accountType, amount)
+        Operation.Folder -> listOf(title.trim())
+        Operation.Move -> listOf(category)
+        Operation.Block -> listOf(body.trim())
+        else -> return null
+    }
+    return (salt + fields.joinToString { "${it.length}:$it" }).encodeUtf8().sha256().hex()
+}
+
+internal fun allocationDigest(salt: String, owner: Long, points: Map<String, String>): String {
+    val keys = listOf("s1", "s2", "d1", "d2", "i1", "i2", "p", "l")
+    require(points.keys == keys.toSet() && points.values.all { it.matches(Regex("[0-9]{1,3}")) })
+    return "points-v1:" + ("$salt/$owner/" + keys.joinToString("/") { points.getValue(it) }).encodeUtf8().sha256().hex()
+}
+
+internal fun Attempt.missingFaces() = target.operation.post && creation?.body?.contains("[s:", true) == true &&
+    faces == null && replyCheck?.smileRoot?.matches(Regex("[0-9]{10}")) != true
+
+internal fun Attempt.canRead() = !missingFaces() && when (target.operation) {
+    Operation.Mail -> mailCheck != null && creation?.target == target && !creation.saveCopy
+    Operation.Reply, Operation.Quote -> replyCheck != null && creation?.target == target && target.topic?.id == replyCheck.page.topic.id &&
+        replyCheck.page.page > 0 && target.board != null
+    Operation.Edit -> target.topic != null && target.post != null && target.member != null && target.board != null &&
+        target.page > 0 && creation?.target == target && creation.files == 0 && creation.originals.isEmpty()
+    Operation.Buy -> target.topic != null && target.post != null && target.floor != null && target.page > 0
+    Operation.Favorite, Operation.Unfavorite -> target.topic != null
+    Operation.Folder, Operation.Move -> origin == "1.2.1" && digest?.matches(Regex("[0-9a-f]{64}")) == true &&
+        (target.operation == Operation.Folder || target.topic != null)
+    Operation.Allocate -> target == Target(Operation.Allocate) && allocationOwner != null && allocationOwner > 0 &&
+        digest?.matches(Regex("points-v1:[a-f0-9]{64}")) == true
+    else -> false
+}
+
+internal fun Attempt.missingReason() = when {
+    missingFaces() -> "缺少原表情包映射，无法比较图文。创作和重复发送保护已保留"
+    target.operation.money -> "没有可唯一关联的流水凭据，不能判断是否扣款"
+    target.operation == Operation.Mail -> "缺少唯一发送凭据，同名消息不能证明送达"
+    target.operation == Operation.Buy && !canRead() -> "原主题或楼层不完整，不能判断是否付款"
+    target.operation == Operation.Claim -> if (submittedAt == null) "缺少当时的领取周期和发放凭据" else "未收到明确领取回执，不能确认本次奖励是否发放，请勿重复领取"
+    target.operation.post && replyCheck == null -> "缺少可信的新楼编号或提交前边界，保留创作内容"
+    else -> "缺少唯一业务凭据，不能根据当前余额或次数推断结果"
+}
+
+internal fun Attempt.risk(draft: Draft, extras: Extras): Boolean {
+    val other = draft.target
+    if (target.operation != other.operation) return false
+    if (target.operation == Operation.Buy && target.post == null) return target.topic == null || target.topic.id == other.topic?.id
+    if (!covers(other)) return false
+    if (!target.operation.post && target.operation != Operation.Allocate && digest != null && digest != draft.intentDigest(extras, id)) return false
+    return target.operation.money || target.operation.activity != null || target.operation.needsConsent ||
+        packet && (extras.packetEnabled || extras.packet.isNotBlank()) || creation == null && target.operation.writing
+}
+
+internal fun AccountData.riskFor(draft: Draft, extras: Extras) = attempts.any { it.risk(draft, extras) } ||
+    historyOfActions.any { it.state == ResultState.Refresh && it.risk(draft, extras) }
+
+internal val AccountData.operations get() = attempts + historyOfActions
+
+internal fun AccountData.replaceRecord(before: Attempt, after: Attempt): AccountData {
+    require(before.id == after.id && before.target == after.target)
+    if (operations.singleOrNull { it.id == before.id } != before) return this
+    val guarded = after.state in setOf(ResultState.Prepared, ResultState.Checking, ResultState.Unknown, ResultState.Unverifiable)
+    return copy(attempts = attempts.filterNot { it.id == before.id } + listOfNotNull(after.takeIf { guarded }),
+        historyOfActions = listOfNotNull(after.takeUnless { guarded }) + historyOfActions.filterNot { it.id == before.id })
+}

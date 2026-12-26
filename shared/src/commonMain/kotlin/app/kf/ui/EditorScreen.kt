@@ -1,5 +1,8 @@
 package app.kf.ui
 
+import app.kf.data.riskFor
+import app.kf.data.ResultState
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,7 +72,9 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         return
     }
     var confirm by remember { mutableStateOf(false) }
-    val risky = draft.requiresConfirmation(extras)
+    val records by reader.library.data.collectAsStateWithLifecycle()
+    val repeatRisk = records.riskFor(draft, extras)
+    val risky = draft.requiresConfirmation(extras) || repeatRisk
     var preview by remember { mutableStateOf(false) }
     val reply = op == Reply || op == Quote
     var full by rememberSaveable { mutableStateOf(!reply) }
@@ -97,7 +102,15 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
     }
     val locked = edit.sending || edit.closing || !edit.restored || draft.pending || edit.receipt == Receipt.Confirmed ||
         (edit.loading && (op == Edit || op == Block || op == Profile || op == Quote))
-    val issue = edit.validation()
+    val duplicate = remember(records.attempts, draft, extras.uploads) {
+        if (!op.post || draft.pending || draft.files != extras.uploads.size) null
+        else records.attempts.firstOrNull { it.blocks(draft, extras) }
+    }
+    val issue = edit.validation() ?: when {
+        duplicate == null -> null
+        draft.files > 0 && duplicate.digest == null -> "旧记录没有附件摘要，无法区分同文同数量附件。请补充正文说明或调整附件数量。"
+        else -> "相同内容仍未核实，请勿重复发送。"
+    }
     val action = when {
         op == Transfer -> "转出 ${extras.amount} 贡献"
         op == Withdraw -> "提取 ${extras.amount} KFB"
@@ -173,26 +186,14 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                     val receipt = edit.receipt
                     when (receipt) {
                         Receipt.Unknown -> {
-                            RiskLine(if (op == Mail) "暂时无法确认私信发送结果" else "暂时无法确认${op.label}结果")
-                            Text(if (op == Mail && !draft.saveCopy) "未保存发件副本，暂时无法确认是否送达。请勿重复发送。" else
-                                "论坛可能已收到这次操作。请勿重复提交，稍后可在「我的」查看。")
-                            val canCheck = reply && edit.attempt?.replyCheck != null
-                            val idle = !edit.loading && !edit.sending
-                            if (canCheck) {
-                                if (failure != null) Text(failure.message, color = colors.error)
-                                if (edit.replyNotFound) Text("还没找到唯一匹配的新楼层，已保留待核对记录。")
-                                Button(composer::checkReply, enabled = idle) { Text(if (idle) "重新核对回复" else "正在核对回复…") }
+                            if (edit.attempt?.state == ResultState.Checking) {
+                                Text("结果会自动更新，可以离开此页。")
+                            } else {
+                                RiskLine(if (op == Mail) "暂时无法确认私信发送结果" else "暂时无法确认${op.label}结果")
+                                Text("论坛可能已收到这次操作，请勿重复提交。")
                             }
-                            val reviewLabel = when {
-                                op.post -> "查看帖子"
-                                op == Mail -> if (draft.saveCopy) "打开发件箱" else "查看消息跟踪"
-                                op.money -> "查看交易记录"
-                                else -> "查看相关页面"
-                            }
-                            if (canCheck) OutlinedButton({ reader.review(draft) }, enabled = idle) { Text(reviewLabel) }
-                            else Button({ reader.review(draft) }, enabled = idle) { Text(reviewLabel) }
-                            if (edit.attempt?.packet == false && op in setOf(New, Reply, Quote, Mail))
-                                TextButton(composer::newCreation, enabled = idle) { Text("另写一篇") }
+                            if (edit.attempt != null && op in setOf(New, Reply, Quote, Edit, Mail))
+                                TextButton(composer::newCreation, enabled = !edit.loading && !edit.sending) { Text("另写一篇") }
                         }
                         Receipt.Accepted, Receipt.Moderated, Receipt.Paid -> Unit
                         Receipt.Confirmed -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -299,6 +300,11 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                         Text("英文逗号分隔，最多 5 个，每个 16 字节。填写用户名可能通知对方。", style = MaterialTheme.typography.bodySmall)
                     }
                     if (op == Profile && form != null && !locked) ProfileFields(form, extras) { composer.edit(draft, it) }
+                    if (op == Edit && !locked && form != null) for (id in draft.originals) {
+                        CheckRow("保留原附件 #$id", id !in draft.removed, id in form.removable) { keep ->
+                            composer.edit(draft.copy(removed = if (keep) draft.removed - id else draft.removed + id))
+                        }
+                    }
                     if (form?.attachments == true && !locked && !compact) Attachments(reader, edit)
                     if (form?.packet == true && !locked && !compact && advanced) {
                         CheckRow("附带贡献红包", extras.packetEnabled) {
@@ -331,6 +337,7 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
         if (confirm && !draft.pending) AlertDialog(onDismissRequest = { confirm = false }, title = { Text(op.label + "？") },
             icon = { Glyph(if (risky) Symbol.Warning else Symbol.Shield, tint = if (risky) colors.warning else colors.primary) },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                if (repeatRisk) RiskLine("有一笔可能相关的历史操作，结果无法核实。继续将新建另一笔，可能重复扣费或消耗次数。")
                 Text(when {
                     op == Transfer -> "向 ${draft.recipient} 转出 ${extras.amount} 贡献。目前免手续费，转账可能无法撤回。"
                     op == Withdraw -> "从${if (extras.accountType == "2") "定期" else "活期"}账户提取 ${extras.amount} KFB。提前动用定期存款可能失去利息。"
@@ -375,8 +382,9 @@ internal fun EditorScreen(reader: Reader, edit: Editing, currentTopic: Topic?) {
                 if (!draft.pending && op == Transfer && draft.body.isNotEmpty()) Text("附言 · ${draft.body}")
                 if (!draft.pending && extras.packet.isNotBlank()) Text("一次扣除 ${extras.packet} 贡献，共 ${extras.count} 个红包，未领不退。", color = MaterialTheme.colorScheme.error)
                 if (!draft.pending && draft.files > 0) Text("将上传 ${draft.files} 个文件，可能包含位置等元数据。")
+                if (draft.removed.isNotEmpty()) RiskLine("将删除原附件 ${draft.removed.joinToString()}，可能无法恢复。")
             } },
-            confirmButton = { Button({ confirm = false; composer.send(accepted = true) }) { Text(action) } },
+            confirmButton = { Button({ confirm = false; composer.send(accepted = true, newIntent = repeatRisk) }) { Text(if (repeatRisk) "另行$action" else action) } },
             dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
     }
 }
@@ -398,10 +406,10 @@ private fun PurchaseSheet(reader: Reader, edit: Editing, title: String?, floor: 
                 edit.draft.pending -> {
                     Text(when {
                         edit.issue == Problem.FormChanged -> "旧记录缺少主题或楼层信息，暂时无法确认付款。请勿重复购买。"
-                        edit.receipt == Receipt.Paid -> "已付款，正文暂时无法显示。重新加载不会再次扣款。"
-                        else -> "还不能确认付款结果。可以继续阅读，稍后再加载本楼。"
+                        edit.receipt == Receipt.Paid -> "已付款，正文暂时无法显示。不会再次扣款。"
+                        edit.attempt?.state == ResultState.Checking -> "付款结果会自动更新，可以继续阅读。请勿重复购买。"
+                        else -> "未收到明确的付款结果，请勿重复购买。"
                     })
-                    if (edit.issue != Problem.FormChanged) Button(composer::checkPurchase, Modifier.fillMaxWidth(), enabled = !busy) { Text("重新加载本楼") }
                 }
                 edit.receipt is Receipt.Rejected || edit.issue != null -> {
                     val rejected = edit.receipt as? Receipt.Rejected
@@ -409,9 +417,12 @@ private fun PurchaseSheet(reader: Reader, edit: Editing, title: String?, floor: 
                     OutlinedButton(composer::prepare, enabled = !busy) { Text("重新查看价格") }
                 }
                 price != null -> {
+                    val records by reader.library.data.collectAsStateWithLifecycle()
+                    val risk = records.riskFor(edit.draft, edit.extras)
+                    if (risk) RiskLine("旧购买缺少楼层信息，可能已经付款。继续将新建一笔购买，可能重复扣款。")
                     Text("付款后可阅读本楼。购买名单可能公开，付款后可能无法退款。", style = MaterialTheme.typography.bodyMedium)
-                    Button({ composer.send(accepted = true) }, Modifier.fillMaxWidth(), enabled = !busy && edit.restored) {
-                        Text(if (edit.sending) "正在付款…" else "支付 $price KFB")
+                    Button({ composer.send(accepted = true, newIntent = risk) }, Modifier.fillMaxWidth(), enabled = !busy && edit.restored) {
+                        Text(if (edit.sending) "正在付款…" else if (risk) "另行支付 $price KFB" else "支付 $price KFB")
                     }
                 }
                 else -> Text("正在获取价格…")

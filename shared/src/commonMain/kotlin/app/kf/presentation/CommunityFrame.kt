@@ -2,6 +2,7 @@ package app.kf.presentation
 
 import app.kf.data.ForumRepository
 import app.kf.domain.*
+import app.kf.domain.Target
 import app.kf.site.ForumClient
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +51,21 @@ internal class CommunityFrame(
     }
 
     fun results(page: CommunityPage) { current.value = CommunityState(page = page) }
+
+    fun activityCompleted(target: Target) {
+        if (route.section != target.operation.activity) return
+        cancel()
+        val state = current.value
+        val page = state.page ?: return
+        val rows = page.rows.map { row ->
+            if (target !in row.actions) row
+            else if (target.operation == Operation.Claim) Entry("奖励已领取，明天再来")
+            // This row's smelt control is stale too. Never submit it from the pre-equip snapshot.
+            else Entry(row.title, "装备完毕")
+        }
+        current.value = state.copy(page = CommunityPage(page.title, page.detail, rows, page.tabs, page.next, page.previous),
+            loading = false, version = state.version + 1)
+    }
     fun restore(state: CommunityState, index: Int, offset: Int) {
         current.value = state.copy(loading = false, wait = 0, pagingPaused = state.pagingPaused || state.loading)
         firstIndex = index
@@ -86,7 +102,16 @@ internal class CommunityFrame(
         when (route.section) {
             Section.Local -> if (!forum && (route.member != null || keyword.isNotBlank())) search(refresh = true)
             Section.Drafts, Section.Results -> Unit
-            else -> launch(null) { client?.community(route) ?: throw ForumFailure(Problem.UnknownOwner) }
+            else -> launch(null) {
+                val api = client ?: throw ForumFailure(Problem.UnknownOwner)
+                val owner = api.viewer ?: throw ForumFailure(Problem.UnknownOwner)
+                api.community(route).also { page ->
+                    if (route.section == Section.Tracking && route.page == 1 && owner == api.viewer) {
+                        val results = app.kf.site.matchTracking(api.recoveryRows(), page, owner)
+                        if (results.isNotEmpty()) library.resolve(results)
+                    }
+                }
+            }
         }
     }
 

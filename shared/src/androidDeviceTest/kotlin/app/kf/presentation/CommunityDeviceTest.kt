@@ -4,6 +4,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.runtime.CompositionLocalProvider
 import app.kf.data.TestFiles
+import app.kf.data.ResultState
+import app.kf.data.operations
 import app.kf.domain.*
 import app.kf.domain.Target
 import app.kf.ui.KfApp
@@ -31,6 +33,45 @@ class CommunityDeviceTest {
     private fun editor(reader: Reader) = ui.waitUntil(12_000) { reader.composer.state.value?.defaults != null }
     private fun panel(reader: Reader, section: Section) = ui.waitUntil(12_000) {
         reader.navigation.value.panel?.let { it.route.section == section && it.state.value.page != null } == true
+    }
+
+    @Test fun equipmentReceiptRemovesBothStaleControlsAndPersists() {
+        val reader = open()
+        ui.runOnIdle { reader.show(CommunityRoute(Section.Inventory)) }
+        panel(reader, Section.Inventory)
+        ui.onNodeWithText("装备").performScrollTo().performClick()
+        editor(reader)
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, forum.submissions.get())
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("确认提交").performClick()
+        ui.waitUntil(15_000) { reader.composer.state.value == null }
+        ui.onNodeWithText("装备").assertDoesNotExist()
+        ui.onNodeWithText("熔炼").assertDoesNotExist()
+        ui.onNodeWithText("打开盒子").assertExists()
+        assertEquals(1, forum.submissions.get())
+        val saved = runBlocking { app.kf.data.AccountRecords(forum.files, forum.files.accountSlot(71)).read() }
+        assertEquals(ResultState.Completed, saved.operations.single().state)
+        assertContains(saved.operations.single().reason.orEmpty(), "装备完毕")
+    }
+
+    @Test fun claimRequiresConsentAndReplacesTheActionInTheVisiblePanel() {
+        val reader = open()
+        ui.runOnIdle { reader.show(CommunityRoute(Section.Growth)) }
+        panel(reader, Section.Growth)
+        ui.onNodeWithText("领取神秘奖励").performClick()
+        editor(reader)
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(0, forum.claims.get())
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("确认提交").performClick()
+        ui.waitUntil(15_000) { reader.composer.state.value == null }
+        ui.onNodeWithText("奖励已领取，明天再来").assertIsDisplayed()
+        ui.onNodeWithText("领取神秘奖励").assertDoesNotExist()
+        assertEquals(ResultState.Completed, reader.library.data.value.operations.single().state)
+        assertEquals(1, forum.claims.get())
     }
 
     @Test fun purchaseHasOneAmountButtonAndReplacesTheGateInTheSameReadingSession() {
@@ -150,7 +191,8 @@ class CommunityDeviceTest {
             actions += action ?: "submit"
             when (action) {
                 "write" -> app.kf.site.mailExample.replace("value=小川", "")
-                null -> app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>短消息发送成功！</div></div>"
+                null -> """<head><meta http-equiv=refresh content="1;url=message.php?action=receivebox"></head>
+                    <body><center><div>提示信息<br><span>操作完成</span><br><a href="message.php?action=receivebox">如果您的浏览器没有自动跳转,请点击这里</a></div></center></body>"""
                 else -> null
             }
         }
@@ -161,6 +203,7 @@ class CommunityDeviceTest {
         assertEquals(listOf(false), forum.copyChoices.toList())
         assertEquals(listOf("receivebox", "write", "scout", "submit"), actions.toList())
         assertEquals(0, forum.detailReads.get())
+        assertEquals(ResultState.Accepted, reader.library.data.value.historyOfActions.single().state)
         assertFalse(reader.composer.state.value?.draft?.pending == true, "default mail remained pending after one accepted POST")
         assertNull(reader.composer.state.value)
         ui.onNodeWithText("周六观星的集合时间").assertIsDisplayed()
@@ -229,7 +272,7 @@ class CommunityDeviceTest {
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
 
-    @Test fun delayedExternalImageReplyCanBeCheckedFromThePendingEditorWithoutResending() {
+    @Test fun delayedExternalImageReplyIsLocatedWithoutAnotherGestureOrResending() {
         val start = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
             <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>湖边</div></div>"""
@@ -250,13 +293,37 @@ class CommunityDeviceTest {
         assertTrue(reader.library.data.value.drafts.isEmpty())
         ui.onNodeWithText("发送").assertDoesNotExist()
         forum.customPage = { _, _ -> start + response }
-        ui.onNodeWithText("重新核对回复").performScrollTo().performClick()
-        ui.waitUntil(12_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(44) }
+        ui.onNodeWithText("重新核对回复").assertDoesNotExist()
+        ui.onNodeWithText("待核对", substring = true).assertDoesNotExist()
+        ui.waitUntil(25_000) { reader.journey.session?.destination?.position?.post == PostId.Reply(44) }
         ui.onNodeWithText("傍晚的树林。").assertIsDisplayed()
         assertEquals(4, forum.readRequests.size)
         assertEquals(1, forum.submissions.get())
         assertNull(reader.composer.state.value)
         assertTrue(reader.library.data.value.attempts.isEmpty())
+        assertEquals(1, reader.library.data.value.historyOfActions.single().checks)
+    }
+
+    @Test fun delayedUnlockNeedsNoFurtherGestureAndNeverRepeatsPayment() {
+        val locked = app.kf.site.buyExample
+        val unlocked = locked.substringBefore("<input type=button") + "</legend>山路已开放</fieldset></div></div>"
+        forum.customPage = { _, _ -> locked }
+        val reader = open()
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        val session = reader.journey.session
+        ui.onNodeWithText("购买前核对 · 10 KFB").performClick(); editor(reader)
+        ui.onNodeWithText("支付 10 KFB").performClick()
+        ui.waitUntil(15_000) { reader.composer.state.value?.draft?.pending == true }
+        assertEquals(3, forum.readRequests.size)
+        ui.onNodeWithText("重新加载本楼").assertDoesNotExist()
+        forum.customPage = { _, _ -> unlocked }
+        ui.waitUntil(25_000) { reader.composer.state.value == null && reader.reading.state.value.value?.posts?.singleOrNull()?.controls?.price == null }
+        ui.onNodeWithText("山路已开放", substring = true).assertIsDisplayed()
+        assertSame(session, reader.journey.session)
+        assertEquals(ResultState.Satisfied, reader.library.data.value.operations.single().state)
+        assertEquals(4, forum.readRequests.size)
+        assertEquals(1, forum.purchases.get())
     }
 
     @Test fun confirmedMailUpdatesTrackingAndRefreshesTheSameOutboxOnlyWhenVisible() {
@@ -527,8 +594,16 @@ class CommunityDeviceTest {
         ui.onNodeWithText("暂时无法确认贡献转账结果").assertIsDisplayed()
         ui.runOnIdle { forum.model.onConnected(); reader.composer.close() }
         ui.onNodeWithText("贡献转账").performClick()
-        ui.waitUntil(8_000) { reader.composer.state.value?.draft?.pending == true }
-        ui.onNodeWithText("查看交易记录").assertExists()
+        editor(reader)
+        ui.onAllNodes(hasSetTextAction())[0].performTextInput("小川")
+        ui.onAllNodes(hasSetTextAction())[1].performTextInput("1.50")
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("另行转出 1.50 贡献").assertExists()
+        ui.onNodeWithText("取消").performClick()
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("小林")
+        ui.onNodeWithText("提交").performClick()
+        ui.onNodeWithText("转出 1.50 贡献").assertIsEnabled()
+        ui.onNodeWithText("取消").performClick()
         ui.onNodeWithText("结束检查").assertDoesNotExist()
         assertTrue(reader.library.data.value.drafts.isEmpty())
         assertEquals(1, reader.library.data.value.attempts.size)
@@ -563,9 +638,38 @@ class CommunityDeviceTest {
             resumed.composer.state.first { it?.draft?.pending == true }
             val restarted = assertIs<AppState.Active>(forum.recreate()).reader
             withContext(Dispatchers.Main) { restarted.composer.open(target) }
-            restarted.composer.state.first { it?.receipt == Receipt.Unknown }
+            val restored = restarted.composer.state.first { it?.receipt == Receipt.Unknown || it?.defaults != null }!!
+            if (!restored.draft.pending) {
+                assertTrue(restored.draft.body.isEmpty())
+                withContext(Dispatchers.Main) { restarted.composer.edit(note) }
+            }
+            assertTrue(restarted.library.data.value.attempts.single().blocks(note))
             withContext(Dispatchers.Main) { restarted.composer.send(); forum.model.onConnected() }
+            restarted.library.awaitWrites()
+            assertTrue(restarted.library.data.value.attempts.single().blocks(note))
             assertEquals(1, forum.submissions.get())
         }
+    }
+
+    @Test fun historyAndBulkArchiveKeepThePaidGuardWithoutOpeningAnyAction() {
+        val seed = """{"version":1,"attempts":[{"id":"reward","target":{"operation":"Claim"}},
+            {"id":"sent","target":{"operation":"Mail"}},
+            {"id":"paid","target":{"operation":"Buy"},"paid":true}]}"""
+        forum.files.writeRecords(forum.files.accountSlot(71), seed.encodeToByteArray())
+        val reader = open()
+        ui.onNodeWithText("我的").performClick()
+        ui.onNodeWithText("最近未完成的操作").assertDoesNotExist()
+        ui.onNodeWithText("待核对", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("需要决定", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("操作记录").performClick()
+        ui.onNodeWithText("操作记录 · 3").assertIsDisplayed()
+        ui.onNodeWithText("领取神秘奖励 · 历史结果无法核实").performClick()
+        ui.onNodeWithText("缺少当时的领取周期", substring = true).assertExists()
+        ui.onNodeWithText("关闭").performClick()
+        ui.onNodeWithText("全部归档").performClick()
+        ui.waitUntil(8_000) { reader.library.data.value.operations.all { it.archived } }
+        assertEquals(ResultState.Refresh, reader.library.data.value.historyOfActions.single().state)
+        assertEquals(0, forum.purchases.get())
+        assertEquals(0, forum.submissions.get())
     }
 }

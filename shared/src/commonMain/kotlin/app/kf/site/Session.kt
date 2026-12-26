@@ -3,6 +3,7 @@ package app.kf.site
 import io.ktor.http.parseServerSetCookieHeader
 import app.kf.domain.Target
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.time.Clock
@@ -14,7 +15,9 @@ internal class Session(private val clock: Clock = Clock.System, private val paus
     private class Value(val raw: String, val until: Long?)
 
     private val entries = mutableMapOf<String, Value>()
-    private val now get() = clock.now().toEpochMilliseconds()
+    internal val now get() = clock.now().toEpochMilliseconds()
+    val limits = MutableStateFlow(ReadLimits())
+    @Serializable private class Saved(val cookies: Map<String, Value>, val limits: ReadLimits)
     private var lastRequest: TimeSource.Monotonic.ValueTimeMark? = null
     // The login client hands the session to the reader. Only a short-lived, single-use
     // form crosses that boundary. It is never included in encode().
@@ -49,12 +52,19 @@ internal class Session(private val clock: Clock = Clock.System, private val paus
     fun header() = entries.filterValues { it.until == null || it.until > now }.entries
         .joinToString("; ") { (key, value) -> "$key=${value.raw}" }
 
-    fun encode(): ByteArray = Json.encodeToString(entries.filterValues { it.until != null && it.until > now })
-        .encodeToByteArray()
+    fun encode(includeLimits: Boolean = true): ByteArray {
+        val cookies = entries.filterValues { it.until != null && it.until > now }
+        return if (!includeLimits || limits.value == ReadLimits()) Json.encodeToString(cookies).encodeToByteArray()
+        else ("v2:" + Json.encodeToString(Saved(cookies, limits.value))).encodeToByteArray()
+    }
 
     fun restore(bytes: ByteArray) {
         searchForm = null
         entries.clear()
-        entries.putAll(Json.decodeFromString<Map<String, Value>>(bytes.decodeToString()))
+        val data = bytes.decodeToString()
+        val saved = if (data.startsWith("v2:")) Json.decodeFromString<Saved>(data.drop(3))
+            else Saved(Json.decodeFromString(data), ReadLimits())
+        entries.putAll(saved.cookies)
+        limits.value = saved.limits
     }
 }

@@ -312,7 +312,8 @@ class WritingTest {
             val draft = form.defaults.draft.copy(title = "示例", body = "测试", saveCopy = true)
             assertEquals(Receipt.Unknown, api.submit(form, draft, Extras()))
             assertFailsWith<ForumFailure> { api.submit(form, draft, Extras()) }
-            assertEquals(listOf("write", "sendbox", null, "sendbox"), engine.requestHistory.map { it.url.parameters["action"] })
+            assertTrue(api.automaticPaused)
+            assertEquals(listOf("write", "sendbox", null), engine.requestHistory.map { it.url.parameters["action"] })
             assertEquals(2, engine.requestHistory.count { it.url.parameters["action"] != "sendbox" })
             val sent = engine.requestHistory.single { it.method == HttpMethod.Post }
             assertEquals("1", parseQueryString((sent.body as FormDataContent).bytes().decodeToString())["ifsave"])

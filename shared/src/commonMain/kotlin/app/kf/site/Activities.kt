@@ -12,6 +12,18 @@ internal val gamePaths = mapOf(Game to "kf_fw_ig_index.php", Inventory to "kf_fw
     Auras to "kf_fw_ig_halo.php", GameRank to "kf_fw_ig_pklist.php", Shop to "kf_fw_ig_shop.php")
 private val safe = Regex("[A-Za-z0-9_-]{1,128}")
 private val colorStyle = Regex("""color:#([0-9a-fA-F]{6});font-size:18px;""")
+private val swatch = Regex("""background-color\s*:\s*#([0-9a-fA-F]{6})""", RegexOption.IGNORE_CASE)
+
+private fun Element.rewardColor(): String? {
+    val ink = colorStyle.matchEntire(attr("style"))?.groupValues?.get(1) ?: return null
+    val cell = parent()?.takeIf { it.tagName() == "td" && !it.invisible() } ?: return null
+    val style = cell.attr("style").trim()
+    // The current site prints all twenty link labels in white on colored cells.
+    if (style.isEmpty()) return ink.takeUnless { it.equals("ffffff", true) }
+    val declarations = style.split(';').map(String::trim).filter(String::isNotEmpty)
+    val background = declarations.singleOrNull { it.startsWith("background", true) } ?: return null
+    return swatch.matchEntire(background)?.groupValues?.get(1)
+}
 private val pointNames = mapOf("s1" to "力量", "s2" to "体质", "d1" to "敏捷", "d2" to "灵活",
     "i1" to "智力", "i2" to "意志", "p" to "耐力", "l" to "幸运")
 private val pointChanges = Regex("""当前修改配点可用\[([0-9]+)]次""")
@@ -29,7 +41,7 @@ private fun Document.rewardLinks() = select(".dcol table a[href]").mapNotNull { 
     val target = when (url.parameters["ok"]) {
         "3" -> Target(Claim).takeIf { url.only("ok", "safeid") && link.text().startsWith("你可以领取") && "KFB" in link.text() }
         "2" -> Target(NameColor, item = url.number("color")).takeIf {
-            url.only("ok", "safeid", "color") && it.item in 1L..20L && link.text() == "选择该颜色" && colorStyle.matches(link.attr("style"))
+            url.only("ok", "safeid", "color") && it.item in 1L..20L && link.text() == "选择该颜色" && link.rewardColor() != null
         }
         else -> null
     } ?: return@mapNotNull null
@@ -43,7 +55,7 @@ internal fun growthPage(doc: Document): CommunityPage {
     for ((target, link) in doc.rewardLinks()) {
         if (target.operation == Claim) rows.add(0, Entry(link.text().removeSuffix("请点击这里").trimEnd(), actions = listOf(target)))
         else {
-            val color = colorStyle.matchEntire(link.attr("style"))!!.groupValues[1]
+            val color = link.rewardColor() ?: continue
             rows.add(Entry("颜色 ${target.item} · #$color", actions = listOf(target), color = color.toInt(16)))
         }
     }
@@ -145,24 +157,28 @@ internal fun gamePage(doc: Document, section: Section): CommunityPage {
         }
     }
     if (rows.isEmpty()) ForumParser.fail(doc)
-    return CommunityPage(rows = rows, tabs = tabs)
+    val current = if (section == Game && doc.selectFirst(".error,.k_error,.k_msgbox,[role=alert]") == null) {
+        try { allocation(doc, Target(Allocate), "", reading = true).points() }
+        catch (_: ForumFailure) { null }
+    } else null
+    return CommunityPage(rows = rows, tabs = tabs, allocation = current)
 }
 
-private fun allocation(doc: Document, target: Target, source: String): Prepared {
+private fun allocation(doc: Document, target: Target, source: String, reading: Boolean = false): Prepared {
     val form = doc.select("form[action]").singleOrNull { it.attr("action").route("kf_fw_ig_enter.php")?.only() == true &&
-        it.attr("method").equals("post", true) && it.closest(".k_flr,.rightboxa") == null } ?: malformed()
+        it.attr("method").equals("post", true) && it.closest(".k_flr,.rightboxa,blockquote,aside,.k_msg_read_body") == null } ?: malformed()
     val inputs = form.select("input[name]")
-    if (inputs.size != pointNames.size + 2 || inputs.any { it.hasAttr("disabled") } ||
+    if (inputs.size != pointNames.size + 2 || inputs.any { it.hasAttr("disabled") || it.parents().any { p -> p.invisible() } } ||
         form.select("input[type=hidden][name=lx]").singleOrNull()?.attr("value") != "1" ||
         form.select("input[type=submit][name=prosubmit]").singleOrNull()?.attr("value") != "修改点数分配") malformed()
     val notice = form.selectFirst("input[name=prosubmit]")?.closest("tr")?.text() ?: malformed()
     val remaining = pointChanges.find(notice)?.groupValues?.get(1)?.toIntOrNull() ?: malformed()
-    if (remaining == 0) throw ForumFailure(Problem.Denied)
+    if (!reading && remaining == 0) throw ForumFailure(Problem.Denied)
     val fixed = mutableMapOf<String, String>()
     val editable = pointNames.filterKeys { it != "l" && it != "p" }
     val points = pointNames.mapValues { (key, label) ->
         val input = inputs.singleOrNull { it.attr("name") == key && it.attr("type") == "text" } ?: malformed()
-        if (input.closest("tr")?.text()?.startsWith(label) != true || input.hasAttr("readonly") != (key !in editable)) malformed()
+        if (input.invisible() || input.closest("tr")?.text()?.startsWith(label) != true || input.hasAttr("readonly") != (key !in editable)) malformed()
         val value = input.attr("value").takeIf { it.matches(Regex("[0-9]{1,3}")) } ?: malformed()
         if (key !in editable) fixed[key] = value
         value
@@ -179,7 +195,7 @@ internal fun prepareActivity(doc: Document, target: Target, source: String): Pre
     if (op.activity == Growth) {
         val (_, link, address) = doc.rewardLinks().singleOrNull { it.first == target } ?: malformed()
         val notice = if (op == Claim) link.text() else {
-            val color = colorStyle.matchEntire(link.attr("style"))?.groupValues?.get(1) ?: malformed()
+            val color = link.rewardColor() ?: malformed()
             "等级颜色 ${target.item} · #$color\n" + (link.closest("table")?.selectFirst("tr")?.text() ?: malformed())
         }
         return Prepared(EditorDefaults(Draft(target), notice = notice), source, address.toString(), emptyMap(), getAction = true)

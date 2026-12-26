@@ -39,20 +39,35 @@ internal data class AccountPreferences(val recordHistory: Boolean = true, val im
 @Serializable
 internal data class Attempt(val id: String, val target: Target, val creation: Draft? = null,
                             val price: Int? = null, val paid: Boolean = false, val packet: Boolean = false,
-                            val replyCheck: ReplyCheck? = null) {
+                            val replyCheck: ReplyCheck? = null,
+                            val origin: String = "", val createdAt: Long? = null, val submittedAt: Long? = null,
+                            val checkedAt: Long? = null, val state: ResultState = ResultState.Unknown,
+                            val reason: String = "", val checks: Int = 0, val nextAt: Long = 0,
+                            val archived: Boolean = false, val digest: String? = null, val evidenceId: String? = null,
+                            val mailCheck: MailCheck? = null, val checksStopped: Boolean = false,
+                            val faces: FaceProof? = null, val allocationOwner: Long? = null) {
     fun covers(other: Target): Boolean {
-        if (target.key == other.key) return true
         if (target.operation != other.operation) return false
-        if (target.operation == Operation.Buy) return (target.topic == null || target.topic.id == other.topic?.id) &&
-            (target.post == null || target.post == other.post)
-        return false
+        if (target.operation == Operation.Buy) return target.topic != null && target.topic.id == other.topic?.id &&
+            target.post != null && target.post == other.post
+        return target.key == other.key
     }
 
-    fun blocks(draft: Draft): Boolean {
+    fun blocks(draft: Draft, extras: Extras = Extras()): Boolean {
         // Composing to the same recipient from their profile or from a blank form is one action.
         val mail = target.operation == Operation.Mail && draft.target.operation == Operation.Mail
         if (!covers(draft.target) && !mail) return false
-        if (creation == null || packet || target.operation !in setOf(Operation.New, Operation.Mail, Operation.Reply, Operation.Quote)) return true
+        if (target.operation == Operation.Buy) return true
+        if (creation == null) return false
+        if (target.operation.post) {
+            if (creation.files != draft.files) return false
+            if (digest?.startsWith("post-v1:") == true) {
+                draft.intentDigest(extras, id)?.let { return digest == it }
+            }
+            // Legacy records and drafts awaiting re-selection have no comparable bytes.
+            if (creation.submittedBody().trim() != draft.submittedBody().trim()) return false
+            return creation.title.trim() == draft.title.trim()
+        }
         return creation.body.trim() == draft.body.trim() && creation.title.trim() == draft.title.trim() &&
             creation.recipient.trim().equals(draft.recipient.trim(), ignoreCase = true)
     }
@@ -75,15 +90,50 @@ internal data class AccountData(
     val searches: List<String> = emptyList(),
     val confirmedBookmarks: Set<Long> = emptySet(),
     val attempts: List<Attempt> = emptyList(),
+    val historyOfActions: List<Attempt> = emptyList(),
+    val readLimits: app.kf.site.ReadLimits = app.kf.site.ReadLimits(),
 ) {
     fun migrateDrafts(): AccountData {
-        if (drafts.none { it.pending || !it.target.operation.writing }) return this
-        val legacy = drafts.mapIndexedNotNull { index, draft ->
+        if (drafts.none { it.pending || !it.target.operation.writing } && attempts.none { it.origin.isEmpty() }) return this
+        val rows = attempts + drafts.mapIndexedNotNull { index, draft ->
             val op = draft.target.operation
-            if (op.search || !draft.pending) null else Attempt("v11-$index-${draft.target.key}", draft.target,
+            if (!draft.pending) null else Attempt("v11-$index-${draft.target.key}", draft.target,
                 draft.copy(pending = false).takeIf { op.writing }, packet = op == Operation.New)
         }
-        return copy(drafts = drafts.filter { it.target.operation.writing && !it.pending }, attempts = attempts + legacy)
+        val active = mutableListOf<Attempt>()
+        val history = historyOfActions.toMutableList()
+        val known = history.associateBy { it.id }.toMutableMap()
+        for (row in rows) {
+            val prior = known[row.id]
+            if (prior != null) {
+                check(prior.target == row.target && prior.creation == row.creation && prior.price == row.price && prior.paid == row.paid && prior.replyCheck == row.replyCheck && prior.packet == row.packet)
+                continue
+            }
+            known[row.id] = row
+            val source = if (row.id.startsWith("v11-")) "1.1" else "1.2.0"
+            when {
+                row.origin.isNotEmpty() -> active += row
+                row.target.operation.search -> history += row.copy(origin = source, state = ResultState.Query, archived = true)
+                row.paid && row.target.operation == Operation.Buy -> history += row.copy(origin = source, state = ResultState.Refresh, reason = "付款已确认，只恢复正文")
+                row.canRead() -> active += row.copy(origin = source, state = ResultState.Checking, reason = "等待只读核验")
+                else -> active += row.copy(origin = source, state = ResultState.Unverifiable, reason = row.missingReason(), archived = true)
+            }
+        }
+        return copy(drafts = drafts.filter { it.target.operation.writing && !it.pending }, attempts = active, historyOfActions = history)
+    }
+
+    fun recoverInterrupted(): AccountData {
+        var result = this
+        for (row in attempts) {
+            val after = when (row.state) {
+                ResultState.Prepared -> row.copy(state = ResultState.NotSent, reason = "未进入发送阶段")
+                ResultState.Unknown -> if (row.canRead()) row.copy(state = ResultState.Checking, reason = "发送中断，等待只读复查")
+                    else row.copy(state = ResultState.Unverifiable, archived = true, reason = row.missingReason())
+                else -> continue
+            }
+            result = result.replaceRecord(row, after)
+        }
+        return result
     }
     fun withBookmarks(topics: List<Topic>) = copy(bookmarks = topics,
         confirmedBookmarks = confirmedBookmarks.intersect(topics.map { it.ref.id }.toSet()))
@@ -145,23 +195,27 @@ internal class AccountRecords(private val files: SecureFiles, private val slot: 
         try {
             val bytes = files.readRecords(slot) ?: return AccountData(1)
             val data = Json.decodeFromString<AccountData>(bytes.decodeToString()).also { check(it.version == 1) }
-            return data.migrateDrafts()
+            return data
         } catch (_: Exception) {
             throw ForumFailure(Problem.UserData)
         }
     }
 
-    override suspend fun read(): AccountData = mutex.withLock { storage { load().also(::remember) } }
+    override suspend fun read(): AccountData = update { it }
 
     override suspend fun update(transform: (AccountData) -> AccountData) = mutex.withLock {
         storage {
             val original = load()
-            val data = transform(original)
+            val migrated = try { original.migrateDrafts() } catch (_: IllegalStateException) { throw ForumFailure(Problem.UserData) }
+            val data = transform(migrated)
             check(data.version == 1)
             if (data == original) return@storage original.also(::remember)
             val bytes = Json.encodeToString(data).encodeToByteArray()
             files.writeRecords(slot, bytes)
-            check(bytes.contentEquals(files.readRecords(slot)))
+            if (!bytes.contentEquals(files.readRecords(slot))) {
+                files.writeRecords(slot, Json.encodeToString(original).encodeToByteArray())
+                throw ForumFailure(Problem.Storage)
+            }
             remember(data)
             data
         }

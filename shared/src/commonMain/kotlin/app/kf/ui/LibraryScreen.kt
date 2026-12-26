@@ -160,8 +160,8 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
             TextButton(reader.favoriteSync::stop, enabled = !sync.stopping) { Text(if (sync.stopping) "正在停止…" else "停止剩余操作") }
         }
         if (sync.problem != null) Text(when {
-            sync.problem == app.kf.domain.Problem.Busy -> "论坛限频，已停止。稍后同步确认已处理的项目。"
-            sync.processed > 0 -> "已处理 ${sync.processed} 项。请先同步确认，再处理剩余项目。"
+            sync.problem == app.kf.domain.Problem.Busy -> "论坛限频，已停止。已提交的操作不会重复发送。"
+            sync.processed > 0 -> "已处理 ${sync.processed} 项，剩余项目已停止。"
             else -> "同步未完成，已保留上次的收藏。"
         }, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -1,0 +1,519 @@
+package app.kf.presentation
+
+import app.kf.data.*
+import app.kf.domain.*
+import app.kf.domain.Target
+import app.kf.site.*
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.*
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlin.test.*
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class OperationRecoveryTest {
+    @Test fun automaticCategoryReadsRejectOtherSelectorsAndExpiredLimits() = runTest {
+        val engine = MockEngine { fail("no automatic dispatch") }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val category = CommunityRoute(Section.Favorites, id = 5)
+            for (invalid in listOf(category.copy(selector = "clear"), category.copy(page = 2), category.copy(id = -1),
+                CommunityRoute(Section.Message, selector = "read", id = 3), CommunityRoute(Section.Inbox))) {
+                assertEquals(Problem.Busy, assertFailsWith<ForumFailure> { api.community(invalid, automatic = true) }.problem)
+            }
+            api.limits.value = ReadLimits(challenge = true)
+            assertFailsWith<ForumFailure> { api.community(category, automatic = true) }
+            assertFailsWith<ForumFailure> { api.checkReply(reply, requireNotNull(old.replyCheck)) }
+            assertFailsWith<ForumFailure> { api.checkPurchase(Target(Operation.Buy, topic = topic, post = PostId.Original, floor = 0)) }
+            assertTrue(engine.requestHistory.isEmpty())
+        }
+    }
+
+    @Test fun folderAndMoveRecoverFromTheRightListOnlyWithNoUserAction() = runTest {
+        val table = """<table class=k_fav_tbl><tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=2&sf=abc'>星空</a></td>
+            <td><input type=checkbox name='delid[]' value=2></td></tr></table>"""
+        val tab = """<a href='profile.php?action=favor&type=5'>摄影</a>"""
+        val html = viewerMenu + "<div class=k_fav><div class=k_fav_sub>收藏主题 1 篇</div><div class=k_fav_cate>$tab</div>$table</div>"
+        val folder = Draft(Target(Operation.Folder), title = "摄影")
+        val move = Draft(Target(Operation.Move, topic = topic), category = "5")
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals("/profile.php", req.url.encodedPath)
+            assertEquals("favor", req.url.parameters["action"])
+            val category = req.url.parameters["type"]
+            if (category != null) assertEquals("5", category)
+            respond(if (category == null) html else html.replace("<a href='profile", "<a aria-current=page href='profile"))
+        }
+        val store = Store(AccountData(1))
+        val library = Library(backgroundScope, store) { fail() }
+        for (draft in listOf(folder, move)) {
+            val id = draft.target.operation.name
+            val row = Attempt(id, draft.target, origin = "1.2.1", digest = draft.intentDigest(Extras(), id))
+            library.begin(row, draft)
+            assertEquals(ResultState.Checking, library.finish(row, Receipt.Unknown).state)
+        }
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(nowMillis() + 20_000 + testScheduler.currentTime) }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            val done = library.data.first { it.historyOfActions.size == 2 }
+            assertTrue(done.operations.all { it.state == ResultState.Satisfied && it.checks == 1 })
+            assertEquals(2, engine.requestHistory.size)
+        }
+    }
+
+    @Test fun retryAfterOnAValidFirstPageStopsTheNextAutomaticRead() = runTest {
+        var sent = 0
+        var reads = 0
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val first = text.substringBefore("<div class=k_flr id=pid41>")
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> { sent++; respond("操作完成") }
+            req.url.encodedPath == "/post.php" -> respond(form)
+            else -> {
+                reads++
+                if (sent == 0) respond(first) else respond(first +
+                    "<div class=pages><a href='read.php?tid=2&sf=abc&page=2'>下一页</a></div>",
+                    headers = headersOf(HttpHeaders.RetryAfter, "60"))
+            }
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            assertEquals(Receipt.Unknown, api.submit(api.prepare(reply.target), reply.copy(category = "2"), Extras()))
+            assertTrue(api.automaticPaused)
+            assertEquals(1, sent)
+            assertEquals(2, reads)
+        }
+    }
+
+    @Test fun aReservationCannotDispatchForAnotherOwnerOrDuringANewChallenge() = runTest {
+        for (switch in listOf(true, false)) {
+            val engine = MockEngine { respond(text) }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                var reservations = 0
+                assertFailsWith<ForumFailure> {
+                    api.recoverReading(PageKey.Read(topic)) {
+                        reservations++
+                        if (switch) api.bindOwner(72) else api.limits.value = ReadLimits(challenge = true)
+                    }
+                }
+                assertEquals(1, reservations)
+                assertTrue(engine.requestHistory.isEmpty())
+            }
+        }
+    }
+
+    @Test fun retryDeadlinesRespectHttpDatesBadHeadersAndLocalBackoff() {
+        val initial = ReadLimits()
+        assertEquals(30_000L, initial.backOff(0, true, "bad").until)
+        assertEquals(5_000L, initial.backOff(0, false, null).until)
+        assertEquals(5_000L, initial.backOff(0, false, "0").until)
+        assertEquals(605_000L, initial.backOff(5000, true, "600").until)
+        assertEquals(65_000L, initial.backOff(5000, true, "Sun, 06 Nov 1994 08:50:37 GMT", "Sun, 06 Nov 1994 08:49:37 GMT").until)
+        assertEquals(300_000L, ReadLimits(failures = 6).backOff(0, false, null).until)
+    }
+
+    @Test fun throttledPaidReadKeepsItsBudgetAcrossReconnectAndRestart() = runTest {
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val buy = Target(Operation.Buy, topic = topic, post = PostId.Original, floor = 0)
+        val row = Attempt("paid", buy, price = 10, paid = true, origin = "1.2.1", state = ResultState.Refresh)
+        val store = Store(AccountData(1, historyOfActions = listOf(row)))
+        val library = Library(backgroundScope, store) { fail() }
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            when (req.url.encodedPath) {
+                "/index.php" -> respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "12"))
+                "/read.php" -> respond(buyExample.substringBefore("<input type=button") + "</legend>示例正文</fieldset></div></div>")
+                else -> fail("payment replay")
+            }
+        }
+        var saved = byteArrayOf()
+        ForumClient(Session(clock) {}, { saved = it }, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            assertFailsWith<ForumFailure> { api.fetch(PageKey.Home) }
+            val restored = Session(clock).apply { restore(saved) }
+            assertEquals(12_000L, restored.limits.value.until)
+            val worker = OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }),
+                { false }, { fail() }) {}
+            repeat(10) { worker.connected() }
+            advanceTimeBy(11999); runCurrent()
+            assertEquals(1, engine.requestHistory.size)
+            assertEquals(0, store.records.operations.single().checks)
+            repeat(5) { worker.connected() }
+            advanceTimeBy(1); runCurrent()
+            val done = library.data.first { it.operations.single().state == ResultState.Completed }.operations.single()
+            assertEquals(1, done.checks)
+            assertTrue(done.paid)
+            assertEquals(2, engine.requestHistory.size)
+            assertEquals(done, store.records.historyOfActions.single())
+        }
+    }
+
+    @Test fun challengeNeedsANewVerifiedLoginEvenAfterAnOrdinaryHomePage() = runTest {
+        var first = true
+        val engine = MockEngine { req -> when {
+            first -> { first = false; respond("<p>安全验证</p>") }
+            req.url.encodedPath == "/index.php" -> respond(viewerMenu + Samples.Home)
+            req.method == HttpMethod.Post -> respond("<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>跳转</a>")
+            else -> respond(Samples.Login)
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            assertEquals(Problem.Verification, assertFailsWith<ForumFailure> { api.fetch(PageKey.Home) }.problem)
+            api.fetch(PageKey.Home)
+            assertTrue(api.automaticPaused)
+            assertFailsWith<ForumFailure> { api.recoverReading(PageKey.Read(topic)) }
+            assertEquals(2, engine.requestHistory.size)
+            api.login("synthetic", "example")
+            assertFalse(api.automaticPaused)
+            assertEquals(5, engine.requestHistory.size)
+        }
+    }
+
+    @Test fun laterRedirectOnlyReplyOnSameClientConfirmsAfter503() = runTest {
+        var now = 0L
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(now) }
+        var sent = 0
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val engine = MockEngine { req -> when {
+            req.url.encodedPath == "/index.php" -> respond("", HttpStatusCode.ServiceUnavailable)
+            req.method == HttpMethod.Post -> { sent++; respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "read.php?tid=2&sf=abc#pid41")) }
+            req.url.encodedPath == "/post.php" -> respond(form)
+            else -> respond(if (sent > 0) text else text.substringBefore("<div class=k_flr id=pid41>"))
+        } }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine) { followRedirects = false }).use { api ->
+            api.bindOwner(71)
+            assertFailsWith<ForumFailure> { api.fetch(PageKey.Home) }
+            now = 4999
+            assertTrue(api.automaticPaused)
+            now++
+            val prepared = api.prepare(reply.target)
+            assertEquals(Receipt.Confirmed, api.submit(prepared, reply.copy(category = "2"), Extras()))
+            assertEquals("2/41", prepared.verifiedPost?.evidenceId())
+            assertEquals(1, sent)
+            assertEquals(2, engine.requestHistory.count { it.url.encodedPath == "/read.php" })
+        }
+    }
+    @Test fun freshDirectResultsNeverClaimToBeHistorical() = runTest {
+        val store = Store(AccountData(1))
+        val library = Library(backgroundScope, store) { fail() }
+        val direct = Operation.entries.filter { it.evidence == Evidence.DirectOnly }
+        assertEquals(15, direct.size)
+        for (op in direct) {
+            val row = Attempt(op.name, Target(op), origin = "1.2.1", submittedAt = nowMillis())
+            library.begin(row, Draft(row.target))
+            library.finish(row, WriteForms.receipt(op, "操作完成", 71))
+        }
+        assertEquals(15, store.records.attempts.size)
+        assertTrue(store.records.attempts.none { "历史" in it.state.label })
+    }
+
+    @Test fun sameClientRecoversAfterServiceUnavailable() = runTest {
+        var now = kotlin.time.Instant.fromEpochMilliseconds(0)
+        val clock = object : kotlin.time.Clock { override fun now() = now }
+        val engine = MockEngine { respond("", io.ktor.http.HttpStatusCode.ServiceUnavailable) }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            assertFailsWith<ForumFailure> { api.fetch(PageKey.Home) }
+            assertTrue(api.automaticPaused)
+            now = kotlin.time.Instant.fromEpochMilliseconds(300_000)
+            assertFalse(api.automaticPaused)
+            assertEquals(1, engine.requestHistory.size)
+        }
+    }
+
+    @Test fun cachedFaceMappingIsUsedWhenTheTopicReopens() = runTest {
+        val root = "0000000000"
+        val mapping = "face[10]=['em/em01.gif',''];"
+        val icon = parseEmoticons(root, mapping).getValue(10)
+        val draft = reply.copy(body = "远山和树。\n[s:10]")
+        val row = old.copy(creation = draft, replyCheck = old.replyCheck!!.copy(smileRoot = root))
+        val engine = MockEngine { if (it.url.encodedPath.endsWith("face.js")) respond(mapping) else respond(text.replace("https://example.org/a.png", icon)) }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            api.emoticons(root)
+            api.recoveryRows = { listOf(row) }
+            var matches = emptyList<Resolution>()
+            api.observedReading = { matches = it }
+            api.fetch(PageKey.Read(topic))
+            assertEquals(listOf("2/41"), matches.map { it.proof })
+            assertEquals(2, engine.requestHistory.size)
+        }
+    }
+
+    @Test fun lostFaceReplySurvivesRestartAndCrossesTheTailOnlyOnce() = runTest {
+        val root = "0000000000"
+        val script = "face[10]=['em/em01.gif',''];\nface[11]=['em/em02.gif',''];\nface[12]=['em/em03.gif',''];"
+        val table = parseEmoticons(root, script)
+        val draft = reply.copy(body = "远山和树。\n[s:10][s:10][s:11]", category = "2")
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+            .replace("</form>", "<div class=ped_facebox><div id=smiliebox></div></div></form>") +
+            "<script src='data/bbscache/face.js'></script><script>var imgpath = '$root';</script>"
+        val before = text.substringBefore("<div class=k_flr id=pid41>")
+        val store = Store(AccountData(1))
+        var sent = 0
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> { sent++; throw kotlinx.io.IOException("lost") }
+            req.url.encodedPath == "/post.php" -> respond(form)
+            req.url.encodedPath.endsWith("face.js") -> respond(script)
+            sent == 0 -> respond(before)
+            else -> throw kotlinx.io.IOException("offline")
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            val composer = Composer(backgroundScope, library, ForumRepository(backgroundScope, store, { fail() }), api, { fail() }, { fail() })
+            composer.open(draft.target)
+            composer.state.first { it?.defaults != null }
+            composer.emoticons()
+            composer.edit(draft)
+            composer.send()
+            composer.state.first { it?.receipt == Receipt.Unknown }
+            assertEquals(1, sent)
+            assertEquals(1, engine.requestHistory.count { it.url.encodedPath.endsWith("face.js") })
+        }
+        val row = Json.decodeFromString<Attempt>(Json.encodeToString(store.records.attempts.single())).copy(nextAt = 0)
+        assertEquals(setOf(10,11), row.faces?.used?.keys)
+        val icons = listOf(10,10,11).joinToString("") { "<img src='${table.getValue(it)}'>" }
+        val after = text.replace("<img src='https://example.org/a.png'>", icons)
+        fun match(value: Attempt, html: String) = matchReading(listOf(value), ForumParser.parse(PageKey.Read(topic), html) as ForumPage.Reading, 71, html)
+        assertEquals(1, match(row, after).size)
+        assertTrue(match(row, after.replace(root, "1111111111")).isEmpty())
+        assertTrue(match(row, after.replaceFirst("em01", "em02")).isEmpty())
+        assertTrue(match(row, after.replace("pid41><a", "pid41><a").replace("uid=71'>甲", "uid=72'>甲")).isEmpty())
+        assertTrue(match(row, after + after.substringAfter(before).replace("pid41", "pid42")).isEmpty())
+        assertTrue(match(row.copy(faces = null), after).isEmpty())
+        val editTarget = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(41))
+        val edit = row.copy(target = editTarget, creation = draft.copy(target = editTarget), replyCheck = null)
+        assertEquals(ResultState.Satisfied, match(edit, after).single().state)
+        assertTrue(edit.copy(faces = null).missingFaces())
+        for (legacy in listOf(false, true)) {
+            val persisted = if (legacy) row.copy(faces = null, origin = "1.2.0") else row
+            val restored = Store(AccountData(1, attempts = listOf(persisted)))
+            val reads = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                when {
+                    req.url.encodedPath.endsWith("face.js") -> { assertTrue(legacy); respond(script) }
+                    req.url.encodedPath != "/read.php" -> fail("unexpected read")
+                    req.url.parameters["page"] == "2" -> respond(after.replace("pid40", "pid42"))
+                    else -> respond(before + "<div class=pages><a href='read.php?tid=2&sf=abc&page=2'>下一页</a></div>")
+                }
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(reads)).use { api ->
+                api.bindOwner(71)
+                val library = Library(backgroundScope, restored) { fail() }
+                OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, restored, { fail() }), { false }, { fail() }) {}
+                library.data.first { it.historyOfActions.isNotEmpty() }
+                assertEquals("2/41", restored.records.historyOfActions.single().evidenceId)
+                assertEquals(if (legacy) 3 else 2, reads.requestHistory.size)
+                assertEquals(1, restored.records.historyOfActions.single().checks)
+            }
+        }
+        assertEquals(1, sent)
+    }
+
+    @Test fun differentBytesCanEnterTheSecondTransaction() = runTest {
+        val draft = reply.copy(body = "补图", files = 1)
+        val store = Store(AccountData(1))
+        val library = Library(backgroundScope, store) { fail() }
+        suspend fun begin(id: String, value: Byte) {
+            val extras = Extras(uploads = listOf(Upload("png", byteArrayOf(value))))
+            val row = Attempt(id, draft.target, draft, origin = "1.2.1", digest = draft.intentDigest(extras, id))
+            library.begin(row, draft, extras)
+            library.finish(row, Receipt.Unknown)
+        }
+        begin("one", 1)
+        assertTrue(store.records.attempts.single().archived)
+        assertFailsWith<ForumFailure> { begin("same", 1) }
+        begin("two", 2)
+        assertEquals(2, store.records.attempts.size)
+    }
+
+    private val topic = TopicRef(2, "abc")
+    private val reply = Draft(Target(Operation.Reply, 1, topic), body = "远山和树。\n[img]https://example.org/a.png[/img]")
+    private val old = Attempt("29", reply.target, reply, replyCheck = ReplyCheck(71, PageKey.Read(topic), PostId.Reply(40)))
+    private val text = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+        <div class=k_flr id=pid40><div class=k_flr_body>旧楼</div></div>
+        <div class=k_flr id=pid41><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+        <div class=k_flr_body>远山和树。<br><img src='https://example.org/a.png'></div></div>"""
+
+    @Test fun everyOperationHasAnExplicitEvidenceSourceAndNeverAcceptsGenericSuccess() {
+        assertEquals(31, Operation.entries.size)
+        for (op in Operation.entries) {
+            assertEquals(op.search, op.evidence == Evidence.Query)
+            for (fragment in listOf("操作完成", "成功", "1", "no", "<script>alert('购买成功')</script>", "{\"ok\":true}")) {
+                assertEquals(Receipt.Unknown, WriteForms.receipt(op, fragment, 71), op.name)
+            }
+            assertIs<Receipt.Rejected>(WriteForms.receipt(op, "权限不足", 71))
+        }
+    }
+
+    @Test fun scopedNoticesRequireOneVisibleMatchingAction() {
+        for ((op, message) in listOf(Operation.New to "发帖成功", Operation.Reply to "回复成功", Operation.Quote to "回复成功",
+            Operation.Edit to "编辑成功", Operation.Buy to "购买成功", Operation.Mail to "消息发送成功")) {
+            val notice = "<div class=k_msgbox><div class=k_msgbox_txt>$message</div></div>"
+            assertEquals(when (op) { Operation.Buy -> Receipt.Paid; Operation.Mail -> Receipt.Accepted; else -> Receipt.Confirmed },
+                WriteForms.receipt(op, viewerMenu + notice, 71))
+            for (outer in listOf(".k_flr_body", ".k_msg_read_body", ".nickname", ".signature", ".rightboxa", ".ad", "blockquote", "aside")) {
+                val tag = if (outer.startsWith('.')) "div" else outer
+                val html = viewerMenu + "<$tag class=${outer.drop(1)}>$notice</$tag>"
+                assertEquals(Receipt.Unknown, WriteForms.receipt(op, html, 71), outer)
+            }
+            for (bad in listOf(notice + notice, "<div hidden>$notice</div>", notice + "<div class=error>余额不足</div>",
+                notice.replace(message, "转账成功"), notice.replace(message, "$message，失败"))) {
+                assertEquals(Receipt.Unknown, WriteForms.receipt(op, viewerMenu + bad, 71))
+            }
+        }
+    }
+
+    @Test fun serializedLegacyBatchesBalanceAcrossRepeatedUpgrades() {
+        for (n in listOf(0, 1, 35, 140)) {
+            val raw = (0 until n).joinToString { i -> """{"id":"old-$i","target":{"operation":"${listOf("Transfer", "Claim", "Mail", "Search", "Buy")[i % 5]}"}}""" }
+            val data = Json.decodeFromString<AccountData>("""{"version":1,"attempts":[$raw]}""").migrateDrafts()
+            assertEquals(n, data.operations.size)
+            assertEquals(n, data.operations.distinctBy { it.id }.size)
+            assertTrue(data.operations.all { it.createdAt == null && it.archived })
+            assertEquals(n / 5, data.historyOfActions.size)
+            assertEquals(data, Json.decodeFromString<AccountData>(Json.encodeToString(data)).migrateDrafts())
+        }
+        val pending = reply.copy(pending = true)
+        val migrated = AccountData(1, drafts = listOf(pending, reply)).migrateDrafts()
+        val combined = migrated.copy(drafts = listOf(pending, reply)).migrateDrafts()
+        assertEquals(migrated, combined)
+        assertEquals(reply, combined.attempts.single().creation)
+        assertEquals(reply, combined.drafts.single())
+        assertFails { combined.copy(attempts = combined.attempts + combined.attempts.single().copy(creation = null)).copy(drafts = listOf(pending)).migrateDrafts() }
+    }
+
+    @Test fun transferUsesRecipientAndNormalizedAmountButNeverTheMemo() {
+        val draft = Draft(Target(Operation.Transfer), recipient = "甲", body = "留言")
+        val input = Extras(amount = "1.50")
+        val row = Attempt("one", draft.target, digest = draft.intentDigest(input, "one"), archived = true)
+        assertTrue(row.risk(draft.copy(body = "另一个附言"), input.copy(amount = "1.5")))
+        assertFalse(row.risk(draft.copy(recipient = "乙"), input))
+        assertFalse(row.risk(draft, input.copy(amount = "2")))
+        val json = Json.encodeToString(row)
+        assertFalse(listOf("甲", "留言", "1.50").any { it in json })
+        val packet = Attempt("old", Target(Operation.New, 1), Draft(Target(Operation.New, 1), title = "一", body = "原稿"), packet = true)
+        assertTrue(packet.blocks(packet.creation!!.copy(keywords = "另一个关键词")))
+        assertFalse(packet.blocks(packet.creation.copy(title = "二", body = "另一篇")))
+        assertTrue(packet.risk(packet.creation.copy(title = "二"), Extras(packet = "2")))
+    }
+
+    @Test fun receipt24CannotRelease06Or20AndOneRowCannotSatisfyTwoIntents() {
+        val mail = Draft(Target(Operation.Mail), "星空", "旧消息", recipient = "小川")
+        val legacy = listOf("06", "20").map { Attempt(it, mail.target, mail) }
+        val recent = Attempt("24", mail.target, mail.copy(body = "新消息"), mailCheck = MailCheck(71, listOf(10), true))
+        val page = CommunityPages.parse(CommunityRoute(Section.Tracking), trackingRow, 71)
+        val result = matchTracking(legacy + recent, page, 71).single()
+        assertEquals("24", result.row.id)
+        assertEquals(ResultState.Accepted, result.state)
+        assertTrue(matchTracking(legacy + recent, page, 72).isEmpty())
+        assertTrue(matchTracking(listOf(recent, recent.copy(id = "another")), page, 71).isEmpty())
+    }
+
+    @Test fun interruptedLifecyclePreservesPreparedDraftAndGuardsPossibleSend() {
+        val prepared = old.copy(state = ResultState.Prepared, origin = "1.2.1")
+        val data = AccountData(1, drafts = listOf(reply), attempts = listOf(prepared, prepared.copy(id = "sent", state = ResultState.Unknown)))
+            .recoverInterrupted()
+        assertEquals(ResultState.NotSent, data.historyOfActions.single().state)
+        assertEquals(reply, data.drafts.single())
+        assertTrue(data.attempts.single().blocks(reply))
+        assertEquals(ResultState.Checking, data.attempts.single().state)
+        assertEquals(data, data.recoverInterrupted())
+    }
+
+    private class Store(var records: AccountData) : LibraryStore, PageStore {
+        override suspend fun read() = records
+        override suspend fun update(transform: (AccountData) -> AccountData) = transform(records).also { records = it }
+        override suspend fun get(key: String): Snapshot? = null
+        override suspend fun put(key: String, value: Snapshot) = Unit
+        override suspend fun keys() = emptySet<String>()
+        override suspend fun removeTopic(topicId: Long) = Unit
+    }
+
+    @Test fun onlyConsecutivePagesWithTheSameOwnerAndUniqueBodyCanResolveTheReply() {
+        val boundary = text.substringBefore("<div class=k_flr id=pid41>")
+        val next = "<div class=pages><a href='read.php?tid=2&sf=abc&page=2'>下一页</a></div>"
+        fun parse(n: Int, html: String) = ForumParser.parse(PageKey.Read(topic, n), html) as ForumPage.Reading
+        val first = parse(1, boundary + next)
+        val last = parse(2, text.replace("pid40", "pid42"))
+        val row = old.copy(replyCheck = old.replyCheck!!.copy(requireNext = true))
+        assertEquals("2/41", matchReply(row, listOf(first, last), 71)?.proof)
+        assertNull(matchReply(row, listOf(first), 71))
+        assertNull(matchReply(row, listOf(first, last), 72))
+        assertNull(matchReply(row, listOf(parse(1, text + next), last), 71))
+        assertNull(matchReply(row, listOf(first, parse(3, text)), 71))
+    }
+
+    @Test fun delayedRowsKeepTheirBudgetAndArchiveDoesNotDiscardConcurrentEvidence() = runTest {
+        val ready = old.copy(state = ResultState.Checking, origin = "1.2.0", checks = 2)
+        val waiting = ready.copy(id = "later", nextAt = nowMillis() + 100_000)
+        val store = Store(AccountData(1, attempts = listOf(ready, waiting)))
+        val library = Library(backgroundScope, store) { fail() }
+        val reserved = library.reserveChecks(listOf(ready, waiting)).single()
+        assertEquals(ResultState.Unverifiable, reserved.state)
+        assertEquals(3, reserved.checks)
+        assertTrue(library.reserveChecks(listOf(reserved, waiting)).isEmpty())
+        assertTrue(waiting in store.records.attempts)
+        library.archive(listOf(waiting))
+        library.awaitWrites()
+        library.resolve(listOf(Resolution(waiting, ResultState.Completed, "本人新楼", "2/41")))
+        assertTrue(store.records.historyOfActions.single().archived)
+        library.resolve(listOf(Resolution(reserved, ResultState.Completed, "同一楼", "2/41")))
+        assertEquals(reserved, store.records.attempts.single())
+        library.finish(waiting, Receipt.Unknown)
+        assertEquals(ResultState.Completed, store.records.historyOfActions.single().state)
+    }
+
+    @Test fun paidReceiptSurvivesLateFailureAndSuccessfulReread() = runTest {
+        val buy = Target(Operation.Buy, topic = topic, post = PostId.Original, floor = 0)
+        val pending = Attempt("payment", buy, origin = "1.2.1")
+        val store = Store(AccountData(1))
+        val library = Library(backgroundScope, store) { fail() }
+        library.begin(pending, Draft(buy))
+        library.finish(pending, Receipt.Paid)
+        library.finish(pending, Receipt.Unknown)
+        assertEquals(ResultState.Refresh, store.records.historyOfActions.single().state)
+        assertFailsWith<ForumFailure> { library.begin(pending.copy(id = "again"), Draft(buy), acknowledged = true) }
+        library.finish(pending)
+        val done = store.records.historyOfActions.single()
+        assertTrue(done.paid)
+        assertEquals(ResultState.Completed, done.state)
+    }
+
+    @Test fun oneReadRecovers29WithoutReplayingOrTakingAnAmbiguousPost() = runTest {
+        val data = AccountData(1, attempts = listOf(old, old.copy(id = "other", creation = reply.copy(body = "后来另一篇")))).migrateDrafts()
+        val store = Store(data)
+        val library = Library(backgroundScope, store) { fail() }
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals("/read.php", req.url.encodedPath)
+            assertEquals(setOf("tid", "sf"), req.url.parameters.names())
+            respond(text)
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val repository = ForumRepository(backgroundScope, store, { fail() })
+            OperationRecovery(backgroundScope, library, api, repository, { false }, { fail() }) {}
+            val updated = library.data.first { it.historyOfActions.any { row -> row.id == "29" } }
+            assertEquals(1, engine.requestHistory.size)
+            assertEquals(ResultState.Completed, updated.historyOfActions.single().state)
+            assertEquals(reply, updated.historyOfActions.single().creation)
+            assertEquals("other", updated.attempts.single().id)
+            val parsed = ForumParser.parse(PageKey.Read(topic), text) as ForumPage.Reading
+            assertTrue(matchReading(listOf(old, old.copy(id = "same")), parsed, 71, text).isEmpty())
+            assertTrue(matchReading(listOf(old), parsed, 72, text).isEmpty())
+            library.archive(updated.operations)
+            library.awaitWrites()
+            assertTrue(library.data.value.operations.all { it.archived })
+            assertEquals(1, engine.requestHistory.size)
+        }
+    }
+}
