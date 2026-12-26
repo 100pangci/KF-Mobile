@@ -96,6 +96,16 @@ def archive(args):
     print(revision, count, digest, APK.stat().st_size)
 
 
+def system_anr(display):
+    focus = [line.strip() for line in display.splitlines() if line.strip().startswith('mCurrentFocus=')]
+    if len(focus) != 1:
+        return False
+    match = re.fullmatch(r'mCurrentFocus=Window\{[\da-fA-F]+ u0 Application Not Responding: ([\w.:]+)\}', focus[0])
+    return bool(match and match[1] in {'android', 'system', 'com.android.systemui', 'com.android.launcher3',
+                                      'com.android.phone', 'com.android.inputmethod.latin',
+                                      'com.android.permissioncontroller', 'com.android.settings'})
+
+
 def smoke(args):
     count = validate(APK)
     if not re.fullmatch('emulator-[0-9]+', args.serial):
@@ -104,23 +114,41 @@ def smoke(args):
     def adb(*cmd):
         return run('adb', '-s', args.serial, *cmd)
 
+    def click(node):
+        x, y, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
+        adb('shell', 'input', 'tap', str((x + right) // 2), str((y + bottom) // 2))
+
     def find(label, tap=False):
         # A cold, freshly provisioned AVD may return several empty hierarchies in quick succession.
         deadline = time.monotonic() + 45
+        foreground = 'empty'
+        waited = False
         while time.monotonic() < deadline:
             xml = adb('exec-out', 'uiautomator', 'dump', '/dev/tty')
             if '</hierarchy>' not in xml:
                 time.sleep(1)
                 continue
             root = ET.fromstring(xml.split('</hierarchy>', 1)[0] + '</hierarchy>')
+            top = root.find('node')
+            package = top.get('package') if top is not None else None
+            foreground = package if package in {PACKAGE, 'android', 'com.android.systemui', 'com.android.launcher3'} else 'other'
+            # Same restriction as CiFocus.kt. An Android-owned dialog can also be an app ANR.
+            if args.seed and package == 'android':
+                buttons = root.findall(".//node[@resource-id='android:id/aerr_wait'][@enabled='true']")
+                if len(buttons) == 1 and not waited:
+                    if not system_anr(adb('shell', 'dumpsys', 'window', 'displays')):
+                        raise ValueError('Blocking application or unrecognized ANR')
+                    print('Waiting for an unresponsive system process on the disposable AVD', flush=True)
+                    click(buttons[0])
+                    waited = True
+                    continue
             for node in root.iter('node'):
                 if node.get('package') == PACKAGE and (label == node.get('content-desc') or label in node.get('text', '')):
                     if tap:
-                        x, y, right, bottom = map(int, re.findall(r'\d+', node.get('bounds')))
-                        adb('shell', 'input', 'tap', str((x + right) // 2), str((y + bottom) // 2))
+                        click(node)
                     return
             time.sleep(0.5)
-        raise ValueError('Offline fixture did not show ' + label)
+        raise ValueError(f'Offline fixture did not show {label} (foreground={foreground}, systemWait={waited})')
 
     if adb('shell', 'getprop', 'ro.kernel.qemu') != '1' or 'package:' + PACKAGE in adb('shell', 'pm', 'list', 'packages').splitlines():
         raise ValueError('Requires an emulator without KF Mobile installed')
@@ -153,6 +181,9 @@ def smoke(args):
             if 'Success' not in adb('install', '-r', signed):
                 raise ValueError('Installation failed')
             if label == 'seed':
+                adb('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
+                adb('shell', 'wm', 'dismiss-keyguard')
+                adb('shell', 'cmd', 'statusbar', 'collapse')
                 started = adb('shell', 'am', 'start', '-W', '-n', PACKAGE + '/app.kf.bench.BenchActivity')
                 if 'Status: ok' not in started:
                     raise ValueError('Offline fixture failed to start')
