@@ -170,6 +170,65 @@ class ComposerTest {
             }
         }
     }
+    @Test fun roundFourLostDailyReceiptChecksTheBarePageAndNeverReplaysTheAction() = runTest {
+        val target = Target(Operation.Claim)
+        val store = Store()
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals("/kf_growup.php", req.url.encodedPath)
+            if (req.url.parameters.isEmpty()) {
+                paths += "page"
+                respond(dailyPage(dailyOffer))
+            } else {
+                assertEquals(setOf("ok", "safeid"), req.url.parameters.names())
+                assertEquals("3", req.url.parameters["ok"])
+                paths += "claim"
+                throw IOException("lost")
+            }
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val editor = backgroundScope.editor(store, api)
+            editor.open(target); editor.ready(); editor.send(true); editor.send(true)
+            editor.awaitBackgroundResult()
+            assertEquals(ResultState.Checking, store.records.attempts.single().state)
+            assertTrue(store.records.claimBlocked(target))
+            editor.open(target); editor.send(true, newIntent = true)
+            assertNull(editor.state.value)
+            assertEquals(listOf("page", "page", "claim"), paths)
+        }
+        val pending = Json.decodeFromString<AccountData>(Json.encodeToString(store.records)).attempts.single()
+        val old = Attempt("old", target, origin = "1.2.0", archived = true, state = ResultState.Unverifiable)
+        for (uid in listOf(72L, 71L)) {
+            val saved = Store().apply { records = AccountData(1, attempts = listOf(old, pending.copy(nextAt = 0))) }
+            val reads = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                assertEquals("/kf_growup.php", req.url.encodedPath)
+                assertTrue(req.url.parameters.isEmpty())
+                respond(dailyPage())
+            }
+            val scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob())
+            try {
+                ForumClient(Session(pause = {}), {}, HttpClient(reads)).use { api ->
+                    api.bindOwner(uid)
+                    val library = Library(scope, saved) { fail() }
+                    OperationRecovery(scope, library, api, ForumRepository(scope, saved, { fail() }), { false }, { fail() }) {}
+                    val data = library.data.first { state -> state.operations.any { it.id == pending.id && it.state != ResultState.Checking } }
+                    assertEquals(old, data.attempts.single { it.id == old.id })
+                    val resolved = data.operations.single { it.id == pending.id }
+                    assertEquals(if (uid == 71L) ResultState.Satisfied else ResultState.Unverifiable, resolved.state)
+                    assertEquals(if (uid == 71L) 1 else 0, reads.requestHistory.size)
+                    assertEquals(reads.requestHistory.size, resolved.checks)
+                    if (uid == 71L) {
+                        assertContains(resolved.reason, "当日已领")
+                        assertTrue(data.copy(attempts = emptyList()).riskFor(Draft(target), Extras()))
+                    }
+                }
+            } finally { scope.cancel() }
+        }
+    }
+
     @Test fun onlyTheBoundClaimCanUseTheStandaloneRewardNotice() = runTest {
         // R2-007 structure, destinations and affirmative clause. Timing, style and last two characters are synthetic.
         val notice = """<html><head><meta http-equiv=refresh content='2;url=kf_growup.php'></head><body><center><div>提示信息<br><span style='color:red'>领取成功，请明天再来</span><br><a href='kf_growup.php'>如果您的浏览器没有自动跳转,请点击这里</a></div></center></body></html>"""
