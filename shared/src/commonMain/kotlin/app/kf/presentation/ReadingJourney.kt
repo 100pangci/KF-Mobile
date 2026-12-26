@@ -139,7 +139,11 @@ internal class ReadingJourney(
         if (position == owner.last) return
         owner.last = position
         owner.visibleFloor.value = position.floor
-        library.observed(owner.destination.topic, position, owner.recording) {
+        // A pasted link has no title until the selected page has been parsed.
+        val topic = owner.destination.topic
+        val title = loader.state.value.pages.firstOrNull { it.key == position.entry }?.data?.title
+        val visit = if (title.isNullOrBlank() || title == topic.title) topic else topic.copy(title = title)
+        library.observed(visit, position, owner.recording) {
             // A later nested jump must return to this now-established stop, even on immediate backgrounding.
             if (session === owner && owner.recording == Recording.Preview) owner.recording = Recording.Normal
         }

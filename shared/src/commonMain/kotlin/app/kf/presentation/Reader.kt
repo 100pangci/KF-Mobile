@@ -61,7 +61,8 @@ internal class Reader(
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
     val favoriteSync = FavoriteSync(scope, library, client, expired, ::warn)
-    private fun readingSession() = journey.session?.takeIf { route.value.panel == null && route.value.topic != null }
+    // A search or community panel can remain underneath the visible topic for Back.
+    private fun readingSession() = journey.session?.takeIf { route.value.topic?.ref?.id == it.destination.topic.ref.id }
     val composer = Composer(scope, library, repository, client, expired, ::warn, favoriteSync::moved, ::readingSession) { target, verified, page, mailbox ->
         val current = route.value
         val profile = target.operation == Operation.Profile

@@ -32,6 +32,7 @@ import app.kf.data.operations
 import app.kf.data.resultLabel
 import kotlin.time.Instant
 import app.kf.presentation.*
+import app.kf.site.pastedTopic
 import kotlinx.coroutines.flow.collectLatest
 
 @Composable
@@ -508,19 +509,45 @@ private fun SearchBox(reader: Reader, frame: CommunityFrame, state: CommunitySta
     var forum by remember { mutableStateOf(frame.forum) }
     var author by remember { mutableStateOf(frame.author) }
     val data by reader.library.data.collectAsStateWithLifecycle()
-    val valid = value.isNotBlank() || if (forum) author.isNotBlank() else frame.route.member != null
+    val link = forum && (value.contains("://") || value.trimStart().startsWith("//"))
+    val target = remember(value, link) { if (link) value.pastedTopic() else null }
+    val valid = when {
+        link -> target != null
+        forum -> value.isNotBlank() || author.isNotBlank()
+        else -> value.isNotBlank() || frame.route.member != null
+    }
     fun submit() {
-        if (!valid || state.loading) return
+        if (!valid || state.loading || reader.navigation.value.topic != null || reader.navigation.value.panel !== frame) return
         focus.clearFocus()
-        if (forum) reader.searchForum(ForumQuery(value.trim(), author.trim(), frame.route.id)) else frame.search()
+        when {
+            target != null -> reader.open(Topic(target, "主题 ${target.id}"))
+            forum -> reader.searchForum(ForumQuery(value.trim(), author.trim(), frame.route.id))
+            else -> frame.search()
+        }
     }
     Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
         if (reader.viewer != null && frame.route.member == null) Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             TabLabel(if (frame.route.id == null) "论坛" else "版内", forum) { if (!forum) { forum = true; frame.switchSearch(true) } }
             TabLabel("本机", !forum) { if (forum) { forum = false; frame.switchSearch(false) } }
         }
-        SearchField(value, if (forum) "标题关键词" else if (frame.route.member == null) "搜索本机内容" else "筛选该作者的缓存主题", "清空关键词",
-            { value = it.take(120); frame.keyword = value }, Modifier.fillMaxWidth(), ::submit)
+        val hint = when {
+            forum -> "标题关键词或站内主题链接"
+            frame.route.member == null -> "搜索本机内容"
+            else -> "筛选该作者的缓存主题"
+        }
+        SearchField(value, hint, "清空关键词", {
+            // Preserve overlong links as invalid, never open a truncated prefix.
+            value = if (it.contains("://")) it.trim().take(257) else it.take(120)
+            frame.keyword = value
+        }, Modifier.fillMaxWidth(), ::submit)
+        if (link) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(target?.let { "主题 ${it.id}" } ?: "请粘贴包含 tid 和 sf 的绯月主题首页链接", Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium)
+                Button(::submit, enabled = !state.loading && valid) { Text("打开主题") }
+            }
+            return@Column
+        }
         if (forum) SearchField(author, "作者用户名（可选）", "清空用户名", { author = it.take(100); frame.author = author },
             Modifier.padding(top = 8.dp).fillMaxWidth(), ::submit)
         else Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

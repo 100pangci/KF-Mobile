@@ -30,6 +30,18 @@ class BodyParserTest {
         assertEquals("中 English[表情][表情]！旧链接，$long。\n\n末尾\n删除", content.plainText())
     }
 
+    @Test fun pastedTopicRequiresOneCompleteAuthenticatedReadingRoute() {
+        val link = "${ROOT}read.php?tid=73&sf=aBc"
+        assertEquals(TopicRef(73, "aBc"), " $link ".pastedTopic())
+        assertEquals(TopicRef(73, "aBc"), "${ROOT}read.php?sf=aBc&tid=73".pastedTopic())
+        for (invalid in listOf(link.replace("https:", "http:"), link.replace(".com/", ".com.example/"),
+            link.replace("read.php", "post.php"), link.replace("73", "0"), link.replace("73", "9".repeat(24)),
+            link.substringBefore("&sf"), "$link&tid=42", "$link&sf=abc", "$link&action=buy", "$link#pid2",
+            "$link&page=2", "$link&tid", "$link&", "$link\n注释", link + "a".repeat(64))) {
+            assertNull(invalid.pastedTopic(), invalid)
+        }
+    }
+
     @Test fun supportedRoutesRoundTripOnlyObservedParameters() {
         val link = "read.php?tid=2&sf=z&fpage=0&toread=&page=1#pid98"
         val text = assertIs<Block.Text>(parse("<a href='thread.php?fid=3&page=2'>版块</a>、" +

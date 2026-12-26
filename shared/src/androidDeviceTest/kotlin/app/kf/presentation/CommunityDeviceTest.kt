@@ -303,6 +303,8 @@ class CommunityDeviceTest {
         ui.onNodeWithText("指定主题 73").assertIsDisplayed()
         ui.onNodeWithContentDescription("快捷回复").assertExists()
         assertEquals(TopicRef(73, "aBc"), reader.navigation.value.topic?.ref)
+        ui.waitUntil(5_000) { reader.library.data.value.history.isNotEmpty() }
+        assertEquals("示例主题", reader.library.data.value.history.first().topic.title)
         ui.onNodeWithContentDescription("返回").performClick()
         ui.onNodeWithText("主题 73").assertExists()
         assertEquals(listOf(1), forum.readRequests.toList())
@@ -474,8 +476,11 @@ class CommunityDeviceTest {
             <div class=k_flr_body>傍晚的树林。<br><img src='$image'></div></div>"""
         forum.customPage = { _, _ -> start }
         val reader = open()
-        if (fromSearch) ui.onNodeWithContentDescription("搜索").performClick()
-        ui.runOnIdle { reader.open(forum.topic) }
+        if (fromSearch) {
+            ui.onNodeWithContentDescription("搜索").performClick()
+            ui.onAllNodes(hasSetTextAction())[0].performTextInput("https://bbs.99gal.com/read.php?tid=2&sf=abc")
+            ui.onNodeWithText("打开主题").performClick()
+        } else ui.runOnIdle { reader.open(forum.topic) }
         ui.waitUntil(12_000) { reader.reading.state.value.value != null }
         ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
         ui.onNodeWithText("正文").performTextInput("傍晚的树林。\n[img]$image[/img]")
