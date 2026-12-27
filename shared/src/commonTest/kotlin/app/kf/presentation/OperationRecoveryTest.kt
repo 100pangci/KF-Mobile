@@ -30,6 +30,54 @@ class OperationRecoveryTest {
         <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
         <div class=k_flr_body>$content</div></div>"""
 
+    @Test fun roundFiveSiteImagesWithoutNumbersCanOnlyLocateIndependentReplyText() {
+        val target = Target(Operation.Reply, 1, topic)
+        val draft = Draft(target, "none", "山路上的新照片", files = 1)
+        val boundary = ReplyCheck(71, PageKey.Read(topic), PostId.Reply(32), extensions = listOf("png"))
+        val row = Attempt("r", target, draft, state = ResultState.Unverifiable, checks = 3, archived = true, replyCheck = boundary)
+        val image = "<img src='attachment/sky.png' border=0>"
+        val body = draft.body + "<br>" + image
+        val before = "<div class=k_flr id=pid32><div class=k_flr_body>旧楼</div></div>"
+        fun match(content: String, other: List<Attempt> = emptyList(), record: Attempt = row): Resolution? {
+            val html = editedPage(content).replace("<div class=k_flr id=pid33>", before + "<div class=k_flr id=pid33>")
+            val page = ForumParser.parse(PageKey.Read(topic), html) as ForumPage.Reading
+            return matchReading(listOf(record), page, 71, html, contenders = listOf(record) + other).singleOrNull()
+        }
+        val located = assertNotNull(match(body))
+        assertEquals(ResultState.Partial, located.state)
+        assertEquals("2/33", located.proof)
+        assertContains(located.reason, "缺少本次上传的对应编号")
+        assertNull(match(body, listOf(row.copy(id = "another"))))
+        assertNull(match(image, record = row.copy(creation = draft.copy(body = ""))))
+        assertNull(match(body, record = row.copy(replyCheck = boundary.copy(viewer = 72))))
+        for (bad in listOf(body + image, body.replace("png", "gif"), body.replace("attachment/", "https://example.org/"),
+            "<blockquote>$body</blockquote>", image + draft.body, "另一条正文$image")) assertNull(match(bad))
+    }
+
+    @Test fun roundFiveSiteInlineOriginalAndNewImageCannotProveEachOther() {
+        val draft = Draft(editTarget, title = "Re:", body = "补上山路的照片 [attachment=6]", originals = listOf(6), files = 1)
+        val row = Attempt("e", editTarget, draft, state = ResultState.Checking, editCheck = EditCheck(listOf("png")))
+        val old = "<img src='attachment/old.png'>"
+        val addition = "<img src='attachment/new.png'>"
+        val revised = "补上山路的照片<br>"
+        fun match(body: String, record: Attempt = row): Resolution? {
+            val html = editedPage(body)
+            val page = ForumParser.parse(PageKey.Read(topic), html) as ForumPage.Reading
+            return matchReading(listOf(record), page, 71, html).singleOrNull()
+        }
+        val found = assertNotNull(match(revised + old + addition))
+        assertEquals(ResultState.Partial, found.state)
+        assertNull(found.proof)
+        assertContains(found.reason, "原附件")
+        assertContains(found.reason, "未核实")
+        assertNull(match(revised + image(5) + addition))
+        assertNull(match(old + addition, row.copy(creation = draft.copy(body = "[attachment=6]"))))
+        assertNull(match(revised + old + addition, row.copy(creation = draft.copy(removed = setOf(6)))))
+        val numbered = row.copy(creation = draft.copy(title = ""), editCheck = EditCheck(listOf("png"), listOf(7), true))
+        assertEquals(ResultState.Completed, match(revised + image(6) + image(7), numbered)?.state)
+        assertNull(match(revised + image(7) + image(6), numbered))
+    }
+
     @Test fun roundFiveEditEvidenceSeparatesBodyFromIssuedImages() {
         val photos = image(6) + image(7) + image(8, "jpg")
         val html = editedPage(edited.body + photos)

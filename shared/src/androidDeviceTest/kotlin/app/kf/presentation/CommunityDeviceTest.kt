@@ -18,13 +18,22 @@ import org.junit.Rule
 import kotlin.test.*
 
 class CommunityDeviceTest {
-    @Test fun roundFiveDelayedEditKeepsTheOriginalAndUpdatesWithoutAnotherGesture() {
+    @Test fun roundFiveDelayedEditKeepsTheOriginalAndUpdatesWithoutAnotherGesture() = delayedPhotoEdit(true)
+    @Test fun roundFiveSiteEditLocatesNewTextWithoutClaimingEitherImage() = delayedPhotoEdit(false)
+
+    private fun delayedPhotoEdit(numbered: Boolean) {
         val original = "山顶原来的文字"
         val revised = "补上山路的照片"
-        val oldImage = "<img data-aid=6 src='attachment/a.png'>"
-        val newImage = "<img data-aid=7 src='attachment/b.png'>"
-        forum.editForm = app.kf.site.editExample.replace("</form>", "<input type=checkbox checked name='keep[]' value=6></form>")
-        forum.postReceipt = app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>编辑成功</div><i data-aid=7></i></div>"
+        val marker = if (numbered) "" else " [attachment=6]"
+        val oldImage = if (numbered) "<img data-aid=6 src='attachment/a.png'>" else "<img src='attachment/a.png'>"
+        val newImage = if (numbered) "<img data-aid=7 src='attachment/b.png'>" else "<img src='attachment/b.png'>"
+        if (numbered) {
+            forum.editForm = app.kf.site.editExample.replace("</form>", "<input type=checkbox checked name='keep[]' value=6></form>")
+            forum.postReceipt = app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>编辑成功</div><i data-aid=7></i></div>"
+        } else {
+            forum.editForm = app.kf.site.imageEditExample
+            forum.loseReply = true
+        }
         forum.customPage = { _, _ ->
             val updated = forum.readRequests.size >= 3
             app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
@@ -40,14 +49,15 @@ class CommunityDeviceTest {
         val session = reader.journey.session
         ui.onAllNodesWithContentDescription("楼层操作").onLast().performClick()
         ui.onNodeWithText("编辑帖子").performScrollTo().performClick(); editor(reader)
-        ui.onNode(hasSetTextAction() and hasText(original)).performScrollTo().performTextReplacement(revised)
+        ui.onNode(hasSetTextAction() and hasText(original + marker)).performScrollTo().performTextReplacement(revised + marker)
         ui.onNodeWithText("添加附件").performScrollTo().performClick()
         ui.onNodeWithText("提交").assertIsEnabled().performClick()
         ui.waitUntil(12_000) { reader.composer.state.value == null }
         ui.onNodeWithContentDescription("快捷回复").assertIsDisplayed()
         ui.onNodeWithText(original).assertIsDisplayed()
-        assertEquals(ResultState.Partial, reader.library.data.value.operations.single().state)
-        ui.waitUntil(30_000) { reader.library.data.value.operations.single().state == ResultState.Completed }
+        assertEquals(if (numbered) ResultState.Partial else ResultState.Checking, reader.library.data.value.operations.single().state)
+        val expected = if (numbered) ResultState.Completed else ResultState.Partial
+        ui.waitUntil(30_000) { reader.library.data.value.operations.single().state == expected }
         ui.waitUntil(5_000) { ui.onAllNodesWithText(revised).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText(revised).assertIsDisplayed()
         assertSame(session, reader.journey.session)
@@ -56,7 +66,12 @@ class CommunityDeviceTest {
         val saved = runBlocking { app.kf.data.AccountRecords(forum.files, forum.files.accountSlot(71)).read() }.operations.single()
         assertNull(saved.evidenceId)
         assertEquals(1, saved.checks)
-        assertEquals(listOf(7L), saved.editCheck?.issued)
+        assertEquals(if (numbered) listOf(7L) else emptyList(), saved.editCheck?.issued)
+        if (!numbered) {
+            assertTrue(saved.checksStopped)
+            assertEquals(revised + marker, saved.creation?.body)
+            assertContains(saved.reason.orEmpty(), "原附件")
+        }
     }
 
     @Test fun twoSameSubjectMessagesKeepBothBodiesWhenOnlyOneTrackingRowArrives() {
@@ -595,14 +610,23 @@ class CommunityDeviceTest {
         assertEquals(listOf(false), forum.copyChoices.toList())
     }
 
-    @Test fun imageReplyFindsNewPostAndDoesNotDownloadVerifiedBodyAgain() {
+    @Test fun imageReplyFindsNewPostAndDoesNotDownloadVerifiedBodyAgain() = photoReply(true)
+    @Test fun roundFiveSiteReplyFollowsOneNewFloorWhenLocalImageHasNoNumber() = photoReply(false)
+
+    private fun photoReply(numbered: Boolean) {
         val first = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
             <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山路上的风景</div></div>"""
         val reply = """<div class=k_flr id=pid43><div class=k_flr_no data-no=1></div>
             <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
             <div class=k_flr_body>山间的日落<img src='attachment/2026/43.png' data-aid='73'></div></div>"""
-        forum.customPage = { _, _ -> if (forum.submissions.get() == 0) first else first + reply }
+        forum.customPage = { _, _ -> when {
+            forum.submissions.get() == 0 -> first
+            numbered -> first + reply
+            forum.readRequests.size < 4 -> first
+            else -> first + reply.replace(" data-aid='73'", "")
+        } }
+        forum.loseReply = !numbered
         val reader = open { _, receive -> receive(Upload("png", fixturePng("/dusk.png"))) }
         ui.runOnIdle { reader.open(forum.topic) }
         ui.waitUntil(12_000) { reader.reading.state.value.value != null }
@@ -611,14 +635,23 @@ class CommunityDeviceTest {
         ui.onNodeWithContentDescription("完整编辑").performClick()
         ui.onNodeWithText("添加附件").performScrollTo().performClick()
         ui.onNodeWithContentDescription("附件 1 预览").performScrollTo().assertIsDisplayed()
-        timedGesture("image", ui.onNodeWithText("正在发送…"), ui.onNodeWithText("1 楼")) {
+        if (numbered) timedGesture("image", ui.onNodeWithText("正在发送…"), ui.onNodeWithText("1 楼")) {
             ui.onNodeWithText("发送").performClick()
+        } else {
+            ui.onNodeWithText("发送").performClick()
+            ui.waitUntil(12_000) { reader.composer.state.value == null }
+            ui.onNodeWithContentDescription("快捷回复").assertIsDisplayed()
+            ui.waitUntil(30_000) { ui.onAllNodesWithText("山间的日落").fetchSemanticsNodes().isNotEmpty() }
+            val row = reader.library.data.value.operations.single()
+            assertEquals(ResultState.Partial, row.state)
+            assertEquals("2/43", row.evidenceId)
+            assertEquals(1, row.checks)
         }
         ui.waitUntil(20_000) { reader.composer.state.value?.sending != true && !reader.reading.state.value.busy }
         assertEquals(1, forum.submissions.get())
         assertEquals(PostId.Reply(43), reader.journey.session?.destination?.position?.post)
         ui.onNodeWithText("山间的日落").assertIsDisplayed()
-        assertEquals(3, forum.readRequests.size)
+        assertEquals(if (numbered) 3 else 4, forum.readRequests.size)
         assertNull(reader.composer.state.value)
         assertTrue(reader.library.data.value.drafts.isEmpty())
     }
