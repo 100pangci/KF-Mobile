@@ -98,9 +98,10 @@ internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Lon
             if (check == null && draft.files > 0) {
                 val text = row.provenEditText(contenders) ?: return@mapNotNull null
                 val post = page.posts.singleOrNull { it.id == target.post } ?: return@mapNotNull null
+                val blocks = post.editedImageContent
                 if (target.member?.uid != uid || post.authorId != uid || post.number != target.floor ||
-                    post.sales.isNotEmpty() || post.content.firstOrNull() != Block.Text(text)) return@mapNotNull null
-                val images = post.content.drop(1)
+                    post.sales.isNotEmpty() || blocks.firstOrNull() != Block.Text(text)) return@mapNotNull null
+                val images = blocks.drop(1)
                 if (images.size != draft.originals.size + draft.files || images.distinct().size != images.size || images.any {
                     it !is Block.Picture || it.attachmentId != null || it.source.imageSource()?.local() != true
                 }) return@mapNotNull null

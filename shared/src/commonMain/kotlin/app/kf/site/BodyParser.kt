@@ -11,6 +11,26 @@ import com.fleeksoft.ksoup.nodes.TextNode
 internal fun bodyBlocks(body: Element, sales: MutableList<Post.Sale>? = null): List<Block> =
     if (body.excluded() || body.parents().any { it.invisible() }) emptyList() else Body(0, sales).read(body)
 
+private val editTime = Regex("""20[0-9]{2}-[0-9]{2}-[0-9]{2} (?:[01][0-9]|2[0-3]):[0-5][0-9]""")
+
+// Keep the notice in the rendered post. Only the site's separate final line after
+// an image can be excluded when comparing the author's own submitted edit.
+internal fun Element.hasEditNotice(author: String?, blocks: List<Block>): Boolean {
+    if (author.isNullOrBlank() || blocks.size < 2 || blocks[blocks.lastIndex - 1] !is Block.Picture) return false
+    val line = blocks.last() as? Block.Text ?: return false
+    val prefix = "[ 此帖被${author}在"
+    val suffix = "重新编辑 ]"
+    if (!line.value.startsWith(prefix) || !line.value.endsWith(suffix)) return false
+    val stamp = line.value.removePrefix(prefix).removeSuffix(suffix)
+    if (!editTime.matches(stamp)) return false
+    try { kotlin.time.Instant.parse(stamp.replace(' ', 'T') + ":00Z") } catch (_: IllegalArgumentException) { return false }
+    val tail = childNodes().asReversed().asSequence().filterNot { it is TextNode && it.getWholeText().isBlank() }.take(2).toList()
+    val note = tail.firstOrNull() as? Element ?: return false
+    return (tail.getOrNull(1) as? Element)?.tagName() == "img" && note.tagName() == "div" &&
+        note.attr("id").isNotBlank() && note.hasAttr("style") && !note.excluded() &&
+        note.childNodes().singleOrNull() is TextNode && note.text() == line.value && line == Block.Text(line.value)
+}
+
 /** The site keeps the price and purchaser list after unlocking. Never include that list in a snapshot. */
 internal fun Element.unlockedPrice(): Int? = unlockedSale()?.first
 

@@ -185,11 +185,14 @@ internal fun List<ForumPage.Reading>.uniquePost(
     }
 }.singleOrNull()
 
+internal val Post.editedImageContent get() = if (hasEditNotice) content.dropLast(1) else content
+
 internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: List<String> = emptyList(),
                             issued: List<Long> = emptyList()): BodyMatch? {
-    if (content.isEmpty() || issued.size > draft.files || issued.distinct().size != issued.size) return null
+    val blocks = if (draft.target.operation == Operation.Edit && draft.files > 0) editedImageContent else content
+    if (blocks.isEmpty() || issued.size > draft.files || issued.distinct().size != issued.size) return null
     var raw = draft.submittedBody()
-    var parts = content
+    var parts = blocks
     if (draft.target.operation == Operation.Quote) {
         val link = (parts.firstOrNull() as? Block.Quote)?.target ?: return null
         if (link.post == null || link.post != draft.target.post || link.page?.let { it.topic.id != draft.target.topic?.id } == true) return null
@@ -208,16 +211,16 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
     val expected = Semantics()
     if (!expected.expected(raw, faces, draft.files)) return null
     val actual = Semantics().apply {
-        var start = content.size - parts.size
+        var start = blocks.size - parts.size
         for (sale in sales) {
-            if (sale.start < start || sale.endExclusive !in (sale.start + 1)..content.size) return null
-            rendered(content.subList(start, sale.start))
+            if (sale.start < start || sale.endExclusive !in (sale.start + 1)..blocks.size) return null
+            rendered(blocks.subList(start, sale.start))
             mark("sell", sale.price)
-            rendered(content.subList(sale.start, sale.endExclusive))
+            rendered(blocks.subList(sale.start, sale.endExclusive))
             mark("/sell")
             start = sale.endExclusive
         }
-        rendered(content.subList(start, content.size))
+        rendered(blocks.subList(start, blocks.size))
     }.pieces
     val inline = expected.pieces.filter { it.kind == "original" }.map { it.value as Long }
     if (inline.isNotEmpty()) {
