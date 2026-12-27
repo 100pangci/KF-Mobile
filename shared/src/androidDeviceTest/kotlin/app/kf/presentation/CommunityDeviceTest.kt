@@ -21,8 +21,9 @@ class CommunityDeviceTest {
     @Test fun roundFiveDelayedEditKeepsTheOriginalAndUpdatesWithoutAnotherGesture() = delayedPhotoEdit(true)
     @Test fun roundFiveSiteEditLocatesNewTextWithoutClaimingEitherImage() = delayedPhotoEdit(false)
     @Test fun roundFiveSiteUnusableLocationStillUpdatesOnlyTheEditedFloor() = delayedPhotoEdit(false, opaque = true)
+    @Test fun locateEditedTextInPlaceAfterSuccessWithNoPhotoId() = delayedPhotoEdit(false, received = true)
 
-    private fun delayedPhotoEdit(numbered: Boolean, opaque: Boolean = false) {
+    private fun delayedPhotoEdit(numbered: Boolean, opaque: Boolean = false, received: Boolean = false) {
         val original = "山顶原来的文字"
         val revised = "补上山路的照片"
         val marker = if (numbered) "" else " [attachment=6]"
@@ -31,9 +32,11 @@ class CommunityDeviceTest {
         if (numbered) {
             forum.editForm = app.kf.site.editExample.replace("</form>", "<input type=checkbox checked name='keep[]' value=6></form>")
             forum.postReceipt = app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>编辑成功</div><i data-aid=7></i></div>"
-        } else if (opaque) {
+        } else if (opaque || received) {
             forum.editForm = app.kf.site.imageEditExample.replace("<input name=atc_title>", "<input name=atc_title value=' '>")
-            forum.postReceipt = "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=e#a'>"
+            forum.postReceipt = (if (received) app.kf.site.viewerMenu +
+                "<div class=k_msgbox><div class=k_msgbox_txt>编辑成功</div></div>" else "") +
+                "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=e#a'>"
         } else {
             forum.editForm = app.kf.site.imageEditExample
             forum.loseReply = true
@@ -47,7 +50,8 @@ class CommunityDeviceTest {
                 <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div>
                 <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
                 <div class=k_floormenu><a href='post.php?action=modify&fid=1&tid=2&pid=33&article=2'>修改</a></div>
-                <div class=k_flr_body>${if (updated) revised else original}$oldImage${if (updated) newImage else ""}${if (updated && opaque) footer else ""}</div></div>"""
+                <div class=k_flr_body>${if (updated) revised else original}$oldImage${if (updated) newImage else ""}${if (updated && (opaque || received)) footer else ""}</div></div>""" +
+                if (received && updated) "<div class=k_flr id=pid34><div class=k_flr_no data-no=3></div><div class=k_flr_body>后来的一层</div></div>" else ""
         }
         val reader = open { _, receive -> receive(Upload("png", fixturePng("/dusk.png"))) }
         ui.runOnIdle { reader.open(forum.topic) }
@@ -61,9 +65,9 @@ class CommunityDeviceTest {
         ui.waitUntil(12_000) { reader.composer.state.value == null }
         ui.onNodeWithContentDescription("快捷回复").assertIsDisplayed()
         ui.onNodeWithText(original).assertIsDisplayed()
-        assertEquals(if (numbered) ResultState.Partial else ResultState.Checking, reader.library.data.value.operations.single().state)
+        assertEquals(if (numbered || received) ResultState.Partial else ResultState.Checking, reader.library.data.value.operations.single().state)
         val expected = if (numbered) ResultState.Completed else ResultState.Partial
-        ui.waitUntil(30_000) { reader.library.data.value.operations.single().state == expected }
+        ui.waitUntil(30_000) { reader.library.data.value.operations.single().let { it.state == expected && it.checks == 1 && !it.checkingNow } }
         ui.waitUntil(5_000) { ui.onAllNodesWithText(revised).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText(revised).assertIsDisplayed()
         assertSame(session, reader.journey.session)
@@ -76,7 +80,8 @@ class CommunityDeviceTest {
         if (!numbered) {
             assertTrue(saved.checksStopped)
             assertEquals(revised + marker, saved.creation?.body)
-            if (opaque) assertEquals(" ", saved.creation?.title)
+            if (opaque || received) assertEquals(" ", saved.creation?.title)
+            assertContains(saved.reason, "原楼正文已核实")
             assertContains(saved.reason.orEmpty(), "原附件")
         }
     }
@@ -619,12 +624,16 @@ class CommunityDeviceTest {
 
     @Test fun imageReplyFindsNewPostAndDoesNotDownloadVerifiedBodyAgain() = photoReply(true)
     @Test fun roundFiveSiteReplyFollowsOneNewFloorWhenLocalImageHasNoNumber() = photoReply(false)
+    @Test fun locateReplyBeyondTheViewportWithAnIdOnlyOnTheReceipt() = photoReply(false, received = true)
 
-    private fun photoReply(numbered: Boolean) {
+    private fun photoReply(numbered: Boolean, received: Boolean = false) {
         val first = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
-            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山路上的风景</div></div>"""
-        val reply = """<div class=k_flr id=pid43><div class=k_flr_no data-no=1></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山路上的风景</div></div>""" +
+            if (received) (1..10).joinToString("") { n ->
+                "<div class=k_flr id=pid${n+30}><div class=k_flr_no data-no=$n></div><div class=k_flr_body>此前的回复 $n</div></div>"
+            } else ""
+        val reply = """<div class=k_flr id=pid43><div class=k_flr_no data-no=${if (received) 11 else 1}></div>
             <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
             <div class=k_flr_body>山间的日落<img src='attachment/2026/43.png' data-aid='73'></div></div>"""
         forum.customPage = { _, _ -> when {
@@ -633,7 +642,10 @@ class CommunityDeviceTest {
             forum.readRequests.size < 4 -> first
             else -> first + reply.replace(" data-aid='73'", "")
         } }
-        forum.loseReply = !numbered
+        forum.loseReply = !numbered && !received
+        if (received) forum.postReceipt = app.kf.site.viewerMenu +
+            "<div class=k_msgbox><div class=k_msgbox_txt>回复成功</div><i data-aid=73></i></div>" +
+            "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=e#a'>"
         val reader = open { _, receive -> receive(Upload("png", fixturePng("/dusk.png"))) }
         ui.runOnIdle { reader.open(forum.topic) }
         ui.waitUntil(12_000) { reader.reading.state.value.value != null }
@@ -653,6 +665,10 @@ class CommunityDeviceTest {
             assertEquals(ResultState.Partial, row.state)
             assertEquals("2/43", row.evidenceId)
             assertEquals(1, row.checks)
+            if (received) {
+                assertEquals(listOf(73L), row.replyCheck?.issued)
+                ui.onNodeWithText("11 楼").assertIsDisplayed()
+            }
         }
         ui.waitUntil(20_000) { reader.composer.state.value?.sending != true && !reader.reading.state.value.busy }
         assertEquals(1, forum.submissions.get())

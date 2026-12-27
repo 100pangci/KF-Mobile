@@ -16,6 +16,102 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
+    @Test fun locateEditedTextAfterReceiptWithoutUploadIdAndStaleFirstRead() = locatePhoto(edit = true)
+    @Test fun locateReplyAfterReceiptWithAnUnnumberedPhotoOnThePage() = locatePhoto(edit = false, issued = true)
+    @Test fun locateReplyAfterReceiptAndGenericLastPageHint() = locatePhoto(edit = false, hint = true)
+    @Test fun locateReplyWithOnlyAPostIdAfterTheNextPageAppears() = locatePhoto(edit = false, rollover = true)
+    @Test fun locateEditedTextAfterReceiptAndGenericLastPageHint() = locatePhoto(edit = true, hint = true)
+    @Test fun locateEditedTextWithIssuedIdButNoNumbersOnEitherPicture() = locatePhoto(edit = true, issued = true)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun locatePhoto(edit: Boolean, issued: Boolean = false, hint: Boolean = false, rollover: Boolean = false) = runTest {
+        val topic = TopicRef(2, "abc")
+        val target = if (edit) Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(33), 2)
+            else Target(Operation.Reply, 1, topic)
+        val form = if (edit) imageEditExample.replace("<input name=atc_title>", "<input name=atc_title value=' '>")
+            else newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val header = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pid32><div class=k_flr_body>旧楼</div></div>"""
+        val original = "<img src='attachment/old.png'>"
+        val caption = "山顶的日落和傍晚的夜景"
+        val notice = "<div id=edit33 style='color:gray'>[ 此帖被甲在2026-03-08 17:32重新编辑 ]</div>"
+        fun post(body: String) = """<div class=k_flr id=pid33><div class=k_flr_no data-no=2></div>
+            <a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a><div class=k_flr_body>$body</div></div>"""
+        val before = header + if (edit) post("山顶原来的文字$original") else ""
+        val after = header + post(caption + (if (edit) original else "") + "<img src='attachment/new.png'>" + if (edit) notice else "")
+        val success = if (edit) "编辑成功" else "回复成功"
+        val attachment = if (issued) "<i data-aid=7></i>" else ""
+        val receipt = viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>$success</div>$attachment</div>" + when {
+            hint -> "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=e#a'>"
+            rollover -> "<meta http-equiv=refresh content='0;url=read.php?tid=2#pid33'>"
+            else -> ""
+        }
+        val store = Store()
+        var visible = false
+        var writes = 0
+        var reads = 0
+        var forms = 0
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> { writes++; respond(receipt) }
+            req.url.encodedPath == "/post.php" -> { forms++; respond(form) }
+            else -> {
+                assertEquals(HttpMethod.Get, req.method)
+                reads++
+                val next = rollover && visible && reads == 4
+                assertEquals(PageKey.Read(topic, if (next) 2 else 1).address(), req.url.toString())
+                respond(when {
+                    !visible -> before
+                    next -> after.replace("<div class=k_flr id=pid32><div class=k_flr_body>旧楼</div></div>", "")
+                    rollover -> before + "<div class=pages><a href='read.php?tid=2&sf=abc&page=2'>下一页</a></div>"
+                    else -> after
+                })
+            }
+        } }
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(nowMillis() + 20_000 + testScheduler.currentTime) }
+        ForumClient(Session(clock, pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            val repo = ForumRepository(backgroundScope, store, { fail() })
+            val session = ReadingSession(Destination(Topic(topic, "游记"), PageKey.Read(topic)), Recording.Normal)
+            val jumps = mutableListOf<PostId?>()
+            val refreshed = CompletableDeferred<ForumPage.Reading>()
+            val editor = Composer(backgroundScope, library, repo, api, { fail() }, { fail() }, readingSession = { session }) { _, link, _, _ ->
+                jumps += link?.post
+            }
+            editor.open(target)
+            val draft = editor.ready().draft.copy(body = caption + if (edit) " [attachment=6]" else "", category = "2", files = 1)
+            val extras = Extras(listOf(Upload("png", byteArrayOf(1))))
+            editor.edit(draft, extras); editor.send(); editor.send(); editor.awaitBackgroundResult()
+            val pending = Json.decodeFromString<Attempt>(Json.encodeToString(store.records.operations.single()))
+            assertEquals(1, writes)
+            assertEquals(if (edit) 2 else 1, forms)
+            assertEquals(ResultState.Partial, pending.state)
+            assertTrue(if (edit) pending.awaitingEdit else pending.awaitingFloor, "receipt arrived but the page still needs to be located")
+            assertTrue(jumps.isEmpty())
+            assertEquals(if (edit) 1 else 2, reads)
+            assertTrue(pending.blocks(draft, extras))
+            visible = true
+            OperationRecovery(backgroundScope, library, api, repo, { false }, { fail() }, editor::replyResolved) {
+                if (it.source?.page == (if (rollover) 2 else 1)) assertTrue(refreshed.complete(it))
+            }
+            val saved = library.data.first { it.operations.single().let { row -> row.checks > 0 && !row.checkingNow } }.operations.single()
+            assertContains(saved.reason, if (edit) "原楼正文已核实" else "缺少本次上传的对应编号")
+            assertEquals(ResultState.Partial, saved.state)
+            assertEquals(1, saved.checks)
+            assertEquals(if (edit) null else "2/33", saved.evidenceId)
+            val page = refreshed.await()
+            testScheduler.runCurrent()
+            assertEquals(if (edit) emptyList() else listOf(PostId.Reply(33)), jumps)
+            assertEquals(caption, (page.posts.last().content.first() as Block.Text).value)
+            assertEquals(if (issued) listOf(7L) else emptyList(), saved.editCheck?.issued ?: saved.replyCheck?.issued)
+            assertEquals(draft, saved.creation)
+            assertTrue(saved.blocks(draft, extras))
+            assertEquals(1, writes)
+            assertEquals(if (edit) 2 else if (rollover) 4 else 3, reads)
+            if (!issued || !edit) assertFalse(saved.awaitingEdit || saved.awaitingFloor)
+        }
+    }
+
     @Test fun roundFiveSiteOpaqueEditRedirectMustNotEraseThePreparedOriginalFloor() = runTest {
         val target = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
         val extras = Extras(uploads = listOf(Upload("png", byteArrayOf(1, 2))))

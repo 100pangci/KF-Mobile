@@ -33,6 +33,36 @@ class OperationRecoveryTest {
     private val editNote = "[ 此帖被甲在2026-03-08 17:32重新编辑 ]"
     private val editFooter = "<div id=edit33 style='color:gray'>$editNote</div>"
 
+    @Test fun locateReplyAndEditUsingTextOnlyWhenEveryPhotoNumberIsAbsent() {
+        val caption = "山间的落日"
+        val first = "<img src='attachment/old.png'>"
+        val second = "<img src='attachment/new.png'>"
+        val draft = Draft(editTarget, " ", "$caption [attachment=6]", files = 1, originals = listOf(6))
+        fun edit(body: String, content: Draft = draft) = (ForumParser.parse(PageKey.Read(topic), editedPage(body + editFooter))
+            as ForumPage.Reading).matchEdit(content, 71, emptyMap(), listOf("png"), listOf(7))
+        val match = assertNotNull(edit(caption + first + second))
+        assertFalse(match.body.bound)
+        assertContains(assertNotNull(match.partial(1, edit = true)), "原附件")
+        for (body in listOf(first + second, caption + first + first, caption + first + image(8), caption + image(7) + second,
+            caption + first + second.replace("png", "gif"), caption + first + second.replace("attachment/", "https://example.org/"),
+            caption + first, caption + first + second + "补充")) assertNull(edit(body), body)
+        assertNull(edit(first + second, draft.copy(body = "[attachment=6]")))
+        assertNull(edit(caption + second, draft.copy(removed = setOf(6))))
+
+        val photo = reply.copy(body = caption, files = 1)
+        val row = old.copy(creation = photo, replyCheck = old.replyCheck!!.copy(extensions = listOf("png"), issued = listOf(7)))
+        fun locate(body: String, current: Attempt = row, others: List<Attempt> = emptyList()): Resolution? {
+            val html = text.substringBeforeLast("<div class=k_flr_body>") + "<div class=k_flr_body>$body</div></div>"
+            return matchReading(listOf(current), ForumParser.parse(PageKey.Read(topic), html) as ForumPage.Reading, 71, html,
+                contenders = listOf(current) + others).singleOrNull()
+        }
+        assertEquals(ResultState.Partial, locate(caption + second)?.state)
+        assertNull(locate(second, row.copy(creation = photo.copy(body = ""))))
+        assertNull(locate(caption + image(8)))
+        assertNull(locate(caption + second, others = listOf(row.copy(id = "other"))))
+        assertEquals(ResultState.Completed, locate(caption + image(7))?.state)
+    }
+
     @Test fun roundFiveSiteVisibleEditFooterIsNotPartOfTheSubmittedCaption() {
         val text = "山间的晚霞"
         val draft = Draft(editTarget, " ", "$text [attachment=6]", files = 1, originals = listOf(6))

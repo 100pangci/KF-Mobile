@@ -10,6 +10,66 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class RichReplyTest {
+    @Test fun locateReplyWithOnlyAPostIdFromTheOriginalTailAndItsNewNeighbor() = runTest {
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val header = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>"
+        fun next(n: Int) = "<div class=pages><a href='read.php?tid=2&sf=abc&page=$n'>下一页</a></div>"
+        val first = header + "<div class=k_flr id=pidtpc><div class=k_flr_body>游记</div></div>" + next(3)
+        val tail = header + "<div class=k_flr id=pid81><div class=k_flr_body>旧楼</div></div>"
+        val added = """<div class=k_flr id=pid82><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>山间的落日<img src='attachment/sunset.png'></div></div>"""
+        for (case in listOf("tail", "neighbor", "wrongId", "wrongOwner", "explicit", "duplicate")) {
+            val reads = mutableListOf<Int>()
+            var writes = 0
+            val engine = MockEngine { req -> when {
+                req.method == HttpMethod.Post -> {
+                    writes++
+                    val page = if (case == "explicit") "&amp;page=1" else ""
+                    respond("<meta http-equiv=refresh content='0;url=read.php?tid=2$page#pid82'>")
+                }
+                req.url.encodedPath == "/post.php" -> respond(form)
+                else -> {
+                    assertEquals(HttpMethod.Get, req.method)
+                    assertEquals("/read.php", req.url.encodedPath)
+                    assertEquals("abc", req.url.parameters["sf"])
+                    val n = req.url.parameters["page"]?.toInt() ?: 1
+                    reads += n
+                    respond(when (n) {
+                        1 -> first
+                        3 -> tail + when {
+                            writes == 0 -> ""
+                            case == "tail" -> added
+                            else -> next(4)
+                        }
+                        4 -> header + when (case) {
+                            "wrongId" -> added.replace("pid82", "pid83")
+                            "wrongOwner" -> added.replace("uid=71", "uid=72")
+                            "duplicate" -> added + added
+                            else -> added
+                        }
+                        else -> fail("unexpected page $n")
+                    })
+                }
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val prepared = api.prepare(target)
+                val draft = Draft(target, body = "山间的落日", category = "2", files = 1)
+                val receipt = api.submit(prepared, draft, Extras(listOf(Upload("png", byteArrayOf(1)))))
+                assertEquals(1, writes)
+                assertEquals(when (case) {
+                    "tail" -> listOf(1, 3, 3)
+                    "explicit" -> listOf(1, 3, 1)
+                    else -> listOf(1, 3, 3, 4)
+                }, reads, case)
+                val found = case == "tail" || case == "neighbor"
+                assertEquals(if (found) Receipt.Confirmed else Receipt.Unknown, receipt, case)
+                assertEquals(if (found) PostId.Reply(82) else null, prepared.verifiedPost?.post)
+                if (found) assertContains(assertNotNull(prepared.partial), "缺少本次上传的对应编号")
+            }
+        }
+    }
+
     @Test fun sameTopicAnchorWithoutLocatorUsesOnlyTheAuthenticatedOriginalRoute() = runTest {
         val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
         val old = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>" +
