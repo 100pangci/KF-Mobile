@@ -22,6 +22,64 @@ import kotlin.time.Duration.Companion.seconds
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
+    @Test fun roundFiveReturnAfterLostMoveAndConfirmedReplacement() = runTest {
+        val target = Target(Operation.Move, topic = topic)
+        val store = Store(AccountData(1))
+        var writes = 0
+        var visible = false
+        val reads = mutableListOf<Long?>()
+        val engine = MockEngine { req ->
+            assertEquals("/profile.php", req.url.encodedPath)
+            if (req.method == HttpMethod.Post) {
+                if (++writes == 1) throw kotlinx.io.IOException("lost")
+                respond("操作完成")
+            } else {
+                val id = req.url.parameters["type"]?.toLong()
+                reads += id
+                val inFirst = visible && writes % 2 == 1
+                val members = when (id) {
+                    null -> listOf(2, 3)
+                    0L -> if (inFirst) listOf(3) else listOf(2, 3)
+                    else -> if (inFirst) listOf(2) else emptyList()
+                }
+                respond(favoritePage(2, null, members))
+            }
+        }
+        val start = nowMillis()
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(start + testScheduler.currentTime) }
+        ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            val repo = ForumRepository(backgroundScope, store, { fail() })
+            suspend fun move(to: String, source: Library = library) {
+                val editor = Composer(backgroundScope, source, repo, api, { fail() }, { fail() })
+                editor.open(target)
+                val ready = editor.state.first { it?.defaults != null }!!
+                editor.edit(ready.draft.copy(category = to))
+                editor.send(); editor.send()
+                editor.state.first { it?.sending != true }
+            }
+            move("1")
+            assertEquals(1, writes)
+            OperationRecovery(backgroundScope, library, api, repo, { false }, { fail() }) {}
+            val prior = library.data.first { it.attempts.singleOrNull()?.archived == true }.attempts.single()
+            assertEquals(3, prior.checks)
+            assertEquals(listOf(null, 1L, null, 1L, null, 1L), reads.takeLast(6))
+            move("1")
+            assertEquals(1, writes)
+            visible = true
+            move("0")
+            assertEquals(ResultState.Satisfied, store.records.historyOfActions.single().state)
+            store.records = Json.decodeFromString(Json.encodeToString(store.records))
+            move("1", Library(backgroundScope, store) { fail() })
+            assertEquals(3, writes, "A → B → A, reads=$reads")
+            val history = store.records.operations.single { it.id == prior.id }
+            assertEquals(ResultState.Unverifiable, history.state)
+            assertTrue(history.checksStopped && history.superseded)
+            assertEquals(prior.digest, history.digest)
+        }
+    }
+
     @Test fun roundFourLostNetworkAndRepeatedResetsCannotResetTheBudget() = runTest(timeout = 15.seconds) {
         val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
         val row = old.copy(origin = "1.2.1", state = ResultState.Checking)
