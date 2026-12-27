@@ -27,6 +27,9 @@ class CommunityDeviceTest {
 
     @Test fun roundSixObserveInPlaceWithoutChangingEditTraffic() = delayedPhotoEdit(false, received = true, keepOnly = true, trace = true)
 
+    @Test fun roundSixKeepUnusableRedirectUpdatesOriginalWithoutFollowingIt() =
+        delayedPhotoEdit(false, opaque = true, keepOnly = true, trace = true)
+
     private fun delayedPhotoEdit(numbered: Boolean, opaque: Boolean = false, received: Boolean = false, keepOnly: Boolean = false,
                                  trace: Boolean = false) {
         val original = "山顶原来的文字"
@@ -41,7 +44,8 @@ class CommunityDeviceTest {
             forum.editForm = app.kf.site.imageEditExample.replace("<input name=atc_title>", "<input name=atc_title value=' '>")
             forum.postReceipt = (if (received) app.kf.site.viewerMenu +
                 "<div class=k_msgbox><div class=k_msgbox_txt>编辑成功</div></div>" else "") +
-                "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=e#a'>"
+                if (opaque && keepOnly) "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=unknown'>"
+                else "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=e#a'>"
         } else {
             forum.editForm = app.kf.site.imageEditExample
             forum.loseReply = true
@@ -56,7 +60,7 @@ class CommunityDeviceTest {
                 <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
                 <div class=k_floormenu><a href='post.php?action=modify&fid=1&tid=2&pid=33&article=2'>修改</a></div>
                 <div class=k_flr_body>${if (updated) revised else original}$oldImage${if (updated && !keepOnly) newImage else ""}${if (updated && (opaque || received)) footer else ""}</div></div>""" +
-                if (received && updated) "<div class=k_flr id=pid34><div class=k_flr_no data-no=3></div><div class=k_flr_body>后来的一层</div></div>" else ""
+                if ((received || keepOnly) && updated) "<div class=k_flr id=pid34><div class=k_flr_no data-no=3></div><div class=k_flr_body>后来的一层</div></div>" else ""
         }
         val reader = open { _, receive -> receive(Upload("png", fixturePng("/dusk.png"))) }
         ui.runOnIdle { if (trace) reader.enableTrace(); reader.open(forum.topic) }
@@ -95,8 +99,16 @@ class CommunityDeviceTest {
             if (trace) {
                 ui.waitUntil(5_000) { reader.trace?.summary()?.contains("原楼进入视口") == true }
                 val report = assertNotNull(reader.trace?.summary())
-                for (event in listOf("编辑器收起", "保留原图 1", "新增上传 0", "已收回执待正文", "新文未匹配", "识别独立编辑说明",
+                for (event in listOf("编辑器收起", "保留原图 1", "新增上传 0", "识别独立编辑说明",
                     "原附件或标题未核实", "派发刷新", "页面已应用", "原楼进入视口")) assertContains(report, event)
+                if (opaque) {
+                    assertContains(report, "回执未知")
+                    assertContains(report, "后台核验读取")
+                    assertFalse("已收回执待正文" in report)
+                } else {
+                    assertContains(report, "已收回执待正文")
+                    assertContains(report, "新文未匹配")
+                }
                 assertFalse(revised in report || original in report || "新楼进入视口" in report)
             } else assertNull(reader.trace?.summary())
         }

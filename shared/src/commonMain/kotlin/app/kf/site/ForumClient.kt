@@ -684,7 +684,10 @@ internal class ForumClient(
                 val independent = destinations == 1 && returned == null && result == Receipt.Unknown
                 if (independent) prepared.independentCheck = if (hint?.post != null) replyAt(hint) else prepared.replyCheck
                 prepared.replyCheck = null
-                if (!independent || !missingLocation && hint == null) prepared.editCheck = null
+                // A keep-only edit can verify current content at its pre-dispatch target.
+                // Ignore the redirect entirely. It proves neither acceptance nor attachment ownership.
+                val originalOnly = draft.keepsOriginalsOnly && draft.independentEditBody(prepared.faces?.used.orEmpty())
+                if (!independent || !missingLocation && hint == null && !originalOnly) prepared.editCheck = null
                 return@withLock Receipt.Unknown
             }
             prepared.replyCheck = replyAt(returned ?: hint)
