@@ -80,6 +80,51 @@ class OperationRecoveryTest {
         }
     }
 
+    @Test fun roundFiveOnlyAProvenLaterMoveCanRetireTheGuard() = runTest {
+        val target = Target(Operation.Move, topic = topic)
+        val a = Draft(target, category = "1")
+        val b = Draft(target, category = "0")
+        val choices = mapOf(0L to "默认", 1L to "摄影")
+        val proof = VerifiedMove(71, 0, choices)
+        for (legacy in listOf(false, true)) {
+            val first = Attempt("a", target, origin = "1.2.1", state = ResultState.Unverifiable, archived = true,
+                checks = 3, submittedAt = 100, checkedAt = 120,
+                digest = if (legacy) a.intentDigest(Extras(), "a") else moveDigest("a", 1, "摄影"))
+            val second = Attempt("b", target, origin = "1.2.1", moveOwner = 71, submittedAt = 1, digest = moveDigest("b", 0, "默认"))
+            val store = Store(AccountData(1, attempts = listOf(first)))
+            val library = Library(backgroundScope, store) { fail() }
+            library.begin(second, b, moveLabel = "默认")
+            val pending = store.records.attempts.single { it.id == "b" }
+            val done = pending.copy(state = ResultState.Satisfied)
+            val data = store.records
+            fun blocked(after: Attempt, evidence: VerifiedMove? = proof) {
+                val updated = data.replaceRecord(pending, after, evidence)
+                assertEquals(first, updated.duplicate(a, Extras(), "摄影"))
+            }
+            for (state in listOf(ResultState.Prepared, ResultState.Unknown, ResultState.Checking, ResultState.Rejected))
+                blocked(pending.copy(state = state))
+            blocked(done, null)
+            blocked(done, VerifiedMove(72, 0, choices))
+            blocked(done, VerifiedMove(71, 0, choices - 1L))
+            blocked(done, VerifiedMove(71, 0, (choices - 1L) + (2L to "摄影")))
+            blocked(done.copy(moveOrder = 0))
+            blocked(done.copy(priorMoves = emptySet()))
+            val other = first.copy(target = target.copy(topic = TopicRef(3, "abc")))
+            assertFalse(proof.replaces(other, done))
+            assertFalse(proof.replaces(first.copy(moveOwner = 72), done))
+            assertFalse(proof.replaces(first.copy(moveOrder = done.moveOrder + 1), done))
+            assertFailsWith<ForumFailure> { library.begin(Attempt("blocked", target), a, moveLabel = "摄影") }
+            library.finish(second, Receipt.Unknown)
+            val checking = store.records.attempts.single { it.id == "b" }
+            library.resolve(listOf(Resolution(checking, ResultState.Satisfied, "已核实", move = proof)))
+            assertNull(store.records.duplicate(a, Extras(), "摄影"))
+            val saved = store.records
+            library.finish(first, Receipt.Confirmed, currentOnly = true)
+            library.resolve(listOf(Resolution(first, ResultState.Satisfied, "迟到")))
+            assertEquals(saved, store.records)
+        }
+    }
+
     @Test fun roundFourLostNetworkAndRepeatedResetsCannotResetTheBudget() = runTest(timeout = 15.seconds) {
         val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
         val row = old.copy(origin = "1.2.1", state = ResultState.Checking)

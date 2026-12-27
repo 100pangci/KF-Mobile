@@ -7,6 +7,10 @@ import okio.ByteString.Companion.encodeUtf8
 
 internal val CommunityPage.topicIds get() = rows.mapNotNull { it.topic?.ref?.id }.toSet()
 
+internal fun CommunityPage.moveProof(owner: Long, category: Long, target: CommunityPage) =
+    if (complete && target.categoryPage == category && category in categoryChoices && categoryChoices == target.categoryChoices)
+        app.kf.data.VerifiedMove(owner, category, categoryChoices) else null
+
 // Before submission only the moving topic is outside the destination. Preserve the
 // original format for one-item inventories, and bind every other ID for larger lists.
 internal fun CommunityPage.inverseMoveBinding(owner: Long, salt: String, topic: Long, destination: Long, source: Long): String? {

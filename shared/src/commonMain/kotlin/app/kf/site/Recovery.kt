@@ -22,7 +22,7 @@ internal fun Attempt.readKey(): PageKey.Read? {
 
 // The verified page is transient. Only the proof identifier goes in the account file.
 internal data class Resolution(val row: Attempt, val state: ResultState, val reason: String, val proof: String? = null,
-                              val reply: MatchedPost? = null)
+                              val reply: MatchedPost? = null, val move: app.kf.data.VerifiedMove? = null)
 
 internal fun MailCheck.newTrackingId(draft: Draft, after: CommunityPage): Long? {
     if (draft.saveCopy || draft.target.operation != Operation.Mail || draft.recipient.isBlank() || draft.body.isBlank() ||

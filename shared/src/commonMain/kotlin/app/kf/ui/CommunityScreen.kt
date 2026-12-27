@@ -131,7 +131,8 @@ private fun OperationHistory(reader: Reader, rows: List<Attempt>, dismiss: () ->
             Text(selected.description())
             Text(selected.resultLabel, style = MaterialTheme.typography.titleMedium)
             if (selected.reason.isNotEmpty()) Text(selected.reason)
-            if (selected.superseded) Text("同一楼层已有确认的后续编辑，旧版本不再阻止回改。")
+            if (selected.superseded && selected.target.operation == Operation.Move) Text("已确认同一主题随后移到其他分类，旧记录不再阻止移回。")
+            else if (selected.superseded) Text("同一楼层已有确认的后续编辑，旧版本不再阻止回改。")
             else if (selected.state == ResultState.Unverifiable) Text("无法确认当时是否执行。归档不会解除重复操作保护。")
             if (selected.state == ResultState.Refresh) Text("已保留付款记录，不会再次付款。")
             val draft = selected.creation

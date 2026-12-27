@@ -73,6 +73,29 @@ internal fun allocationDigest(salt: String, owner: Long, points: Map<String, Str
 internal fun moveDigest(salt: String, category: Long, label: String) =
     "move-v2:" + ("$salt/$category/${label.length}:$label").encodeUtf8().sha256().hex()
 
+internal fun Attempt.matchesCategory(category: Long, label: String?) = target.operation == Operation.Move &&
+    (digest == Draft(target, category = category.toString()).intentDigest(Extras(), id) ||
+        label != null && digest == moveDigest(id, category, label))
+
+internal fun Attempt.followsMove(old: Attempt) = target.operation == Operation.Move && target.topic != null && covers(old.target) &&
+    id != old.id && moveOrder > 0 && (old.moveOrder in 1 until moveOrder || old.moveOrder == 0L && old.id in priorMoves)
+
+internal fun AccountData.currentMove(id: String): Boolean {
+    val saved = historyOfActions.singleOrNull { it.id == id && it.state == ResultState.Satisfied } ?: return false
+    return historyOfActions.none { it.state == ResultState.Satisfied && it.followsMove(saved) }
+}
+
+// Only passed from a successful category verification. Names are never persisted.
+internal class VerifiedMove(val owner: Long, val category: Long, val choices: Map<Long, String>) {
+    fun replaces(old: Attempt, newer: Attempt): Boolean {
+        if (newer.state != ResultState.Satisfied || !newer.followsMove(old) || owner <= 0 ||
+            newer.moveOwner != owner || old.moveOwner?.let { it != owner } == true ||
+            0L !in choices || category !in choices || choices.values.distinct().size != choices.size ||
+            !newer.matchesCategory(category, choices[category])) return false
+        return choices.entries.singleOrNull { old.matchesCategory(it.key, it.value) }?.key?.let { it != category } == true
+    }
+}
+
 internal fun Attempt.missingFaces() = target.operation.post && creation?.body?.contains("[s:", true) == true &&
     faces == null && replyCheck?.smileRoot?.matches(Regex("[0-9]{10}")) != true
 
@@ -182,9 +205,7 @@ internal fun AccountData.duplicate(draft: Draft, extras: Extras, moveLabel: Stri
     // Moves have no saved creation. Recompute both the legacy ID-only and the named digest
     // with the pending record's own salt, including when that record has been archived.
     Operation.Move -> draft.category.toLongOrNull()?.let { category ->
-        attempts.firstOrNull { row -> row.covers(draft.target) && !row.superseded &&
-            (row.digest == draft.intentDigest(extras, row.id) ||
-                moveLabel != null && row.digest == moveDigest(row.id, category, moveLabel)) }
+        attempts.firstOrNull { row -> row.covers(draft.target) && !row.superseded && row.matchesCategory(category, moveLabel) }
     }
     else -> attempts.firstOrNull { it.blocks(draft, extras) }
         ?: historyOfActions.firstOrNull { (it.state == ResultState.Partial && it.target.operation.post || it.awaitingFloor) && it.blocks(draft, extras) }
@@ -202,12 +223,19 @@ internal fun Attempt.afterCheck(): Attempt {
         })
 }
 
-internal fun AccountData.replaceRecord(before: Attempt, after: Attempt): AccountData {
+internal fun AccountData.replaceRecord(before: Attempt, after: Attempt, move: VerifiedMove? = null): AccountData {
     require(before.id == after.id && before.target == after.target)
     if (operations.singleOrNull { it.id == before.id } != before) return this
     val guarded = after.state in setOf(ResultState.Prepared, ResultState.Checking, ResultState.Unknown, ResultState.Unverifiable)
     val updated = copy(attempts = attempts.filterNot { it.id == before.id } + listOfNotNull(after.takeIf { guarded }),
         historyOfActions = listOfNotNull(after.takeUnless { guarded }) + historyOfActions.filterNot { it.id == before.id })
+    if (after.target.operation == Operation.Move && move != null) {
+        return updated.copy(attempts = updated.attempts.map { old ->
+            if (!old.superseded && old.state in setOf(ResultState.Checking, ResultState.Unknown, ResultState.Unverifiable) &&
+                move.replaces(old, after)) old.copy(state = ResultState.Unverifiable, archived = true, checkingNow = false,
+                    checksStopped = true, superseded = true) else old
+        })
+    }
     if (after.target.operation != Operation.Edit || after.state !in setOf(ResultState.Completed, ResultState.Satisfied)) return updated
     fun retire(old: Attempt) = if (!old.superseded && old.state in setOf(ResultState.Checking, ResultState.Unknown,
         ResultState.Unverifiable, ResultState.Partial) && after.confirmsLaterEdit(old)) {

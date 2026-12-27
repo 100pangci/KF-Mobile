@@ -729,6 +729,7 @@ internal class ForumClient(
                         if (prior != null && !all.matchesMoveBinding(prior, uid, prepared.attemptId.orEmpty(), target.topic?.id ?: return false, category)) return false
                         if (!all.verifyCategory(category, favorites, prior != null) { id -> communityPage(CommunityRoute(Section.Favorites, id = id)) }) return false
                         prepared.verifiedFavorites = all
+                        prepared.verifiedMove = all.moveProof(uid, category, favorites)
                         true
                     }
                     Operation.Folder -> favorites.tabs.singleOrNull { it.first == draft.title.trim() && (it.second.id ?: 0) > 0 } != null

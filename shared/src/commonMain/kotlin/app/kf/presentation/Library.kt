@@ -160,6 +160,14 @@ internal class Library(
                 val sending = if (attempt.target.operation == Operation.Edit) {
                     val last = data.operations.filter { it.covers(attempt.target) }.maxOf { it.editOrder }
                     attempt.copy(editOrder = last + 1)
+                } else if (attempt.target.operation == Operation.Move) {
+                    val prior = data.operations.filter { it.covers(attempt.target) && it.state != ResultState.Prepared }
+                    val last = prior.maxOfOrNull { it.moveOrder } ?: 0L
+                    check(last in 0 until Long.MAX_VALUE)
+                    // An old row already on disk preceded this dispatch. Never order two legacy rows.
+                    attempt.copy(moveOrder = last + 1, priorMoves = prior.filter {
+                        it.moveOrder == 0L && !it.superseded && it.state in setOf(ResultState.Unknown, ResultState.Checking, ResultState.Unverifiable)
+                    }.mapTo(mutableSetOf()) { it.id })
                 } else attempt
                 data.replaceRecord(prepared, sending).copy(drafts = data.drafts.filterNot { it == draft })
             }
@@ -247,7 +255,7 @@ internal class Library(
     suspend fun resolve(results: List<app.kf.site.Resolution>) = lock.withLock {
         profile.value = store.update { original ->
             var data = original.migrateDrafts()
-            for ((row, state, reason, proof, reply) in results) {
+            for ((row, state, reason, proof, reply, move) in results) {
                 if (proof != null && (results.count { it.proof == proof } != 1 || data.historyOfActions.any { it.id != row.id && it.ownsProof(proof) })) continue
                 val current = data.operations.singleOrNull { it.id == row.id } ?: continue
                 if (current.target.operation == Operation.Mail && state == ResultState.Accepted &&
@@ -268,7 +276,7 @@ internal class Library(
                 val stopped = state == ResultState.Unverifiable || state == ResultState.Refresh
                 data = data.replaceRecord(current, current.copy(state = state, reason = reason, checkedAt = nowMillis(), evidenceId = proof,
                     archived = current.archived || stopped, checksStopped = stopped, checkingNow = false, partition = null,
-                    creation = row.creation.takeIf { stopped || row.origin != "1.2.1" || state == ResultState.Partial }))
+                    creation = row.creation.takeIf { stopped || row.origin != "1.2.1" || state == ResultState.Partial }), move)
             }
             data
         }
@@ -284,7 +292,8 @@ internal class Library(
 
     /** A result is durable before any cache or navigation work. A stale callback cannot recreate an ID. */
     suspend fun finish(attempt: Attempt, outcome: Receipt = Receipt.Confirmed, rejected: Draft? = null,
-                       partial: String? = null, evidence: String? = null, currentOnly: Boolean = false) = lock.withLock {
+                       partial: String? = null, evidence: String? = null, currentOnly: Boolean = false,
+                       move: VerifiedMove? = null) = lock.withLock {
         val proof = evidence.takeUnless { attempt.target.operation == Operation.Edit }
         val state = when (outcome) {
             Receipt.Confirmed -> when {
@@ -343,8 +352,10 @@ internal class Library(
                 throw app.kf.domain.ForumFailure(Problem.Changed)
             val paid = current.paid || resolved.paid
             val updated = data.replaceRecord(current, resolved.copy(archived = resolved.archived || current.archived, paid = paid,
-                checks = current.checks, editOrder = current.editOrder, state = if (paid && outcome == Receipt.Confirmed) ResultState.Completed else state,
-                reason = if (paid && outcome == Receipt.Confirmed) "已付款，正文已恢复" else resolved.reason))
+                checks = current.checks, editOrder = current.editOrder, moveOrder = current.moveOrder,
+                moveOwner = current.moveOwner, priorMoves = current.priorMoves,
+                state = if (paid && outcome == Receipt.Confirmed) ResultState.Completed else state,
+                reason = if (paid && outcome == Receipt.Confirmed) "已付款，正文已恢复" else resolved.reason), move)
             if (rejected == null || !rejected.target.operation.writing) updated
             else updated.copy(drafts = listOf(rejected) + updated.drafts.filterNot { it == rejected })
         }

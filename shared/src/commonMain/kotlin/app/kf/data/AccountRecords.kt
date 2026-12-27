@@ -50,7 +50,9 @@ internal data class Attempt(val id: String, val target: Target, val creation: Dr
                             val moveBefore: String? = null, val editOrder: Long = 0,
                             val moveInventory: String? = null, val partition: CategoryProgress? = null,
                             // Set only after rechecking the authenticated daily offer, never backfilled.
-                            val dailyRewardOwner: Long? = null) {
+                            val dailyRewardOwner: Long? = null,
+                            val moveOrder: Long = 0, val moveOwner: Long? = null,
+                            val priorMoves: Set<String> = emptySet()) {
     fun covers(other: Target): Boolean {
         if (target.operation != other.operation) return false
         if (target.operation == Operation.Buy) return target.topic != null && target.topic.id == other.topic?.id &&

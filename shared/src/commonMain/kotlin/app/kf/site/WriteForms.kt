@@ -38,6 +38,7 @@ internal class Prepared internal constructor(
     var attachmentIds: List<Long> = emptyList()
     var dispatched = false
     var verifiedFavorites: CommunityPage? = null
+    var verifiedMove: app.kf.data.VerifiedMove? = null
     var moveInventory: CommunityPage? = null
     var moveBefore: String? = null
     var moveBinding: String? = null

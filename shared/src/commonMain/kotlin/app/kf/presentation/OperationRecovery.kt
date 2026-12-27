@@ -14,6 +14,7 @@ import app.kf.site.continuePartition
 import app.kf.site.inventoryBinding
 import app.kf.site.topicIds
 import app.kf.site.matchesMoveBinding
+import app.kf.site.moveProof
 import app.kf.site.faceIds
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -79,8 +80,7 @@ internal class OperationRecovery(
         val moves = moving.mapNotNull { row ->
             if (all.rows.none { it.topic?.ref?.id == row.target.topic?.id }) return@mapNotNull null
             val category = all.tabs.singleOrNull { (label, route) -> route.id != null &&
-                (moveDigest(row.id, route.id, label) == row.digest ||
-                    Draft(row.target, category = route.id.toString()).intentDigest(Extras(), row.id) == row.digest) }?.second?.id
+                row.matchesCategory(route.id, label) }?.second?.id
             category?.let { it to row }
         }
         val unavailable = moving.filterNot { row -> moves.any { it.second == row } }
@@ -120,8 +120,8 @@ internal class OperationRecovery(
                 if (verified == false && row.partition != null) conflict()
                 continue
             }
-            library.resolve(listOf(Resolution(row, ResultState.Satisfied, "目标分类中已有该主题")))
-            if (library.data.value.historyOfActions.any { it.id == row.id && it.state == ResultState.Satisfied }) onMove(topic, category, all)
+            library.resolve(listOf(Resolution(row, ResultState.Satisfied, "目标分类中已有该主题", move = all.moveProof(uid, category, page))))
+            if (uid == api.viewer && library.data.value.currentMove(row.id)) onMove(topic, category, all)
         }
     }
 
@@ -170,6 +170,7 @@ internal class OperationRecovery(
         (state == ResultState.Checking || state == ResultState.Refresh && canRead() || awaitingFloor && valid())
 
     private fun Attempt.valid() = canRead() && (replyCheck == null || replyCheck.viewer == uid) &&
+        (target.operation != Operation.Move || moveOwner == null || moveOwner == uid) &&
         (target.operation != Operation.Allocate || allocationOwner == uid) &&
         (target.operation != Operation.Claim || dailyRewardOwner == uid && recentDailyOffer()) &&
         (mailCheck == null || mailCheck.viewer == uid) && (target.operation != Operation.Edit || target.member?.uid == uid) &&

@@ -275,7 +275,8 @@ internal class Composer(
             suspend fun record(result: Receipt): Attempt {
                 val value = library.finish(attempt.copy(replyCheck = form.replyCheck ?: form.independentCheck), result,
                     active.draft.takeIf { result is Receipt.Rejected }, form.partial,
-                    form.verifiedPost?.takeUnless { target.operation == Operation.Edit }?.evidenceId() ?: form.trackingProof, form.currentOnly)
+                    form.verifiedPost?.takeUnless { target.operation == Operation.Edit }?.evidenceId() ?: form.trackingProof,
+                    form.currentOnly, form.verifiedMove)
                 durable = result
                 return value
             }
@@ -294,7 +295,7 @@ internal class Composer(
                         val category = active.draft.category
                         val label = moveLabel ?: throw ForumFailure(Problem.FormChanged)
                         attempt = attempt.copy(digest = moveDigest(id, category.toLong(), label), moveBefore = form.moveBefore,
-                            moveInventory = form.moveBinding)
+                            moveInventory = form.moveBinding, moveOwner = api.viewer)
                     }
                     library.begin(attempt, active.draft, extras, newIntent, moveLabel)
                 }
@@ -376,10 +377,10 @@ internal class Composer(
                 saved = saved, saveIssue = outcome is Receipt.Rejected && target.operation.writing && !saved)
             if (outcome == Receipt.Confirmed || outcome == Receipt.Accepted || outcome == Receipt.Moderated) {
                 changed = false
-                if (target.operation == Operation.Move) form.verifiedFavorites?.let { all ->
+                if (target.operation == Operation.Move && library.data.value.currentMove(id)) form.verifiedFavorites?.let { all ->
                     try {
                         library.syncBookmarks(all.rows.mapNotNull { it.topic }, all.complete)
-                        onMove(requireNotNull(target.topic).id, active.draft.category.toLong(), all)
+                        if (library.data.value.currentMove(id)) onMove(requireNotNull(target.topic).id, active.draft.category.toLong(), all)
                     } catch (e: Exception) { e.problem(); localIssues += "本机收藏未更新" }
                 }
                 val notice = when {
