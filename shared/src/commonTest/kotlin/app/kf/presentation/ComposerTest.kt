@@ -16,6 +16,66 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
+    @Test fun roundFiveEditWithNewImageAfterLostReceipt() = editAfterRestart(false)
+    @Test fun roundFiveEditWithNewImageAfterPartialReceipt() = editAfterRestart(true)
+
+    private fun editAfterRestart(receipt: Boolean) = runTest {
+        val edit = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
+        val form = editExample.replace("</form>", "<input type=checkbox checked name='keep[]' value=6></form>")
+        val page = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>补上山路的照片<img data-aid=6 src='attachment/a.png'><img data-aid=7 src='attachment/b.png'></div></div>"""
+        val store = Store()
+        var writes = 0
+        var reads = 0
+        var forms = 0
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> {
+                writes++
+                if (!receipt) throw IOException("lost")
+                respond(viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>编辑成功</div><i data-aid=7></i></div>")
+            }
+            req.url.encodedPath == "/post.php" -> { forms++; respond(form) }
+            else -> {
+                assertEquals("/read.php", req.url.encodedPath)
+                if (++reads == 1) throw IOException("offline")
+                respond(page)
+            }
+        } }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val editor = backgroundScope.editor(store, api)
+            editor.open(edit)
+            val draft = editor.ready().draft.copy(body = "补上山路的照片", files = 1)
+            val extras = Extras(uploads = listOf(Upload("png", byteArrayOf(1, 2))))
+            editor.edit(draft, extras)
+            editor.send(); editor.send()
+            editor.awaitBackgroundResult()
+            assertEquals(listOf(2, 1, 1), listOf(forms, writes, reads))
+            store.records = Json.decodeFromString(Json.encodeToString(store.records))
+            val row = store.records.operations.single()
+            assertEquals(draft, row.creation)
+            assertNotNull(store.records.duplicate(draft, extras))
+            assertEquals(if (receipt) ResultState.Partial else ResultState.Checking, row.state)
+            assertTrue(row.canRead(), "must retain upload evidence after restart")
+            val library = Library(backgroundScope, store) { fail() }
+            val start = nowMillis()
+            val clock = object : kotlin.time.Clock {
+                @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                override fun now() = kotlin.time.Instant.fromEpochMilliseconds(start + testScheduler.currentTime)
+            }
+            ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { worker ->
+                worker.bindOwner(71)
+                OperationRecovery(backgroundScope, library, worker, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+                val saved = library.data.first { it.operations.singleOrNull()?.let { a -> a.checks > 0 && !a.checkingNow } == true }.operations.single()
+                assertEquals(if (receipt) ResultState.Completed else ResultState.Partial, saved.state)
+                assertNull(saved.evidenceId)
+                assertEquals(!receipt, saved.blocks(draft, extras))
+                assertEquals(listOf(2, 1, 2), listOf(forms, writes, reads))
+            }
+        }
+    }
+
     @Test fun roundFourPendingMoveCannotBeDispatchedAgainFromAFreshEditor() = runTest {
         val target = Target(Operation.Move, topic = TopicRef(2, "abc"))
         for (legacy in listOf(false, true)) {
