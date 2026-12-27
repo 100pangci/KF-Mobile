@@ -246,6 +246,13 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
         }
         rendered(blocks.subList(start, blocks.size))
     }.pieces
+    if (draft.keepsOriginalsOnly && draft.originals.size > 1) {
+        val sources = mutableSetOf<String>()
+        for (piece in actual) {
+            val picture = piece.value as? Block.Picture ?: continue
+            if (picture.attachmentId in draft.originals && !sources.add(picture.source)) return trace.refuse(Signal.Duplicate)
+        }
+    }
     val inline = expected.pieces.filter { it.kind == "original" }.map { it.value as Long }
     if (inline.isNotEmpty()) {
         if (draft.target.operation != Operation.Edit || inline != draft.originals.filterNot { it in draft.removed }) return null
