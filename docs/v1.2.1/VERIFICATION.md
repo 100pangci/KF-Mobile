@@ -2,6 +2,8 @@
 
 ## 第六轮定向复现
 
+`OperationRecoveryTest` 追加核对异号同图源拒绝、无表情根的普通行共享同页读取、明确单页排在前面时共享充足的三次读取。缺额场景先等待 `refillAt` 落盘，再重复唤醒并推进至期限前 1 ms。额度充足时让测试调度器自行推进。历史记录可在 Default 调度器返回前更新，不能把该更新当作批间等待已经开始的信号。保留精确时刻、路径、次数与归属断言。
+
 - `931ef54` 上执行 `:shared:testAndroidHostTest --tests '*roundSix*'`，看第 3 轮是否在只剩一次读取时误归档，以及保留原图且零上传的编辑能否在首次旧页后继续核验。`CommunityDeviceTest` 的 `roundSixKeepOriginalAndRefreshTextWithoutPickingAFile` 和 `roundSixLocalReceiptSummaryDoesNotExposeInputOrStealFocus` 分别覆盖原楼自动更新与诊断入口。原生测试提交后不操作，等实际正文显示后才核对记录或检查摘要。
 - `ReceiptTraceTest` 把虚构标记填进表单、响应、跳转、异常和图片路径。比较开关两侧的请求序列和回执。`roundSixTraceDistinguishesDeliveryAndResolutionFromViewport` 验证跨页完成时没有虚构视口事件。`roundSixObserveInPlaceWithoutChangingEditTraffic` 用相同原生编辑场景复查新文在原楼显示与诊断事件。
 - `RoundSixProfiles.kt` 仅用于测试。`e75428a` 的 U6、`37611c6` 的独立 241 和 `8478ae0`、`3104f74` 的 256、261 样本均由相应修订的 `AccountData` 序列化器写出并在原版读回。`RoundSixCompatibilityTest` 检查旧编辑、防重、归档、等待时点、已耗尽与另一账号，`HistoricalRecordsDeviceTest` 在独立测试 APK 中使用 Android Keystore。旧版缺少 `recoveryWindow`。261 能表达新增图片编辑已收回执仍等正文，以及回复只给楼号。空上传清单配合待核实正文和持久化补充时点只用本版回归验证。
@@ -336,3 +338,7 @@ R3-009 的两组失败基线为 `3598d49` 和 `7663ba7`。运行 `./gradlew :sha
 `OperationRecoveryTest` 以 0、1、35、140 条序列化记录检查数量、来源、时间和再次迁移，另测混合重复、同编号冲突、发送中断、预算、归档竞态、已付保护、跟踪隔离及跨页图文。`AccountActionsTest` 检查独立回执和分页。`FavoriteSyncTest` 覆盖 1、10、100 项的批处理。`CommunityDeviceTest` 在独立测试 APK 中用虚构请求验证可见控件、归档、磁盘失败、重启与换号。
 
 执行 `./gradlew :shared:testAndroidHostTest :shared:assembleAndroidDeviceTest :shared:compileCommonMainKotlinMetadata :androidApp:check :androidApp:assembleDebug :androidApp:assembleRelease`，再运行 `python tools/release_check.py archive --out .local/v121/r8`。Android 设备套件使用独立测试包。优化 APK 和测试宿主是不同构建，设备套件通过不能证明实站提交或用户手机迁移。最终提交的测试结果和包摘要见 PR 验证记录。
+
+### 不可用跳转后的原楼核验
+
+主机 `roundSixKeepUnusableMetaStillChecksOnlyOriginal` 和设备 `roundSixKeepUnusableRedirectUpdatesOriginalWithoutFollowingIt` 使用虚构跳转。检查原楼路径、一次提交、零新文件、同会话原楼视口及未绑定原图的部分成功。实站只允许下一笔另行授权的正常业务，不重复编辑旧楼。
