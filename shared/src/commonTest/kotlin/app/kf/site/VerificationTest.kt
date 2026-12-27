@@ -34,9 +34,11 @@ class VerificationTest {
         val page = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
             <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
             <div class=k_flr_body>这些山景很漂亮<br><img src='attachment/a.png'><img src='attachment/b.png'></div></div>"""
-        val allowed = listOf("read.php?tid=2#a", "read.php?tid=2#pid33", "read.php?tid=2&sf=abc&page=1#a")
+        val allowed = listOf("read.php?tid=2#a", "read.php?tid=2#pid33", "read.php?tid=2&sf=abc&page=1#a",
+            "read.php?tid=2&sf=abc&fpage=0&toread=&page=1#pid33")
         for (location in allowed + listOf("read.php?tid=2#pid34", "read.php?tid=2&sf=abc#pid34", "read.php?tid=2&page=2#a",
-            "read.php?tid=3#a", "read.php?tid=2&action=delete#a", "read.php?tid=2&tid=2#a", "https://example.org/read.php?tid=2#a")) {
+            "read.php?tid=3#a", "read.php?tid=2&action=delete#a", "read.php?tid=2&tid=2#a", "https://example.org/read.php?tid=2#a",
+            "read.php?tid=2&fpage=-1#pid33", "read.php?tid=2&fpage=0&fpage=1#pid33")) {
             val engine = MockEngine { request -> when {
                 request.method == HttpMethod.Post -> respond("", HttpStatusCode.SeeOther, headersOf(HttpHeaders.Location, location))
                 request.url.encodedPath == "/post.php" -> respond(imageEditExample)

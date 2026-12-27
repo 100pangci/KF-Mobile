@@ -100,14 +100,50 @@ internal class VerifiedMove(val owner: Long, val category: Long, val choices: Ma
 internal fun Attempt.missingFaces() = target.operation.post && creation?.body?.contains("[s:", true) == true &&
     faces == null && replyCheck?.smileRoot?.matches(Regex("[0-9]{10}")) != true
 
+// Some earlier 1.2.1 builds erased the upload context on a malformed redirect.
+// Only plain text followed by the complete, unchanged list of original tags can
+// be separated from the unknown images without reconstructing any upload data.
+internal fun Attempt.legacyEditText(): String? {
+    val draft = creation ?: return null
+    if (target.operation != Operation.Edit || target.post !is PostId.Reply || target.member == null ||
+        target.topic == null || target.board == null || target.floor == null || target.page < 1 ||
+        editCheck != null || editOrder <= 0 || origin != "1.2.1" || !archived || checksStopped || superseded ||
+        submittedAt == null || checkedAt == null || submittedAt > checkedAt || evidenceId != null ||
+        digest?.matches(Regex("post-v1:[a-f0-9]{64}")) != true || draft.target != target || draft.pending ||
+        draft.files !in 1..5 || draft.originals.isEmpty() || draft.originals.any { it <= 0 } ||
+        draft.originals.distinct() != draft.originals || draft.removed.isNotEmpty() || draft.title.isNotBlank()) return null
+    var text = draft.body.trimEnd()
+    for (id in draft.originals.asReversed()) {
+        val tag = "[attachment=$id]"
+        if (!text.endsWith(tag)) return null
+        text = text.dropLast(tag.length).trimEnd()
+    }
+    return text.trim().takeIf { it.isNotEmpty() && '[' !in it && ']' !in it }
+}
+
+internal fun Attempt.provenEditText(rows: List<Attempt>): String? {
+    val text = legacyEditText() ?: return null
+    val topic = target.topic ?: return null
+    val sent = submittedAt ?: return null
+    val proof = PostLink(PageKey.Read(topic, target.page), target.post).evidenceId() ?: return null
+    val prior = rows.singleOrNull { it.ownsProof(proof) } ?: return null
+    val old = prior.creation ?: return null
+    if (prior.state != ResultState.Partial || prior.target.operation != Operation.Reply || prior.target != old.target ||
+        prior.target.board != target.board || prior.target.topic?.id != topic.id || prior.replyCheck?.viewer != target.member?.uid ||
+        prior.submittedAt == null || prior.submittedAt >= sent || old.files != creation?.originals?.size ||
+        old.body.trim() == text || rows.any { it.id != id && it.covers(target) && it.state !in setOf(ResultState.Rejected, ResultState.NotSent) }) return null
+    return text
+}
+
 internal fun Attempt.canRead() = !missingFaces() && when (target.operation) {
     Operation.Mail -> mailCheck != null && creation?.target == target && !creation.saveCopy
     Operation.Reply, Operation.Quote -> replyCheck != null && creation?.target == target && target.topic?.id == replyCheck.page.topic.id &&
         replyCheck.page.page > 0 && target.board != null
     Operation.Edit -> target.topic != null && target.post != null && target.member != null && target.board != null &&
         target.page > 0 && creation?.target == target && (creation.files == 0 || target.floor != null &&
-            editCheck?.validFor(creation) == true && (editCheck.issued.isNotEmpty() ||
-                state != ResultState.Partial && creation.independentEditBody(faces?.used.orEmpty())))
+            (if (editCheck == null) state == ResultState.Checking && legacyEditText() != null
+            else editCheck.validFor(creation) && (editCheck.issued.isNotEmpty() ||
+                state != ResultState.Partial && creation.independentEditBody(faces?.used.orEmpty()))))
     Operation.Buy -> target.topic != null && target.post != null && target.floor != null && target.page > 0
     Operation.Favorite, Operation.Unfavorite -> target.topic != null
     Operation.Folder -> origin == "1.2.1" && digest?.matches(Regex("[0-9a-f]{64}")) == true
@@ -176,13 +212,19 @@ private fun Attempt.confirmsLaterEdit(old: Attempt): Boolean {
 }
 
 internal fun AccountData.reconcileLegacyEdits(): AccountData {
-    if (historyOfActions.none { it.target.operation == Operation.Edit && it.state == ResultState.Partial && it.editOrder == 0L && !it.superseded }) return this
+    fun Attempt.recoverable() = target.operation == Operation.Edit && state == ResultState.Unverifiable &&
+        editCheck == null && !checksStopped && !checkingNow && checks in 0..2
+    val active = if (attempts.none { it.recoverable() }) attempts else attempts.map { old ->
+        if (old.recoverable() && old.provenEditText(operations) != null)
+            old.copy(state = ResultState.Checking, reason = "等待核实原楼正文，未保留新增附件的对应编号") else old
+    }
+    if (active === attempts && historyOfActions.none { it.target.operation == Operation.Edit && it.state == ResultState.Partial && it.editOrder == 0L && !it.superseded }) return this
     val revised = historyOfActions.mapIndexed { index, old ->
         if (old.target.operation == Operation.Edit && old.state == ResultState.Partial && !old.superseded && old.editOrder == 0L &&
             (0 until index).any { historyOfActions[it].confirmsLaterEdit(old) })
             old.copy(superseded = true, checksStopped = true) else old
     }
-    return if (revised == historyOfActions) this else copy(historyOfActions = revised)
+    return if (active == attempts && revised == historyOfActions) this else copy(attempts = active, historyOfActions = revised)
 }
 
 // A stale cached price cannot authorize another charge for the same post. A legacy

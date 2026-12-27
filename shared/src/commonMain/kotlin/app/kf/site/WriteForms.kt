@@ -537,25 +537,31 @@ internal object WriteForms {
 
 private val refreshUrl = Regex("""[0-9]{1,3}\s*;\s*url\s*=\s*['"]?([^\s'"<>]+)['"]?""", RegexOption.IGNORE_CASE)
 
+// A last-page hint cannot locate an edit. Check it for contradictions only, then
+// let the delayed verifier read the page saved before dispatch, never this URL.
+internal fun String.permitsIndependentEdit(target: Target): Boolean {
+    if (isEmpty()) return true
+    val url = route("read.php") ?: return false
+    return url.parameters["page"] == "e" && url.editDestination(target, lastPage = true) != null
+}
+
+private fun Url.editDestination(target: Target, lastPage: Boolean = false): PostLink? {
+    val topic = target.topic ?: return null
+    val keys = parameters.names()
+    if (!topic.locator.matches(locatorPattern) || target.page < 1 || target.post == null || target.floor == null ||
+        keys.any { it !in setOf("tid", "sf", "page", "fpage", "toread") || parameters.getAll(it)?.size != 1 } ||
+        number("tid") != topic.id || "sf" in keys && parameters["sf"] != topic.locator ||
+        !lastPage && "page" in keys && number("page") != target.page.toLong() ||
+        "fpage" in keys && parameters["fpage"] != "0" && number("fpage") == null || !parameters["toread"].isNullOrEmpty()) return null
+    val id = if (fragment == "a" || fragment.isEmpty()) null else fragment.postId() ?: "pid$fragment".postId() ?: return null
+    if (id != null && id != target.post) return null
+    return PostLink(PageKey.Read(topic, target.page), id)
+}
+
 internal fun String.writeDestination(draft: Draft): PostLink? {
     val target = draft.target
     val url = route("read.php") ?: return null
-    if (target.operation == Edit && draft.files > 0) {
-        // The redirect is never the proof or the address to fetch. Even a generic
-        // thread anchor must agree with the independently prepared edit target.
-        val topic = target.topic ?: return null
-        val fields = url.parameters
-        val keys = fields.names()
-        if (!topic.locator.matches(locatorPattern) || target.page < 1 || target.post == null || target.floor == null ||
-            keys.any { it !in setOf("tid", "sf", "page", "fpage", "toread") || fields.getAll(it)?.size != 1 } ||
-            url.number("tid") != topic.id || "sf" in keys && fields["sf"] != topic.locator ||
-            "page" in keys && url.number("page") != target.page.toLong() || "fpage" in keys && url.number("fpage") == null ||
-            !fields["toread"].isNullOrEmpty()) return null
-        val anchor = url.fragment
-        val id = if (anchor == "a" || anchor.isEmpty()) null else anchor.postId() ?: "pid$anchor".postId() ?: return null
-        if (id != null && id != target.post) return null
-        return PostLink(PageKey.Read(topic, target.page), id)
-    }
+    if (target.operation == Edit && draft.files > 0) return url.editDestination(target)
     val page = url.readKey() ?: run {
         // A reply receipt may identify the thread without carrying a usable navigation URL.
         // Only the already authenticated topic can supply the locator for a read-only check.

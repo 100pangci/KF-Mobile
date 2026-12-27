@@ -24,12 +24,17 @@ class ComposerTest {
         val page = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
             <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
             <div class=k_flr_body>$revised<br><img src='attachment/a.png'><img src='attachment/b.png'></div></div>"""
-        val unknown = listOf("read.php?tid=2&page=e#a", "")
+        val unknown = listOf("read.php?tid=2&page=e#a", "", "read.php?tid=2&sf=abc&fpage=0&page=e#pid33", "missing")
         for (location in unknown + listOf("read.php?tid=2#pid45", "read.php?tid=3&page=e#a", "read.php?tid=2&action=delete#a",
-            "read.php?tid=2&page=2#a", "read.php?tid=2&tid=2#a", "https://example.org/read.php?tid=2#a")) {
+            "read.php?tid=2&page=2#a", "read.php?tid=2&tid=2#a", "https://example.org/read.php?tid=2#a",
+            "read.php?tid=2&page=e#pid34", "read.php?tid=2&page=e&page=1", "read.php?tid=2&sf=def&page=e", "multiple")) {
             val store = Store()
             val engine = MockEngine { request -> when {
-                request.method == HttpMethod.Post -> respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, location))
+                request.method == HttpMethod.Post -> respond("", HttpStatusCode.Found, when (location) {
+                    "missing" -> Headers.Empty
+                    "multiple" -> headersOf(HttpHeaders.Location, listOf("read.php?tid=2&page=e#a", "read.php?tid=3#a"))
+                    else -> headersOf(HttpHeaders.Location, location)
+                })
                 request.url.encodedPath == "/post.php" -> respond(form)
                 else -> {
                     assertEquals(HttpMethod.Get, request.method)
@@ -53,6 +58,7 @@ class ComposerTest {
                 assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
                 if (location !in unknown) {
                     assertEquals(ResultState.Unverifiable, saved.state, location)
+                    assertTrue(saved.checksStopped)
                     assertFalse(saved.canRead())
                     return@use
                 }

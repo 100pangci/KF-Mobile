@@ -311,6 +311,9 @@ internal class Library(
         }
         val resolved = attempt.copy(state = state, checkedAt = nowMillis(), paid = attempt.paid || outcome == Receipt.Paid,
             archived = attempt.archived || state == ResultState.Unverifiable, evidenceId = proof,
+            // Keep an explicit conflict distinct from older records that lost the upload context.
+            checksStopped = attempt.checksStopped || state == ResultState.Unverifiable && attempt.target.operation == Operation.Edit &&
+                attempt.editCheck == null && (attempt.creation?.files ?: 0) > 0,
             nextAt = nowMillis() + if (attempt.dailyRewardOwner != null) 0 else 15_000,
             creation = attempt.creation.takeIf { outcome == Receipt.Unknown || attempt.origin != "1.2.1" || partial != null ||
                 outcome == Receipt.Confirmed && attempt.replyCheck != null && proof == null },

@@ -164,7 +164,7 @@ internal class ForumClient(
                 var redirectTo: String? = null
                 val result = request(send.address, send.body, source, redirect = { url ->
                     if (cursor != null) throw ForumFailure(Problem.SearchExpired)
-                    redirectTo = url.resultAddress(1)?.also { checkScope(it) } ?: throw ForumFailure(Problem.Changed)
+                    redirectTo = url?.resultAddress(1)?.also { checkScope(it) } ?: throw ForumFailure(Problem.Changed)
                     CommunityPage()
                 }) { parse(it, send.address.takeIf { cursor != null }) }
                 val loaded = redirectTo?.let { url -> request(url) { parse(it, url) } } ?: result
@@ -222,7 +222,7 @@ internal class ForumClient(
             if (post.id <= 0 || topic.id <= 0 || !topic.locator.matches(locatorPattern)) throw ForumFailure(Problem.Changed)
             val first = PageKey.Read(topic)
             request(first.address() + "&spid=${post.id}", redirect = { location ->
-                val url = location.route("read.php")
+                val url = location?.route("read.php")
                 url?.readKey()?.takeIf { it.topic == topic && "page" in url.parameters &&
                     (url.fragment.isEmpty() || url.fragment == "pid${post.id}" || url.fragment == post.id.toString()) }
             }) { html ->
@@ -613,10 +613,12 @@ internal class ForumClient(
             var returned: PostLink? = null
             var invalidDestination = false
             var destinations = 0
-            fun destination(location: String) {
+            var independentEdit = false
+            fun destination(location: String?) {
                 if (!op.post) return
                 destinations++
-                val next = location.writeDestination(draft)
+                val next = location?.writeDestination(draft)
+                independentEdit = next == null && prepared.editCheck != null && location?.permitsIndependentEdit(draft.target) == true
                 if (next == null || returned != null && returned != next) invalidDestination = true
                 returned = next
             }
@@ -638,11 +640,10 @@ internal class ForumClient(
             if (invalidDestination || returned != null && result is Receipt.Rejected) {
                 // An unusable redirect supplies no evidence. Keep only the independently verified
                 // pre-send boundary for a later read. Never relax a specific or conflicting claim.
-                if (destinations == 1 && returned == null && result == Receipt.Unknown) {
-                    prepared.independentCheck = prepared.replyCheck
-                }
+                val independent = destinations == 1 && returned == null && result == Receipt.Unknown
+                if (independent) prepared.independentCheck = prepared.replyCheck
                 prepared.replyCheck = null
-                prepared.editCheck = null
+                if (!independent || !independentEdit) prepared.editCheck = null
                 return@withLock Receipt.Unknown
             }
             if (before != null) prepared.replyCheck = replyCheck(before, uid, returned, extras, prepared,
@@ -797,7 +798,7 @@ internal class ForumClient(
     }
 
     private suspend fun <T> request(address: String, body: OutgoingContent? = null, referer: String = ROOT,
-                                    mutation: Boolean = false, reserved: Boolean = false, redirect: ((String) -> T?)? = null,
+                                    mutation: Boolean = false, reserved: Boolean = false, redirect: ((String?) -> T?)? = null,
                                     reserve: ReadPermit? = null, automatic: Boolean = false,
                                     parse: (String) -> T): T {
         val issuingOwner = owner
@@ -847,11 +848,12 @@ internal class ForumClient(
             429 -> throw ForumFailure(Problem.Busy, (cooldown.coerceAtMost(2_147_483_647_000L) + 999).div(1000).toInt())
             in 500..599 -> throw ForumFailure(if (mutation) Problem.Unexpected else Problem.Busy)
             in 300..399 -> {
-                val location = response.headers.getAll(HttpHeaders.Location)?.singleOrNull()
+                val locations = response.headers.getAll(HttpHeaders.Location).orEmpty()
+                val location = locations.singleOrNull()
                 if (location?.route("login.php") != null) throw ForumFailure(Problem.Expired)
                 if (location != null && response.status.value in 302..303) redirect?.invoke(location)?.let { return it }
                 // Distinguish an invalid redirect from a lost response. Do not verify a different post by guessing.
-                if (mutation) redirect?.invoke("")?.let { return it }
+                if (mutation) redirect?.invoke("".takeIf { locations.isEmpty() })?.let { return it }
                 throw ForumFailure(Problem.Changed)
             }
             else -> throw ForumFailure(Problem.Changed)

@@ -6,6 +6,7 @@ import app.kf.data.ResultState
 import app.kf.data.evidenceId
 import app.kf.data.intentDigest
 import app.kf.data.ownsProof
+import app.kf.data.provenEditText
 import app.kf.domain.*
 
 /** Never take a request URL from a saved action or a redirect. Only ordinary read.php pages qualify. */
@@ -94,6 +95,17 @@ internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Lon
         if (target.operation == Operation.Edit) {
             if (row.checksStopped || row.superseded || !row.canRead()) return@mapNotNull null
             val check = row.editCheck
+            if (check == null && draft.files > 0) {
+                val text = row.provenEditText(contenders) ?: return@mapNotNull null
+                val post = page.posts.singleOrNull { it.id == target.post } ?: return@mapNotNull null
+                if (target.member?.uid != uid || post.authorId != uid || post.number != target.floor ||
+                    post.sales.isNotEmpty() || post.content.firstOrNull() != Block.Text(text)) return@mapNotNull null
+                val images = post.content.drop(1)
+                if (images.size != draft.originals.size + draft.files || images.distinct().size != images.size || images.any {
+                    it !is Block.Picture || it.attachmentId != null || it.source.imageSource()?.local() != true
+                }) return@mapNotNull null
+                return@mapNotNull Resolution(row, ResultState.Partial, "原楼正文已核实，原附件和标题未核实，缺少本次上传的对应编号。")
+            }
             val match = page.matchEdit(draft, uid, row.faceMap(cache), check?.extensions.orEmpty(), check?.issued.orEmpty())
                 ?: return@mapNotNull null
             val partial = match.partial(draft.files, edit = true)
