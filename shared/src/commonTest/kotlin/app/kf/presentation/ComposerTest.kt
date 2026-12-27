@@ -837,6 +837,7 @@ class ComposerTest {
                     { fail() }, { fail() }, readingSession = { session }) { _, link, _, _ ->
                     assertEquals(PostId.Reply(23), link?.post); jumps++
                 }
+                api.trace.start()
                 composer.open(target); composer.edit(composer.ready().draft.copy(body = "山间的雾散了", category = "2"))
                 composer.send(); composer.awaitBackgroundResult()
                 when (change) {
@@ -853,6 +854,17 @@ class ComposerTest {
                 assertEquals(if (change == "none") 1 else 0, jumps, change)
                 if (change == "compose") assertEquals("另一篇新内容", composer.state.value?.draft?.body)
                 assertEquals(1, writes)
+                if (change == "account") assertNull(api.trace.summary())
+                else {
+                    val report = assertNotNull(api.trace.summary())
+                    assertContains(report, when (change) {
+                        "scroll" -> "滚动后抑制定位"
+                        "return" -> "离开后抑制定位"
+                        "compose" -> "新创作抑制定位"
+                        else -> "阅读会话一致"
+                    })
+                    assertFalse("进入视口" in report)
+                }
             }
         }
     }

@@ -7,6 +7,7 @@ import app.kf.domain.Target
 import app.kf.site.ForumClient
 import app.kf.site.MatchedPost
 import app.kf.site.Prepared
+import app.kf.site.Signal
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -99,8 +100,16 @@ internal class Composer(
     fun replyResolved(saved: Attempt, match: MatchedPost) {
         val waiting = follow?.takeIf { it.id == saved.id } ?: return
         follow = null
-        if (current.value != null || waiting.session !== readingSession() || waiting.session.movement != waiting.movement ||
-            saved.replyCheck?.viewer != client?.viewer || saved.evidenceId == null || match.link.evidenceId() != saved.evidenceId) return
+        val suppress = when {
+            current.value != null -> Signal.Writing
+            waiting.session !== readingSession() -> Signal.Left
+            waiting.session.movement != waiting.movement -> Signal.Moved
+            saved.replyCheck?.viewer != client?.viewer -> Signal.WrongOwner
+            saved.evidenceId == null || match.link.evidenceId() != saved.evidenceId -> Signal.Competing
+            else -> null
+        }
+        client?.trace?.record(suppress ?: Signal.Session)
+        if (suppress != null) return
         confirmed(saved.target, match.link, match.page, null)
     }
 
@@ -113,6 +122,7 @@ internal class Composer(
         if (current.value != null || target.operation.search) return
         if (client?.viewer == null) { warn(Problem.UnknownOwner); return }
         if (library.data.value.purchaseFor(target) != null || library.data.value.claimBlocked(target)) return
+        if (follow != null) client.trace.record(Signal.Writing)
         follow = null
         changed = false
         current.value = Editing(Draft(target))
@@ -263,6 +273,10 @@ internal class Composer(
             })
             return
         }
+        val trace = api.trace.takeIf { target.operation in setOf(Operation.Reply, Operation.Quote, Operation.Edit) }
+        trace?.record(Signal.Gesture)
+        trace?.record(Signal.Originals, active.draft.originals.size - active.draft.removed.size)
+        trace?.record(Signal.Uploads, active.extras.uploads.size)
         prepared = null
         saving?.cancel()
         current.value = active.copy(sending = true, issue = null)
@@ -275,10 +289,19 @@ internal class Composer(
             val localIssues = mutableListOf<String>()
             var durable: Receipt? = null
             suspend fun record(result: Receipt): Attempt {
-                val value = library.finish(attempt.copy(replyCheck = form.replyCheck ?: form.independentCheck, editCheck = form.editCheck), result,
-                    active.draft.takeIf { result is Receipt.Rejected }, form.partial,
-                    form.verifiedPost?.takeUnless { target.operation == Operation.Edit }?.evidenceId() ?: form.trackingProof,
-                    form.currentOnly, form.verifiedMove)
+                trace?.record(Signal.Before, state = library.data.value.operations.singleOrNull { it.id == id }?.state)
+                val value = try {
+                    library.finish(attempt.copy(replyCheck = form.replyCheck ?: form.independentCheck, editCheck = form.editCheck), result,
+                        active.draft.takeIf { result is Receipt.Rejected }, form.partial,
+                        form.verifiedPost?.takeUnless { target.operation == Operation.Edit }?.evidenceId() ?: form.trackingProof,
+                        form.currentOnly, form.verifiedMove)
+                } catch (e: Exception) {
+                    trace?.record(if ((e as? ForumFailure)?.problem == Problem.Changed) Signal.Stale else Signal.Storage)
+                    throw e
+                }
+                trace?.record(Signal.After, state = value.state)
+                if (value.editCheck?.awaitingBody == true) trace?.record(Signal.AwaitBody)
+                if (value.checksStopped) trace?.record(Signal.Stopped)
                 durable = result
                 return value
             }
@@ -300,12 +323,15 @@ internal class Composer(
                         attempt = attempt.copy(digest = moveDigest(id, category.toLong(), label), moveBefore = form.moveBefore,
                             moveInventory = form.moveBinding, moveOwner = api.viewer)
                     }
+                    trace?.record(Signal.Before, state = ResultState.Prepared)
                     library.begin(attempt, active.draft, extras, newIntent, moveLabel)
+                    trace?.record(Signal.After, state = attempt.state)
                 }
             } catch (e: Exception) {
                 val issue = e.problem()
                 if (issue == Problem.Expired) { expired(); return@launch }
                 if (!form.dispatched && issue == Problem.Storage) {
+                    trace?.record(Signal.Storage)
                     current.value = active.copy(issue = issue, defaults = null)
                     return@launch
                 }
@@ -356,12 +382,14 @@ internal class Composer(
             if ((publication != null || outstanding?.state == ResultState.Checking && outstanding.replyCheck != null) &&
                 session != null && session.destination.topic.ref.id == target.topic?.id) {
                 follow = Follow(id, session, session.movement)
+                trace?.record(Signal.Session)
             }
             // begin() has already persisted the intent and removed the editable draft. Never
             // publish a locked editor for an uncertain result, even for a single UI frame.
             if (pending && form.dispatched) {
                 changed = false
                 current.value = null
+                trace?.record(Signal.Closed)
                 val row = library.data.value.operations.singleOrNull { it.id == id }
                 val immediate = when {
                     outcome == Receipt.Paid -> "已付款，正在恢复正文，不会再次扣款"
@@ -400,6 +428,7 @@ internal class Composer(
                     else -> null
                 }
                 close()
+                if (current.value == null) trace?.record(Signal.Closed)
                 val status = form.partial ?: notice ?: when {
                     target.operation == Operation.Buy -> "本楼已解锁"
                     target.operation.post -> "正文已发表"

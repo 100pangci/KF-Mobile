@@ -36,6 +36,11 @@ internal data class CachedPages(private val keys: Set<String> = emptySet()) {
     fun without(topic: Long) = CachedPages(keys.filterNotTo(mutableSetOf()) { it.startsWith("r2:$topic:") })
 }
 
+/** Tag only the initial fetch of a shared request. A cache hit produces no handoff. */
+internal object Prefetch : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    object Key : kotlin.coroutines.CoroutineContext.Key<Prefetch>
+}
+
 internal class ForumRepository(
     private val scope: CoroutineScope,
     private val disk: PageStore,
@@ -137,7 +142,7 @@ internal class ForumRepository(
     fun pages(key: PageKey, force: Boolean = false, includeCached: Boolean = true): Flow<ForumPage> =
         snapshots(key, force, includeCached).map { it.page }
 
-    fun snapshots(key: PageKey, force: Boolean = false, includeCached: Boolean = true): Flow<Snapshot> = flow {
+    fun snapshots(key: PageKey, force: Boolean = false, includeCached: Boolean = true, prefetch: Boolean = false): Flow<Snapshot> = flow {
         val id = key.cacheKey
         val cached = when {
             force && !includeCached -> null
@@ -159,7 +164,7 @@ internal class ForumRepository(
         }
         val flight = mutex.withLock {
             pending.getOrPut(id) {
-                Flight(scope.async(start = CoroutineStart.LAZY) {
+                Flight(scope.async(if (prefetch) Prefetch else kotlin.coroutines.EmptyCoroutineContext, start = CoroutineStart.LAZY) {
                     try {
                         Result.success(store(key, fetch(key)))
                     } catch (e: CancellationException) {

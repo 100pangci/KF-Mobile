@@ -74,7 +74,15 @@ class ReceiptTraceTest {
                         "denied" -> "明确拒绝"
                         else -> "待审核"
                     })
-                    prepared.verifiedPage?.let { assertFalse("进入视口" in summary); assertFalse("诊断" in Json.encodeToString(it)) }
+                    if (scenario == "ok") assertNotNull(prepared.verifiedPage)
+                    prepared.verifiedPage?.let {
+                        assertFalse("进入视口" in summary)
+                        val cache = Json.encodeToString(it)
+                        assertFalse(trace.token.toString() in cache)
+                        assertFalse("visibility" in cache)
+                        assertFalse("Signal" in cache)
+                        assertContains(summary, "原附件或标题未核实")
+                    }
                     api.bindOwner(72)
                     assertNull(trace.summary())
                 }

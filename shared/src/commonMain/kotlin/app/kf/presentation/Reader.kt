@@ -19,6 +19,7 @@ import app.kf.domain.CommunityPage
 import app.kf.domain.ForumQuery
 import app.kf.domain.PostId
 import app.kf.site.ForumClient
+import app.kf.site.Signal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,6 +51,8 @@ internal class Reader(
     private val expired: () -> Unit,
 ) {
     val viewer get() = client?.viewer
+    internal val trace get() = client?.trace
+    fun enableTrace() = trace?.start(scope)
     val home = PageLoader<Home>(scope, repository, expired) { it as Home }
     val listing = PageLoader<Threads>(scope, repository, expired) { it as Threads }
     val reading = PageLoader<Reading>(scope, repository, expired) { it as Reading }
@@ -74,9 +77,15 @@ internal class Reader(
             listing.pause()
             home.pause()
             current.panel?.cancel()
+            trace?.record(Signal.Locate)
             journey.startAt(topic, key, verified.post, page)
+            if (page != null) trace?.record(if (reading.state.value.pages.any { it.data === page }) Signal.Applied else Signal.Ignored)
         } else if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) {
-            if (page != null) reading.accept(page) else if (target.operation != Operation.Buy) reading.invalidate()
+            if (page != null) {
+                trace?.record(Signal.Refresh)
+                val applied = reading.accept(page)
+                trace?.record(if (applied) Signal.Applied else Signal.Ignored)
+            } else if (target.operation != Operation.Buy) reading.invalidate()
         }
         if (target.operation == Operation.Mail || target.operation == Operation.DeleteMail) {
             val affected = if (target.operation == Operation.Mail) setOf(Section.Outbox, Section.Tracking) else setOf(target.box)
@@ -142,7 +151,10 @@ internal class Reader(
         }, expired, composer::replyResolved, favoriteSync::moved, onDailyReward = { page ->
             route.value.panel?.showDailyReward(page)
         }) { page ->
-            if (reading.state.value.pages.any { it.key.cacheKey == page.source?.cacheKey } && !reading.state.value.busy) reading.accept(page)
+            trace?.record(Signal.Refresh)
+            val applied = reading.state.value.pages.any { it.key.cacheKey == page.source?.cacheKey } &&
+                !reading.state.value.busy && reading.accept(page)
+            trace?.record(if (applied) Signal.Applied else Signal.Ignored)
         }
     }
 

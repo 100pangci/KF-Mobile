@@ -3,6 +3,7 @@ package app.kf.presentation
 import app.kf.data.*
 import app.kf.domain.*
 import app.kf.site.ForumClient
+import app.kf.site.Signal
 import app.kf.site.MatchedPost
 import app.kf.site.readKey
 import app.kf.site.matchTracking
@@ -34,6 +35,7 @@ internal class OperationRecovery(
     private val refresh: (ForumPage.Reading) -> Unit,
 ) {
     private val uid = api.viewer
+    private val trace = api.trace
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
     private var storageBlocked = false
     private var storageRetries = 0
@@ -84,11 +86,22 @@ internal class OperationRecovery(
 
             override fun handedOff() {
                 unsent = null
+                trace.record(Signal.Balance, library.data.value.recoveryWindow.remaining)
                 dispatched.addAll(started.map { it.id })
             }
         }
 
-        suspend fun finish() = withContext(NonCancellable) { library.finishChecks(held, dispatched, unsent) }
+        suspend fun finish() = withContext(NonCancellable) {
+            library.finishChecks(held, dispatched, unsent)
+            if (unsent != null) trace.record(Signal.Refunded)
+            if (trace.token != null) for (row in started) {
+                val saved = library.data.value.operations.singleOrNull { it.id == row.id } ?: continue
+                trace.record(Signal.Checks, saved.checks, saved.state)
+                if (saved.checks >= 3 && (saved.checksStopped || saved.state == ResultState.Unverifiable || saved.awaitingFloor))
+                    trace.record(Signal.Exhausted)
+                else if (!saved.eligible()) trace.record(Signal.Stopped)
+            }
+        }
     }
 
     // Match salted intent against the authenticated full list. Only a category from that list can be read.
@@ -179,8 +192,17 @@ internal class OperationRecovery(
     }
 
     private suspend fun resolveReading(results: List<Resolution>) {
-        library.resolve(results)
+        if (trace.token != null) results.forEach { trace.record(Signal.Before, state = it.row.state) }
+        try { library.resolve(results) } catch (e: Exception) {
+            trace.record(Signal.Storage)
+            throw e
+        }
         for (result in results) {
+            if (trace.token != null) {
+                val actual = library.data.value.operations.singleOrNull { it.id == result.row.id }
+                trace.record(if (actual?.state == result.state && actual.evidenceId == result.proof && !actual.superseded)
+                    Signal.After else Signal.Stale, state = actual?.state)
+            }
             val match = result.reply ?: continue
             val proof = result.proof ?: continue
             scope.launch {
@@ -250,16 +272,24 @@ internal class OperationRecovery(
                     continue
                 }
                 val pending = library.data.value.operations.filter { it.eligible() }.sortedBy { it.nextAt }
-                if (pending.isEmpty() || api.limitsUnavailable || api.limits.value.challenge || api.disconnected.value) return
+                if (pending.isEmpty()) return
+                if (api.limitsUnavailable || api.limits.value.challenge || api.disconnected.value) {
+                    trace.record(when {
+                        api.limitsUnavailable -> Signal.Storage
+                        api.limits.value.challenge -> Signal.Challenge
+                        else -> Signal.Offline
+                    })
+                    return
+                }
                 val cooldown = api.cooldown
-                if (cooldown > 0) { delay(cooldown); continue }
+                if (cooldown > 0) { trace.record(Signal.Paused); delay(cooldown); continue }
                 val retryAt = api.transportRetryAt.value
                 val transportDelay = retryAt - api.now
                 if (transportDelay > 0) {
                     withTimeoutOrNull(transportDelay) { api.transportRetryAt.first { it != retryAt } }
                     continue
                 }
-                if (busy()) { delay(2_000); continue }
+                if (busy()) { trace.record(Signal.Busy); delay(2_000); continue }
                 val invalid = pending.filterNot { it.valid() }
                 if (invalid.isNotEmpty()) {
                     try {
@@ -275,12 +305,15 @@ internal class OperationRecovery(
                 val plan = due.firstOrNull { it.need <= budget.remaining }
                 // Do not discard a usable last GET or keep moving the refill deadline on wakeup.
                 if (due.firstOrNull() !== plan && budget.refillAt == 0L) {
+                    trace.record(Signal.Need, due.first().need)
+                    trace.record(Signal.Balance, budget.remaining)
                     try { library.waitForRefill(now) } catch (e: Exception) { e.problem(); storageBlocked = true }
                     continue
                 }
                 if (plan == null) {
                     val next = pending.getOrNull(due.size)?.nextAt ?: Long.MAX_VALUE
                     val refill = budget.refillAt.takeIf { it > now } ?: Long.MAX_VALUE
+                    trace.record(if (due.isEmpty()) Signal.Wait else Signal.Refill)
                     withTimeoutOrNull(minOf(next, refill) - now) { wakeups.receive() }
                     continue
                 }
@@ -304,6 +337,16 @@ internal class OperationRecovery(
                             plan.need + (if (other.neighbor && !plan.neighbor) 1 else 0) <= budget.remaining
                     }
                 }.map { it.row }.ifEmpty { listOf(first) }
+                if (trace.token != null) {
+                    val need = when {
+                        move != null -> 4
+                        !plan.neighbor && batch.any { it.replyCheck?.mayNeedNeighbor == true } -> plan.need + 1
+                        else -> plan.need
+                    }
+                    trace.record(Signal.Checks, first.checks)
+                    trace.record(Signal.Balance, budget.remaining)
+                    trace.record(Signal.Need, need)
+                }
                 val round = Round()
                 val reserved = round.started
                 val permit = round.permit(batch)
@@ -361,7 +404,7 @@ internal class OperationRecovery(
                             } == true }) {
                             val last = api.recoverReading(next, permit)
                             if (uid != api.viewer) return
-                            val matches = api.recoveryRows().mapNotNull { matchReply(it, listOf(page, last), uid, table, api.publicationRows()) }
+                            val matches = api.recoveryRows().mapNotNull { matchReply(it, listOf(page, last), uid, table, api.publicationRows(), trace) }
                             if (matches.isNotEmpty()) {
                                 resolveReading(matches)
                                 if (matches.any { result -> library.data.value.historyOfActions.any { it.id == result.row.id } }) {
@@ -374,15 +417,16 @@ internal class OperationRecovery(
                         }
                     }
                 } catch (e: Exception) {
+                    if (e is CancellationException) trace.record(Signal.Cancelled)
                     when (e.problem()) {
                         Problem.Expired -> { expired(); return }
                         Problem.Offline -> continue // Retry only after the transport and per-record deadlines.
-                        Problem.Storage, Problem.UserData -> storageBlocked = true
+                        Problem.Storage, Problem.UserData -> { trace.record(Signal.Storage); storageBlocked = true }
                         Problem.Verification, Problem.Busy -> if (api.automaticPaused) continue
                         else -> Unit
                     }
                 } finally {
-                    try { round.finish() } catch (e: Exception) { e.problem(); storageBlocked = true }
+                    try { round.finish() } catch (e: Exception) { e.problem(); trace.record(Signal.Storage); storageBlocked = true }
                 }
                 if (!storageBlocked) {
                     storageRetries = 0

@@ -25,7 +25,10 @@ class CommunityDeviceTest {
 
     @Test fun roundSixKeepOriginalAndRefreshTextWithoutPickingAFile() = delayedPhotoEdit(false, received = true, keepOnly = true)
 
-    private fun delayedPhotoEdit(numbered: Boolean, opaque: Boolean = false, received: Boolean = false, keepOnly: Boolean = false) {
+    @Test fun roundSixObserveInPlaceWithoutChangingEditTraffic() = delayedPhotoEdit(false, received = true, keepOnly = true, trace = true)
+
+    private fun delayedPhotoEdit(numbered: Boolean, opaque: Boolean = false, received: Boolean = false, keepOnly: Boolean = false,
+                                 trace: Boolean = false) {
         val original = "山顶原来的文字"
         val revised = "补上山路的照片"
         val marker = if (numbered) "" else " [attachment=6]"
@@ -56,7 +59,7 @@ class CommunityDeviceTest {
                 if (received && updated) "<div class=k_flr id=pid34><div class=k_flr_no data-no=3></div><div class=k_flr_body>后来的一层</div></div>" else ""
         }
         val reader = open { _, receive -> receive(Upload("png", fixturePng("/dusk.png"))) }
-        ui.runOnIdle { reader.open(forum.topic) }
+        ui.runOnIdle { if (trace) reader.enableTrace(); reader.open(forum.topic) }
         ui.waitUntil(12_000) { reader.reading.state.value.value != null }
         val session = reader.journey.session
         ui.onAllNodesWithContentDescription("楼层操作").onLast().performClick()
@@ -89,6 +92,13 @@ class CommunityDeviceTest {
             assertEquals(listOf(6L), saved.creation?.originals)
             ui.onNodeWithText(original).assertDoesNotExist()
             ui.onNodeWithText("后来的一层").assertExists()
+            if (trace) {
+                ui.waitUntil(5_000) { reader.trace?.summary()?.contains("原楼进入视口") == true }
+                val report = assertNotNull(reader.trace?.summary())
+                for (event in listOf("编辑器收起", "保留原图 1", "新增上传 0", "已收回执待正文", "新文未匹配", "识别独立编辑说明",
+                    "原附件或标题未核实", "派发刷新", "页面已应用", "原楼进入视口")) assertContains(report, event)
+                assertFalse(revised in report || original in report || "新楼进入视口" in report)
+            } else assertNull(reader.trace?.summary())
         }
         if (!numbered) {
             assertTrue(saved.checksStopped)

@@ -476,9 +476,15 @@ internal object WriteForms {
 
     /** An HTTP 200, a redirect or an echoed message is never enough evidence of a successful write. */
     fun receipt(op: Operation, html: String, uid: Long, destination: (String) -> Unit = {}, direct: DirectContext? = null,
-                attachments: (List<Long>) -> Unit = {}): Receipt {
+                trace: ReceiptTrace? = null, attachments: (List<Long>) -> Unit = {}): Receipt {
         val doc = Ksoup.parse(html)
-        if (doc.selectFirst("form[name=login]") != null || ForumParser.owner(doc)?.let { it != uid } == true) throw ForumFailure(Problem.Expired)
+        if (doc.selectFirst("form[name=login]") != null) {
+            trace?.record(Signal.Guest)
+            throw ForumFailure(Problem.Expired)
+        }
+        val owner = ForumParser.owner(doc)
+        trace?.record(when (owner) { null -> Signal.Guest; uid -> Signal.Owner; else -> Signal.WrongOwner })
+        if (owner != null && owner != uid) throw ForumFailure(Problem.Expired)
         if ('\uFFFD' in html || doc.selectFirst(".k_flr_body, .k_msg_read_body, textarea") != null) return Receipt.Unknown
         // The standalone response to the authenticated write form has no account menu.
         // Both links and the entire visible template must agree. Never follow the inbox link.
@@ -488,6 +494,7 @@ internal object WriteForms {
         if (op.post) {
             // A malformed destination cannot authenticate a receipt or trigger an immediate read.
             for (refresh in doc.select("meta[http-equiv]").filter { it.attr("http-equiv").equals("refresh", true) }) {
+                trace?.record(Signal.Meta)
                 destination(refreshUrl.matchEntire(refresh.attr("content").trim())?.groupValues?.get(1).orEmpty())
             }
         }
@@ -499,7 +506,7 @@ internal object WriteForms {
                 box.closest(".k_msgbox")?.text() != box.text() || doc.selectFirst(".error,.k_error,[role=alert]") != null)) return Receipt.Unknown
         val text = (box?.text() ?: doc.text()).trim()
         if (text.length > 400 || (box == null && doc.body().children().isNotEmpty())) return Receipt.Unknown
-        if (box != null && ForumParser.owner(doc) == uid && doc.select(".k_msgbox").size == 1) {
+        if (box != null && owner == uid && doc.select(".k_msgbox").size == 1) {
             val notice = text.trimEnd('。', '！', '!')
             if (op == Mail && notice in setOf("短消息发送成功", "消息发送成功", "私信发送成功", "短消息已发送")) return Receipt.Accepted
             if (op == Buy && notice in setOf("购买成功", "购买帖子成功")) return Receipt.Paid
@@ -511,15 +518,20 @@ internal object WriteForms {
             Edit -> setOf("编辑成功", "修改成功")
             else -> emptySet()
         }
-        if (box != null && ForumParser.owner(doc) == uid && text.trimEnd('。', '！', '!') in published) {
-            val ids = doc.select(".k_msgbox [data-aid]").map { node ->
-                if (node.invisible() || node.parents().any { it.invisible() }) return Receipt.Unknown
-                node.attr("data-aid").toLongOrNull()?.takeIf { it > 0 } ?: return Receipt.Unknown
+        if (box != null && owner == uid && text.trimEnd('。', '！', '!') in published) {
+            fun malformed(): Receipt {
+                trace?.record(Signal.InvalidIds)
+                return Receipt.Unknown
             }
-            if (ids.distinct().size != ids.size) return Receipt.Unknown
+            val ids = doc.select(".k_msgbox [data-aid]").map { node ->
+                if (node.invisible() || node.parents().any { it.invisible() }) return malformed()
+                node.attr("data-aid").toLongOrNull()?.takeIf { it > 0 } ?: return malformed()
+            }
+            if (ids.distinct().size != ids.size) return malformed()
+            trace?.record(if (ids.isEmpty()) Signal.MissingIds else Signal.ValidIds)
             attachments(ids)
             doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
-                .distinct().forEach(destination)
+                .distinct().forEach { trace?.record(Signal.Link); destination(it) }
             return Receipt.Confirmed
         }
         // Mixed responses (e.g. a successful post followed by an error) must not release a lock.
@@ -530,7 +542,10 @@ internal object WriteForms {
             "积分不足", "贡献不足", "余额不足", "KFB不足", "KFB 不足" -> Receipt.Rejected(Problem.Denied, "站点提示余额不足")
             "标题不能为空", "内容过短", "没有选择主题分类", "附件过大", "附件格式不允许" -> Receipt.Rejected(Problem.FormChanged, text)
             "用户不存在", "收件人不存在" -> Receipt.Rejected(Problem.Denied, "站点未找到目标用户。")
-            else -> Receipt.Unknown
+            else -> {
+                if (box != null) trace?.record(Signal.UnknownBox)
+                Receipt.Unknown
+            }
         }
     }
 }

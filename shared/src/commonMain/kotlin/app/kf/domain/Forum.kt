@@ -112,6 +112,10 @@ data class Post(
     @kotlinx.serialization.Transient val hasEditNotice: Boolean = false,
 ) {
     data class Sale(val price: Int, val start: Int, val endExclusive: Int)
+
+    // Ephemeral and excluded from equality and serialization. No back-reference to the reader.
+    internal class Visibility(val window: kotlin.uuid.Uuid, val edit: Boolean)
+    @kotlinx.serialization.Transient internal var visibility: Visibility? = null
 }
 
 @Serializable

@@ -140,23 +140,41 @@ internal fun Draft.independentEditBody(faces: Map<Int, String>): Boolean {
 }
 
 internal fun ForumPage.Reading.matchEdit(draft: Draft, uid: Long, faces: Map<Int, String>,
-                                        extensions: List<String> = emptyList(), issued: List<Long> = emptyList()): MatchedPost? {
+                                        extensions: List<String> = emptyList(), issued: List<Long> = emptyList(),
+                                        trace: ReceiptTrace? = null): MatchedPost? {
+    trace?.record(Signal.Original)
     val target = draft.target
-    val post = target.post ?: return null
+    val post = target.post ?: return trace.refuse(Signal.WrongFloor)
     if (target.operation != Operation.Edit || target.member?.uid != uid || target.topic == null || target.topic.id != source?.topic?.id ||
         source.page != target.page || target.board == null || target.board != controls.replyBoard ||
         (draft.files > 0 || draft.keepsOriginalsOnly) && (target.floor == null || !EditCheck(extensions, issued).validFor(draft)) ||
         draft.originals.distinct().size != draft.originals.size || !draft.originals.containsAll(draft.removed) ||
-        posts.count { it.id == post } != 1 || post == PostId.Original && title != draft.title) return null
-    val match = listOf(this).uniquePost(draft, uid, post, null, faces, extensions, issued) ?: return null
-    if (target.floor != null && match.post.number != target.floor) return null
-    if (post != PostId.Original && draft.title.isNotBlank() && !match.body.unverifiedOriginal) return null
-    if (!match.body.bound && !draft.independentEditBody(faces)) return null
+        posts.count { it.id == post } != 1) return trace.refuse(Signal.WrongTarget)
+    if (post == PostId.Original && title != draft.title) return trace.refuse(Signal.WrongTitle)
+    trace?.record(Signal.Target)
+    val match = listOf(this).uniquePost(draft, uid, post, null, faces, extensions, issued, trace) ?: return null
+    if (target.floor != null && match.post.number != target.floor) return trace.refuse(Signal.WrongFloor)
+    if (post != PostId.Original && draft.title.isNotBlank() && !match.body.unverifiedOriginal) return trace.refuse(Signal.WrongTitle)
+    if (!match.body.bound && !draft.independentEditBody(faces)) return trace.refuse(Signal.OldBody)
+    match.observed(draft, trace)
     return match
+}
+
+internal fun ReceiptTrace?.refuse(signal: Signal): Nothing? {
+    this?.record(signal)
+    return null
 }
 
 internal class MatchedPost(val page: ForumPage.Reading, val post: Post, val body: BodyMatch) {
     val link get() = PostLink(page.source, post.id)
+
+    fun observed(draft: Draft, trace: ReceiptTrace?) {
+        val window = trace?.token ?: return
+        trace.record(Signal.Body)
+        if (draft.originals.isNotEmpty()) trace.record(if (body.unverifiedOriginal) Signal.OriginalsUnknown else Signal.OriginalsBound)
+        if (draft.files > 0) trace.record(if (body.bound) Signal.Bound else Signal.Unbound)
+        post.visibility = Post.Visibility(window, draft.target.operation == Operation.Edit)
+    }
 
     fun partial(files: Int, packet: Boolean = false, edit: Boolean = false): String? {
         val notes = buildList {
@@ -173,22 +191,27 @@ internal class MatchedPost(val page: ForumPage.Reading, val post: Post, val body
 internal fun List<ForumPage.Reading>.uniquePost(
     draft: Draft, uid: Long, expected: PostId?, after: Long?, faces: Map<Int, String>,
     extensions: List<String> = emptyList(), issued: List<Long> = emptyList(),
-    belongs: (MatchedPost) -> Boolean = { true },
+    trace: ReceiptTrace? = null, belongs: (MatchedPost) -> Boolean = { true },
 ): MatchedPost? = flatMap { page ->
     page.posts.mapNotNull { candidate ->
         val id = candidate.id ?: return@mapNotNull null
-        if (candidate.authorId != uid || expected != null && id != expected ||
+        if (expected != null && id != expected ||
             draft.target.operation == Operation.Edit && id != draft.target.post ||
             after != null && (id !is PostId.Reply || id.id <= after)) return@mapNotNull null
-        val match = candidate.matchBody(draft, faces, extensions, issued) ?: return@mapNotNull null
-        MatchedPost(page, candidate, match).takeIf(belongs)
+        if (candidate.authorId != uid) return@mapNotNull trace.refuse(Signal.WrongAuthor)
+        if (candidate.hasEditNotice && draft.target.operation == Operation.Edit) trace?.record(Signal.Footer)
+        val match = candidate.matchBody(draft, faces, extensions, issued, trace) ?: return@mapNotNull trace.refuse(Signal.OldBody)
+        MatchedPost(page, candidate, match).takeIf(belongs) ?: trace.refuse(Signal.Competing)
     }
+}.also {
+    trace?.record(Signal.Candidates, it.size)
+    if (it.size > 1) trace?.record(Signal.Ambiguous)
 }.singleOrNull()
 
 internal val Post.editedImageContent get() = if (hasEditNotice) content.dropLast(1) else content
 
 internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: List<String> = emptyList(),
-                            issued: List<Long> = emptyList()): BodyMatch? {
+                            issued: List<Long> = emptyList(), trace: ReceiptTrace? = null): BodyMatch? {
     val blocks = if (draft.target.operation == Operation.Edit && (draft.files > 0 || draft.keepsOriginalsOnly))
         editedImageContent else content
     if (blocks.isEmpty() || issued.size > draft.files || issued.distinct().size != issued.size) return null
@@ -271,18 +294,18 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
             "image" -> if ((next?.value as? Block.Picture)?.source != piece.value) return null
             "original" -> {
                 val original = next?.value as? Block.Picture ?: return null
-                if (original.invalidAttachmentId || original.source.imageSource()?.local() != true) return null
+                if (original.invalidAttachmentId || original.source.imageSource()?.local() != true) return trace.refuse(Signal.BadAsset)
                 if (original.attachmentId == null) {
-                    if (!allowUnnumbered || !unnumbered.add(original.source)) return null
+                    if (!allowUnnumbered || !unnumbered.add(original.source)) return trace.refuse(Signal.Duplicate)
                     unverifiedOriginal = true
-                } else if (original.attachmentId != piece.value) return null
+                } else if (original.attachmentId != piece.value) return trace.refuse(Signal.BadAsset)
             }
             "upload" -> {
                 val index = piece.value as Int
                 val extension = extensions.getOrNull(index - 1)?.lowercase() ?: return null
                 val (url, id) = when (val asset = next?.value) {
                     is Block.Picture -> {
-                        if (asset.invalidAttachmentId) return null
+                        if (asset.invalidAttachmentId) return trace.refuse(Signal.BadAsset)
                         (asset.source.imageSource() ?: return null) to asset.attachmentId
                     }
                     is BodyLink.File -> (https(asset.address) ?: return null) to (asset.attachmentId ?: return null)
@@ -292,10 +315,10 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
                 // A local image without a number can occupy an upload slot alongside
                 // independent text. It can never bind an upload or override an issued ID.
                 if (id == null) {
-                    if (!allowUnnumbered || index in matched || !unnumbered.add(url.toString())) return null
+                    if (!allowUnnumbered || index in matched || !unnumbered.add(url.toString())) return trace.refuse(Signal.Duplicate)
                 } else {
                     if (issued.isNotEmpty() && issued.getOrNull(index - 1) != id || id in draft.originals ||
-                        matched.any { (n, seen) -> (n == index) != (seen == id) }) return null
+                        matched.any { (n, seen) -> (n == index) != (seen == id) }) return trace.refuse(Signal.BadAsset)
                     if (depth == 0 && issued.isNotEmpty()) independent = true
                 }
                 matched[index] = id

@@ -1425,7 +1425,10 @@ class OperationRecoveryTest {
         }
     }
 
-    @Test fun roundSixReserveBothPagesBeforeTheLastRound() = runTest(timeout = 20.seconds) {
+    @Test fun roundSixReserveBothPagesBeforeTheLastRound() = lastRound(false)
+    @Test fun roundSixTraceDistinguishesDeliveryAndResolutionFromViewport() = lastRound(true)
+
+    private fun lastRound(trace: Boolean) = runTest(timeout = 20.seconds) {
         val draft = reply.copy(category = "2")
         val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
         val edge = text.substringBefore("<div class=k_flr id=pid41>")
@@ -1454,6 +1457,7 @@ class OperationRecoveryTest {
         } }
         ForumClient(Session(clock, pause = {}), {}, HttpClient(engine)).use { api ->
             api.bindOwner(71)
+            if (trace) api.trace.start()
             val library = Library(backgroundScope, store) { fail() }
             val repo = ForumRepository(backgroundScope, store, { fail() })
             val session = ReadingSession(Destination(Topic(topic, "山景"), PageKey.Read(topic)), Recording.Normal)
@@ -1481,6 +1485,13 @@ class OperationRecoveryTest {
             assertEquals("2/41", saved.evidenceId)
             assertEquals(PostId.Reply(41), jumps.single())
             assertEquals(1, calls.count { it == "submit" })
+            if (trace) {
+                val report = assertNotNull(api.trace.summary())
+                for (event in listOf("提交手势", "表单读取", "提交前边界读取", "回复提交", "即时回读", "编辑器收起", "等待补充额度",
+                    "批次最多需要 GET 2", "剩余 GET 1", "核对相邻页", "正文已见", "落盘后 已完成")) assertContains(report, event)
+                assertEquals(5, report.lines().count { "后台核验读取" in it })
+                assertFalse("进入视口" in report || "页面已应用" in report)
+            } else assertNull(api.trace.summary())
         }
     }
 

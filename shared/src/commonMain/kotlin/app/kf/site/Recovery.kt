@@ -80,7 +80,8 @@ internal fun Attempt.faceMap(cache: Pair<String, Map<Int, String>>? = null): Map
 }
 
 internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Long, html: String,
-                          cache: Pair<String, Map<Int, String>>? = null, contenders: List<Attempt> = rows): List<Resolution> {
+                          cache: Pair<String, Map<Int, String>>? = null, contenders: List<Attempt> = rows,
+                          trace: ReceiptTrace? = null): List<Resolution> {
     val key = page.source ?: return emptyList()
     val candidates = rows.mapNotNull { row ->
         if (row.readKey()?.cacheKey != key.cacheKey) return@mapNotNull null
@@ -107,7 +108,7 @@ internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Lon
                 }) return@mapNotNull null
                 return@mapNotNull Resolution(row, ResultState.Partial, "原楼正文已核实，原附件和标题未核实，缺少本次上传的对应编号。")
             }
-            val match = page.matchEdit(draft, uid, row.faceMap(cache), check?.extensions.orEmpty(), check?.issued.orEmpty())
+            val match = page.matchEdit(draft, uid, row.faceMap(cache), check?.extensions.orEmpty(), check?.issued.orEmpty(), trace)
                 ?: return@mapNotNull null
             val partial = match.partial(draft.files, edit = true)
             if (partial != null) return@mapNotNull if (row.state == ResultState.Partial && check?.awaitingBody != true) null
@@ -115,7 +116,7 @@ internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Lon
             return@mapNotNull if (check?.receipt == true) Resolution(row, ResultState.Completed, "编辑已完成，原楼正文和附件已核实")
                 else Resolution(row, ResultState.Satisfied, "本人原楼当前内容符合编辑，未取得独立编辑回执")
         }
-        matchReply(row, listOf(page), uid, cache, contenders)
+        matchReply(row, listOf(page), uid, cache, contenders, trace)
     }
     val counts = candidates.groupingBy { it.proof }.eachCount()
     return candidates.filter { it.proof == null || counts[it.proof] == 1 }
@@ -155,26 +156,31 @@ internal fun ReplyCheck.canContinueFrom(first: ForumPage.Reading) =
         (expected == null || first.posts.none { it.id == expected })
 
 internal fun matchReply(row: Attempt, pages: List<ForumPage.Reading>, uid: Long,
-                        cache: Pair<String, Map<Int, String>>? = null, contenders: List<Attempt> = emptyList()): Resolution? {
+                        cache: Pair<String, Map<Int, String>>? = null, contenders: List<Attempt> = emptyList(),
+                        trace: ReceiptTrace? = null): Resolution? {
     val check = row.replyCheck ?: return null
     val draft = row.creation?.takeIf { it.target == row.target } ?: return null
     val first = pages.firstOrNull() ?: return null
     val key = row.readKey() ?: return null
     if (row.target.operation !in setOf(Operation.Reply, Operation.Quote) || check.viewer != uid ||
         check.extensions.size != draft.files || row.target.board == null || first.source?.cacheKey != key.cacheKey ||
-        pages.any { it.controls.replyBoard != row.target.board }) return null
+        pages.any { it.controls.replyBoard != row.target.board }) return trace.refuse(Signal.WrongTarget)
+    trace?.record(Signal.Target)
+    trace?.record(if (check.mayNeedNeighbor) Signal.Tail else Signal.Explicit)
     if (pages.size == 2) {
-        val next = pages.last().source ?: return null
-        if (first.next != next || next.topic.id != key.topic.id || next.page != key.page + 1 || !check.canContinueFrom(first)) return null
-    } else if (pages.size != 1 || check.requireNext) return null
-    if (check.expected != null && pages.sumOf { page -> page.posts.count { it.id == check.expected } } != 1) return null
+        trace?.record(Signal.Adjacent)
+        val next = pages.last().source ?: return trace.refuse(Signal.WrongTarget)
+        if (first.next != next || next.topic.id != key.topic.id || next.page != key.page + 1 || !check.canContinueFrom(first)) return trace.refuse(Signal.Edge)
+    } else if (pages.size != 1 || check.requireNext) return trace.refuse(Signal.Edge)
+    if (check.expected != null && pages.sumOf { page -> page.posts.count { it.id == check.expected } } != 1) return trace.refuse(Signal.WrongFloor)
     if ((check.expected == null || check.unpagedPost && pages.size == 2) && (first.posts.count { it.id == check.last } != 1 || pages.last().next != null ||
-            pages.any { page -> page.links.any { it.page > key.page + pages.lastIndex } })) return null
+            pages.any { page -> page.links.any { it.page > key.page + pages.lastIndex } })) return trace.refuse(Signal.Edge)
     val high = (check.last as? PostId.Reply)?.id ?: 0L
-    val match = pages.uniquePost(draft, uid, check.expected, high, row.faceMap(cache), check.extensions, check.issued) {
+    val match = pages.uniquePost(draft, uid, check.expected, high, row.faceMap(cache), check.extensions, check.issued, trace) {
         it.belongsTo(row, check, contenders, cache)
     } ?: return null
-    if (check.requireNext && match.page === first) return null
+    if (check.requireNext && match.page === first) return trace.refuse(Signal.WrongFloor)
+    match.observed(draft, trace)
     val partial = match.partial(draft.files, row.packet)
     if (row.state == ResultState.Partial && partial != null && row.evidenceId != null) return null
     return Resolution(row, if (partial == null) ResultState.Completed else ResultState.Partial,

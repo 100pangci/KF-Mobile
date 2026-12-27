@@ -85,6 +85,7 @@ internal class ForumClient(
             } finally { mutex.unlock() }
         }
     }
+    val trace = ReceiptTrace()
     private val access = Queue(observe)
     internal var persistLimits: (suspend (ReadLimits) -> Unit)? = null
     private suspend fun saveSession() = measure(RequestPhase.Persist) { persist(session.encode(includeLimits = persistLimits == null)) }
@@ -182,6 +183,7 @@ internal class ForumClient(
 
     fun bindOwner(uid: Long?) {
         if (owner != uid) {
+            trace.clear()
             if (owner != null) limits.value = ReadLimits()
             owner?.let { session.rememberSearch(it, null) }
             searches.clear()
@@ -205,7 +207,7 @@ internal class ForumClient(
 
     private suspend fun faceTable(folder: String, reserve: ReadPermit? = null): Map<Int, String> {
         if (!folder.matches(Regex("[0-9]{10}"))) throw ForumFailure(Problem.Changed)
-        return icons?.takeIf { it.first == folder }?.second ?: request(ROOT + FACE_INDEX, reserve = reserve) { parseEmoticons(folder, it) }
+        return icons?.takeIf { it.first == folder }?.second ?: request(ROOT + FACE_INDEX, reserve = reserve, signal = Signal.Table) { parseEmoticons(folder, it) }
             .also { icons = folder to it }
     }
 
@@ -319,15 +321,21 @@ internal class ForumClient(
                 if (bookmark?.defaults?.draft?.target?.topic?.id == key.topic.id) bookmark = null
             }
             var verifiedOwner: Long? = null
-            val page = request(key.address(), reserve = reserve) { html ->
+            val read = when {
+                automatic -> Signal.Recovery
+                currentCoroutineContext()[app.kf.data.Prefetch.Key] != null -> Signal.Prefetch
+                else -> Signal.Page
+            }
+            val page = request(key.address(), reserve = reserve, signal = read) { html ->
                 val result = ForumParser.parse(key, html, controls(key, html)) { observed ->
+                    trace.record(when (observed) { null -> Signal.Guest; owner -> Signal.Owner; else -> Signal.WrongOwner })
                     if (owner != null && observed != null && observed != owner) throw ForumFailure(Problem.Expired)
                     if (owner != null && observed == null && key == PageKey.Home) throw ForumFailure(Problem.Changed)
                     verifiedOwner = observed
                 }
                 val uid = verifiedOwner
                 if (result is ForumPage.Reading && uid != null && uid == owner) {
-                    matches = matchReading(recoveryRows(), result, uid, html, icons, publicationRows())
+                    matches = matchReading(recoveryRows(), result, uid, html, icons, publicationRows(), trace)
                 } else if (automatic) throw ForumFailure(Problem.Changed)
                 result
             }
@@ -363,7 +371,7 @@ internal class ForumClient(
         val url = if (target.operation == Operation.Dispute) request(source) {
             scoreDetailAddress(verifiedDocument(it, uid), target)
         } else source
-        return request(url) { WriteForms.prepare(target, it, uid) }
+        return request(url, signal = Signal.Form) { WriteForms.prepare(target, it, uid) }
     }
 
     private suspend fun beforeMove(fresh: Prepared, draft: Draft, uid: Long, salt: String): String? {
@@ -407,7 +415,7 @@ internal class ForumClient(
         access.withLock {
             val uid = owner ?: throw ForumFailure(Problem.UnknownOwner)
             val route = CommunityRoute(Section.Favorites)
-            val snapshot = request(route.address(), automatic = true) { html ->
+            val snapshot = request(route.address(), automatic = true, signal = Signal.Favorites) { html ->
                 val page = CommunityPages.parse(route, html, uid)
                 val members = page.rows.mapNotNull { it.topic?.ref?.id }.toSet()
                 val actions = if (!page.complete) emptyMap() else WriteForms.removalForms(html, uid, remove.filter { it.id in members })
@@ -462,18 +470,20 @@ internal class ForumClient(
         }
     }
 
-    private suspend fun readForWrite(key: PageKey.Read, uid: Long, automatic: Boolean = false): ForumPage.Reading =
-        request(key.address(), automatic = automatic) { html ->
+    private suspend fun readForWrite(key: PageKey.Read, uid: Long, automatic: Boolean = false,
+                                     signal: Signal = Signal.Immediate): ForumPage.Reading =
+        request(key.address(), automatic = automatic, signal = signal) { html ->
             ForumParser.parse(key, html) { seen ->
+                trace.record(when (seen) { null -> Signal.Guest; uid -> Signal.Owner; else -> Signal.WrongOwner })
                 if (seen == null) throw ForumFailure(Problem.Changed)
                 if (seen != uid) throw ForumFailure(Problem.Expired)
             } as ForumPage.Reading
         }
 
     private suspend fun tail(topic: TopicRef, uid: Long): ForumPage.Reading {
-        val first = readForWrite(PageKey.Read(topic), uid)
+        val first = readForWrite(PageKey.Read(topic), uid, signal = Signal.Baseline)
         val last = first.last ?: first.links.maxByOrNull { it.page }
-        return if (last != null && last.page > 1) readForWrite(last, uid, automatic = true) else first
+        return if (last != null && last.page > 1) readForWrite(last, uid, automatic = true, signal = Signal.Baseline) else first
     }
 
     /** Only a validated receipt (or a lost response) can supply a read-only recovery target. */
@@ -527,7 +537,7 @@ internal class ForumClient(
         val faces = proof?.validated(check.smileRoot) ?: check.smileRoot?.let { faceTable(it) { checkAutomatic(uid) } }.orEmpty()
         if (owner != uid) throw ForumFailure(Problem.Expired)
         val row = Attempt(id.orEmpty(), target, draft, replyCheck = check, faces = proof)
-        return matchReply(row, pages, uid, check.smileRoot?.let { it to faces }, publicationRows())?.reply
+        return matchReply(row, pages, uid, check.smileRoot?.let { it to faces }, publicationRows(), trace)?.reply
     }
 
     suspend fun submit(prepared: Prepared, draft: Draft, extras: Extras,
@@ -623,17 +633,33 @@ internal class ForumClient(
                 destinations++
                 val next = location?.writeDestination(draft)
                 missingLocation = location == ""
+                if (missingLocation) trace.record(Signal.NoLocation)
                 hint = if (next == null && (before != null || prepared.editCheck != null)) location?.lastPageHint(draft.target) else null
+                val link = next ?: hint
+                if (link != null) {
+                    trace.record(if (link.post == null) Signal.NoAnchor else Signal.Anchor)
+                    trace.record(when {
+                        hint != null -> Signal.LastHint
+                        location?.substringBefore('#')?.contains("page=") == true -> Signal.HasPage
+                        else -> Signal.NoPage
+                    })
+                }
                 if (next == null || returned != null && returned != next) invalidDestination = true
                 returned = next
             }
+            val signal = when (op) {
+                Operation.Edit -> Signal.SubmitEdit
+                Operation.Reply, Operation.Quote -> Signal.SubmitReply
+                else -> null
+            }
             val result = try {
-                request(send.address, send.body, prepared.source, mutation = true, reserved = true, redirect = { location ->
+                request(send.address, send.body, prepared.source, mutation = true, reserved = true, signal = signal, redirect = { location ->
+                    trace.record(Signal.Location)
                     destination(location)
                     Receipt.Unknown
                 }) { html ->
                     if (owner != uid) throw ForumFailure(Problem.Expired)
-                    WriteForms.receipt(op, html, uid, ::destination, DirectContext(uid, draft, form, send)) { prepared.attachmentIds = it }
+                    WriteForms.receipt(op, html, uid, ::destination, DirectContext(uid, draft, form, send), trace) { prepared.attachmentIds = it }
                 }
             } catch (e: ForumFailure) {
                 when (e.problem) {
@@ -642,10 +668,17 @@ internal class ForumClient(
                     else -> Receipt.Unknown
                 }
             }
+            if (signal != null) trace.record(when (result) {
+                Receipt.Confirmed -> Signal.Confirmed
+                is Receipt.Rejected -> Signal.Denied
+                Receipt.Moderated -> Signal.Review
+                else -> Signal.Unknown
+            })
             // A single non-conflicting hint adds no evidence. Use the authenticated receipt and
             // pre-dispatch page only. In particular never dispatch the site's page=e URL.
             val genericSuccess = result == Receipt.Confirmed && destinations == 1 && hint != null
             if (invalidDestination && !genericSuccess || returned != null && result is Receipt.Rejected) {
+                if (hint == null || destinations != 1 || result != Receipt.Unknown) trace.record(Signal.Conflict)
                 // An unusable redirect supplies no evidence. Keep only the independently verified
                 // pre-send boundary for a later read. Never relax a specific or conflicting claim.
                 val independent = destinations == 1 && returned == null && result == Receipt.Unknown
@@ -662,6 +695,7 @@ internal class ForumClient(
                     val independent = draft.independentEditBody(prepared.faces?.used.orEmpty())
                     val bound = pending.copy(issued = prepared.attachmentIds, receipt = true, awaitingBody = independent)
                     if (!bound.validFor(draft)) {
+                        trace.record(Signal.InvalidIds)
                         prepared.editCheck = null
                         return@withLock Receipt.Unknown
                     }
@@ -718,7 +752,7 @@ internal class ForumClient(
                     val page = readForWrite(key, uid, automatic = true)
                     if (target.board == null || page.controls.replyBoard != target.board) return false
                     val faces = prepared.faces?.validated(smileRoot).orEmpty()
-                    if (op == Operation.Edit) page.matchEdit(draft, uid, faces, extras.uploads.map { it.extension }, prepared.attachmentIds)
+                    if (op == Operation.Edit) page.matchEdit(draft, uid, faces, extras.uploads.map { it.extension }, prepared.attachmentIds, trace)
                     else listOf(page).uniquePost(draft, uid, returned?.post, null, faces, extras.uploads.map { it.extension }, prepared.attachmentIds)
                 } ?: return false
                 if (op == Operation.New || op == Operation.Edit && match.post.id == PostId.Original) {
@@ -809,7 +843,7 @@ internal class ForumClient(
     private suspend fun <T> request(address: String, body: OutgoingContent? = null, referer: String = ROOT,
                                     mutation: Boolean = false, reserved: Boolean = false, redirect: ((String?) -> T?)? = null,
                                     reserve: ReadPermit? = null, automatic: Boolean = false,
-                                    parse: (String) -> T): T {
+                                    signal: Signal? = null, parse: (String) -> T): T {
         val issuingOwner = owner
         if (!reserved) measure(RequestPhase.Throttle) { session.awaitRequestSlot() }
         else session.markDispatch()
@@ -821,7 +855,8 @@ internal class ForumClient(
             checkAutomatic(issuingOwner)
             if (disconnected.value) throw ForumFailure(Problem.Offline)
         }
-        suspend fun transportFailure(): Nothing {
+        suspend fun transportFailure(phase: Signal): Nothing {
+            trace.record(phase)
             currentCoroutineContext().ensureActive()
             if (reserve != null && issuingOwner == owner) transportRetryAt.value = now + 30_000
             throw ForumFailure(Problem.Offline)
@@ -829,6 +864,8 @@ internal class ForumClient(
         val response = try {
             measure(RequestPhase.Network) {
                 reserve?.handedOff()
+                if (signal != null) trace.record(signal)
+                else if (reserve != null) trace.record(Signal.Recovery)
                 http.request(address) {
                     header(HttpHeaders.Accept, "text/html")
                     // Keep the site representation consistent across native targets.
@@ -843,11 +880,19 @@ internal class ForumClient(
                 }
             }
         } catch (e: IOException) {
-            transportFailure()
+            transportFailure(Signal.Lost)
         }
         if (issuingOwner != owner) throw ForumFailure(Problem.UnknownOwner)
         val retry = response.headers[HttpHeaders.RetryAfter]
         val status = response.status.value
+        trace.record(when (status) {
+            429 -> Signal.RateLimit
+            in 200..299 -> Signal.Ok
+            in 300..399 -> Signal.Redirect
+            in 400..499 -> Signal.ClientError
+            in 500..599 -> Signal.ServerError
+            else -> Signal.OtherHttp
+        })
         val restricted = status == 429 || status in 500..599 || retry != null
         if (restricted) restrict(limits.value.backOff(now, status == 429, retry, response.headers[HttpHeaders.Date]))
         when (response.status.value) {
@@ -869,9 +914,10 @@ internal class ForumClient(
         }
         // A rejected page must not mutate even the in-memory credentials used by the next request.
         val html = try { measure(RequestPhase.Network) { response.bodyAsText() } } catch (e: IOException) {
-            transportFailure()
+            transportFailure(Signal.LostBody)
         }
         val result = try { measure(RequestPhase.Parse) { parse(html) } } catch (e: ForumFailure) {
+            trace.record(Signal.ParseFailed)
             if (e.problem == Problem.Verification) restrict(limits.value.copy(challenge = true))
             if (e.problem == Problem.Busy && !restricted) restrict(limits.value.backOff(now, true, e.waitSeconds?.toString()))
             throw e
@@ -888,5 +934,5 @@ internal class ForumClient(
         return result
     }
 
-    override fun close() { searches.clear(); prices.clear(); bookmark = null; http.close() }
+    override fun close() { trace.clear(); searches.clear(); prices.clear(); bookmark = null; http.close() }
 }
