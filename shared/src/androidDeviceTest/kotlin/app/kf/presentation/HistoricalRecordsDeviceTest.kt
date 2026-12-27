@@ -15,25 +15,27 @@ class HistoricalRecordsDeviceTest {
         check(context.packageName == "app.kf.mobile.shared.test")
         val files = AndroidFiles(context)
         val fixtures = listOf(old223, other223, old241, old256, old261)
-        val slots = fixtures.indices.map { files.accountSlot(80000L + it) }
-        check(slots.toSet().size == slots.size && slots.none { files.readRecords(it) != null })
+        val created = mutableListOf<String>()
         try {
-            for ((slot, wire) in slots.zip(fixtures)) {
+            for (wire in fixtures) {
+                val slot = files.accountSlot(kotlin.random.Random.nextLong(1_000_000L, Long.MAX_VALUE))
+                assertNull(files.readRecords(slot))
                 files.writeRecords(slot, wire.encodeToByteArray())
+                created.add(slot)
                 assertContentEquals(wire.encodeToByteArray(), AndroidFiles(context).readRecords(slot))
             }
             val expected = fixtures.map { Json.decodeFromString<AccountData>(it).migrateDrafts().recoverInterrupted() }
             repeat(3) {
-                for ((index, slot) in slots.withIndex()) {
+                for ((index, slot) in created.withIndex()) {
                     val records = AccountRecords(AndroidFiles(context), slot)
                     val data = records.update { it.recoverInterrupted() }
                     assertEquals(expected[index], data)
                     assertEquals(expected[index], AccountRecords(AndroidFiles(context), slot).read())
                 }
             }
-            assertContentEquals(other223.encodeToByteArray(), files.readRecords(slots[1]))
+            assertContentEquals(other223.encodeToByteArray(), files.readRecords(created[1]))
         } finally {
-            slots.forEach { files.deleteAccount(it) }
+            created.forEach { files.deleteAccount(it) }
         }
     }
 
@@ -47,21 +49,29 @@ class HistoricalRecordsDeviceTest {
             "241" -> listOf(old241, old261)
             else -> error("Unknown synthetic profile group")
         }
+        val created = context.getSharedPreferences("syntheticProfiles", android.content.Context.MODE_PRIVATE)
         for ((index, wire) in inputs.withIndex()) {
             val files = AndroidFiles(context)
-            val slot = files.accountSlot(90000L + index)
+            val key = "slot-$index"
             val expected = Json.decodeFromString<AccountData>(wire)
             if (phase == "seed") {
+                check(!created.contains(key))
+                val slot = files.accountSlot(kotlin.random.Random.nextLong(1_000_000L, Long.MAX_VALUE))
                 assertNull(files.readRecords(slot))
                 files.writeRecords(slot, wire.encodeToByteArray())
                 assertContentEquals(wire.encodeToByteArray(), files.readRecords(slot))
+                check(created.edit().putString(key, slot).commit())
             } else {
+                val slot = assertNotNull(created.getString(key, null))
                 val records = AccountRecords(files, slot)
                 assertNotNull(files.readRecords(slot))
                 if (phase == "first") assertContentEquals(wire.encodeToByteArray(), files.readRecords(slot))
                 val data = records.update { it.recoverInterrupted() }
                 assertEquals(expected.migrateDrafts().recoverInterrupted(), data)
-                if (phase == "clean") files.deleteAccount(slot)
+                if (phase == "clean") {
+                    files.deleteAccount(slot)
+                    check(created.edit().remove(key).commit())
+                }
             }
         }
     }
