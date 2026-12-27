@@ -166,6 +166,9 @@ class OperationRecoveryTest {
             store.records = Json.decodeFromString(Json.encodeToString(store.records))
             move("1", Library(backgroundScope, store) { fail() })
             assertEquals(3, writes, "A → B → A, reads=$reads")
+            assertEquals(23, reads.size, "all category and form GETs: $reads")
+            assertEquals(listOf(null, null, 1L, 1L, null, 0L), reads.takeLast(6))
+            assertEquals(2, store.records.historyOfActions.count { it.state == ResultState.Satisfied })
             val history = store.records.operations.single { it.id == prior.id }
             assertEquals(ResultState.Unverifiable, history.state)
             assertTrue(history.checksStopped && history.superseded)

@@ -59,9 +59,11 @@ internal class OfflineForum : AutoCloseable {
     val detailReads = java.util.concurrent.atomic.AtomicInteger()
     @Volatile var mailboxFixture: ((String?) -> String?)? = null
     @Volatile var favoriteFixture: ((String?) -> String)? = null
+    @Volatile var loseFirstMove = false
     @Volatile var growthFixture: String? = null
     @Volatile var loseReply = false
     @Volatile var postReceipt: String? = null
+    @Volatile var editForm: String? = null
     @Volatile var onMessage: suspend () -> Unit = {}
     var model = newModel()
         private set
@@ -97,7 +99,8 @@ internal class OfflineForum : AutoCloseable {
                 return@MockEngine respond(savedPage())
             }
             if (community && request.url.encodedPath != "/login.php" && request.method == HttpMethod.Post) {
-                submissions.incrementAndGet()
+                val number = submissions.incrementAndGet()
+                if (loseFirstMove && request.url.encodedPath == "/profile.php" && number == 1) throw kotlinx.io.IOException("lost")
                 if (loseReply && request.url.encodedPath == "/post.php") throw kotlinx.io.IOException("lost")
                 if (request.url.encodedPath == "/post.php") postReceipt?.let { return@MockEngine respond(it) }
                 if (request.url.encodedPath == "/kf_fw_ig_mybpdt.php") {
@@ -144,6 +147,9 @@ internal class OfflineForum : AutoCloseable {
                 }
                 else -> {
                     check(community)
+                    if (request.url.encodedPath == "/post.php" && request.url.parameters["action"] == "modify") {
+                        editForm?.let { return@MockEngine respond(it) }
+                    }
                     if (request.url.encodedPath == "/profile.php" && request.url.parameters["action"] == "favor") {
                         favoriteFixture?.let { inventoryReads.incrementAndGet(); return@MockEngine respond(it(request.url.parameters["type"])) }
                     }

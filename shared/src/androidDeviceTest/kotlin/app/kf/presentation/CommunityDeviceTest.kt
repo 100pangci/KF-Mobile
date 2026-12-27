@@ -18,6 +18,47 @@ import org.junit.Rule
 import kotlin.test.*
 
 class CommunityDeviceTest {
+    @Test fun roundFiveDelayedEditKeepsTheOriginalAndUpdatesWithoutAnotherGesture() {
+        val original = "山顶原来的文字"
+        val revised = "补上山路的照片"
+        val oldImage = "<img data-aid=6 src='attachment/a.png'>"
+        val newImage = "<img data-aid=7 src='attachment/b.png'>"
+        forum.editForm = app.kf.site.editExample.replace("</form>", "<input type=checkbox checked name='keep[]' value=6></form>")
+        forum.postReceipt = app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>编辑成功</div><i data-aid=7></i></div>"
+        forum.customPage = { _, _ ->
+            val updated = forum.readRequests.size >= 3
+            app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
+                <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+                <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div>
+                <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
+                <div class=k_floormenu><a href='post.php?action=modify&fid=1&tid=2&pid=33&article=2'>修改</a></div>
+                <div class=k_flr_body>${if (updated) revised else original}$oldImage${if (updated) newImage else ""}</div></div>"""
+        }
+        val reader = open { _, receive -> receive(Upload("png", fixturePng("/dusk.png"))) }
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        val session = reader.journey.session
+        ui.onAllNodesWithContentDescription("楼层操作").onLast().performClick()
+        ui.onNodeWithText("编辑帖子").performScrollTo().performClick(); editor(reader)
+        ui.onNode(hasSetTextAction() and hasText(original)).performScrollTo().performTextReplacement(revised)
+        ui.onNodeWithText("添加附件").performScrollTo().performClick()
+        ui.onNodeWithText("提交").assertIsEnabled().performClick()
+        ui.waitUntil(12_000) { reader.composer.state.value == null }
+        ui.onNodeWithContentDescription("快捷回复").assertIsDisplayed()
+        ui.onNodeWithText(original).assertIsDisplayed()
+        assertEquals(ResultState.Partial, reader.library.data.value.operations.single().state)
+        ui.waitUntil(30_000) { reader.library.data.value.operations.single().state == ResultState.Completed }
+        ui.waitUntil(5_000) { ui.onAllNodesWithText(revised).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(revised).assertIsDisplayed()
+        assertSame(session, reader.journey.session)
+        assertEquals(1, forum.submissions.get())
+        assertEquals(listOf(1, 1, 1), forum.readRequests.toList())
+        val saved = runBlocking { app.kf.data.AccountRecords(forum.files, forum.files.accountSlot(71)).read() }.operations.single()
+        assertNull(saved.evidenceId)
+        assertEquals(1, saved.checks)
+        assertEquals(listOf(7L), saved.editCheck?.issued)
+    }
+
     @Test fun twoSameSubjectMessagesKeepBothBodiesWhenOnlyOneTrackingRowArrives() {
         val actions = java.util.concurrent.CopyOnWriteArrayList<String>()
         forum.mailboxFixture = { action ->
@@ -155,9 +196,14 @@ class CommunityDeviceTest {
 
     @Test fun movingTheOnlyBookmarkNeedsBothCategoriesBeforeAndAfterTheWrite() = moveFromDefault(listOf(2))
 
-    private fun moveFromDefault(bookmarks: List<Int>) {
+    @Test fun roundFiveMoveBackAfterALostResultAndAConfirmedDifferentCategory() =
+        moveFromDefault(listOf(2, 3), lostFirst = true)
+
+    private fun moveFromDefault(bookmarks: List<Int>, lostFirst: Boolean = false) {
+        forum.loseFirstMove = lostFirst
+        val visible = java.util.concurrent.atomic.AtomicBoolean(!lostFirst)
         forum.favoriteFixture = { category ->
-            val moved = forum.submissions.get() == 1
+            val moved = visible.get() && forum.submissions.get() % 2 == 1
             val ids = bookmarks.filter { category == null || (category == "5") == (it == 2 && moved) }
             val rows = ids.joinToString("") { """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$it&sf=abc'>山峰$it</a></td>
                 <td><input type=checkbox name='delid[]' value=$it></td></tr>""" }
@@ -180,6 +226,35 @@ class CommunityDeviceTest {
         ui.waitUntil(20_000) { reader.composer.state.value == null }
         assertEquals(0L, reader.favoriteSync.state.value.category)
         val expected = bookmarks.map(Int::toLong).toSet()
+        if (lostFirst) {
+            assertEquals(1, forum.submissions.get())
+            ui.onNodeWithText("山峰2").assertIsDisplayed()
+            val prior = reader.library.data.value.operations.single()
+            assertEquals(ResultState.Checking, prior.state)
+            visible.set(true)
+            fun move(from: String, id: Long, to: String) {
+                ui.onNodeWithText(from).performClick()
+                ui.waitUntil(12_000) { reader.favoriteSync.state.value.category == id && !reader.favoriteSync.state.value.busy }
+                ui.onNodeWithContentDescription("管理山峰2").performClick()
+                ui.onNodeWithText("移动分类").performClick(); editor(reader)
+                ui.onAllNodesWithText(to).onLast().performScrollTo().performClick()
+                ui.onNodeWithText("提交").assertIsEnabled().performClick()
+                ui.waitUntil(20_000) { reader.composer.state.value == null }
+                ui.onNodeWithText("山峰2").assertDoesNotExist()
+                assertEquals(id, reader.favoriteSync.state.value.category)
+                assertEquals(expected, reader.library.data.value.confirmedBookmarks)
+            }
+            move("摄影", 5, "默认分类")
+            assertEquals(2, forum.submissions.get())
+            val retired = reader.library.data.value.operations.single { it.id == prior.id }
+            assertTrue(retired.superseded && retired.checksStopped)
+            move("默认分类", 0, "摄影")
+            assertEquals(3, forum.submissions.get())
+            assertEquals(retired, reader.library.data.value.operations.single { it.id == prior.id })
+            assertEquals(2, reader.library.data.value.operations.count { it.state == ResultState.Satisfied })
+            ui.onNodeWithText("山峰3").assertIsDisplayed()
+            return
+        }
         assertEquals(expected - 2L, reader.favoriteSync.state.value.subset)
         assertEquals(expected, reader.library.data.value.confirmedBookmarks)
         ui.onNodeWithText("山峰2").assertDoesNotExist()

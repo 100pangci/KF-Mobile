@@ -23,11 +23,12 @@ class ComposerTest {
         val html = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
             <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
             <div class=k_flr_body>$revised<img data-aid=7 src='attachment/b.png'></div></div>"""
-        for (case in listOf("immediate", "delayed", "missing", "pure", "denied", "conflict")) {
+        for (case in listOf("immediate", "delayed", "missing", "pure", "pureWithId", "denied", "conflict")) {
             val store = Store()
             var writes = 0
             var reads = 0
             val issued = case !in setOf("missing", "pure")
+            val pure = case.startsWith("pure")
             val image = if (issued) "<i data-aid=7></i>" else ""
             val engine = MockEngine { req -> when {
                 req.method == HttpMethod.Post -> {
@@ -46,10 +47,14 @@ class ComposerTest {
                     val saved = store.records.operations.single()
                     assertEquals(if (issued) listOf(7L) else emptyList(), saved.editCheck?.issued)
                     assertTrue(saved.editCheck?.receipt == true)
-                    if (case != "pure") assertEquals(ResultState.Partial, saved.state)
+                    assertEquals(when (case) {
+                        "pureWithId" -> ResultState.Checking
+                        "pure" -> ResultState.Unverifiable
+                        else -> ResultState.Partial
+                    }, saved.state)
                     respond(when (case) {
                         "delayed" -> html.substringBefore("<img") + "</div></div>"
-                        "pure" -> html.replace(revised, "")
+                        "pure", "pureWithId" -> html.replace(revised, "")
                         else -> html
                     })
                 }
@@ -60,7 +65,7 @@ class ComposerTest {
                 val editor = Composer(backgroundScope, library, ForumRepository(backgroundScope, store, { fail() }), api,
                     { fail() }, { fail() })
                 editor.open(target)
-                val draft = editor.ready().draft.copy(body = if (case == "pure") "" else revised, files = 1)
+                val draft = editor.ready().draft.copy(body = if (pure) "" else revised, files = 1)
                 editor.edit(draft, extras); editor.send(); editor.send()
                 val active = editor.state.first { it?.sending != true }
                 assertEquals(1, writes, case)
@@ -75,11 +80,11 @@ class ComposerTest {
                 val saved = store.records.operations.single()
                 assertNull(saved.evidenceId)
                 assertEquals(when (case) {
-                    "immediate" -> ResultState.Completed
+                    "immediate", "pureWithId" -> ResultState.Completed
                     "pure", "conflict" -> ResultState.Unverifiable
                     else -> ResultState.Partial
                 }, saved.state, case)
-                assertEquals(case != "immediate", store.records.duplicate(draft, extras) != null)
+                assertEquals(saved.state != ResultState.Completed, store.records.duplicate(draft, extras) != null)
                 assertEquals(case == "delayed", saved.awaitingEdit)
                 if (case == "delayed") {
                     assertContains(editor.nextMessage(), "附件")
