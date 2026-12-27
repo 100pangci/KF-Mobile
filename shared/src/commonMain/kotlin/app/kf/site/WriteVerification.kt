@@ -245,15 +245,17 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
         if (kept != draft.originals.filterNot { it in draft.removed }) return null
     }
     val matched = mutableMapOf<Int, Long?>()
+    val unnumbered = mutableSetOf<String>()
     // Some pages omit every data-aid even when the receipt lists the uploads. In that
     // case only an independent caption can be located. A mixed or conflicting set of
     // numbers, a repeated image or a missing slot must not fall back to this rule.
     val captionOnly = issued.isNotEmpty() && issued.size == draft.files && issued.all { it > 0 && it !in draft.originals } &&
-        draft.target.operation in setOf(Operation.Reply, Operation.Quote, Operation.Edit) && draft.removed.isEmpty() &&
-        sales.isEmpty() && actual.firstOrNull()?.kind == "text" && actual.size == 1 + draft.originals.size + draft.files &&
-        actual.drop(1).let { photos -> photos.distinct().size == photos.size && photos.all {
+        sales.isEmpty() && inline == draft.originals && actual.firstOrNull()?.kind == "text" &&
+        actual.size == 1 + draft.originals.size + draft.files && actual.drop(1).all {
             it.value is Block.Picture && it.value.attachmentId == null && it.value.source.imageSource()?.local() == true
-        } }
+        }
+    val allowUnnumbered = draft.files > 0 && draft.removed.isEmpty() && (issued.isEmpty() || captionOnly) &&
+        draft.target.operation in setOf(Operation.Reply, Operation.Quote, Operation.Edit)
     var unverifiedOriginal = false
     var position = 0
     var depth = 0
@@ -266,9 +268,9 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
             "image" -> if ((next?.value as? Block.Picture)?.source != piece.value) return null
             "original" -> {
                 val original = next?.value as? Block.Picture ?: return null
-                if (original.source.imageSource()?.local() != true) return null
+                if (original.invalidAttachmentId || original.source.imageSource()?.local() != true) return null
                 if (original.attachmentId == null) {
-                    if (issued.isNotEmpty() && !captionOnly || draft.files == 0 || draft.removed.isNotEmpty()) return null
+                    if (!allowUnnumbered || !unnumbered.add(original.source)) return null
                     unverifiedOriginal = true
                 } else if (original.attachmentId != piece.value) return null
             }
@@ -276,7 +278,10 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
                 val index = piece.value as Int
                 val extension = extensions.getOrNull(index - 1)?.lowercase() ?: return null
                 val (url, id) = when (val asset = next?.value) {
-                    is Block.Picture -> (asset.source.imageSource() ?: return null) to asset.attachmentId
+                    is Block.Picture -> {
+                        if (asset.invalidAttachmentId) return null
+                        (asset.source.imageSource() ?: return null) to asset.attachmentId
+                    }
                     is BodyLink.File -> (https(asset.address) ?: return null) to (asset.attachmentId ?: return null)
                     else -> continue
                 }
@@ -284,20 +289,20 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
                 // A local image without a number can occupy an upload slot alongside
                 // independent text. It can never bind an upload or override an issued ID.
                 if (id == null) {
-                    if (issued.isNotEmpty() && !captionOnly || index in matched || draft.removed.isNotEmpty() ||
-                        draft.target.operation !in setOf(Operation.Reply, Operation.Quote, Operation.Edit)) return null
+                    if (!allowUnnumbered || index in matched || !unnumbered.add(url.toString())) return null
                 } else {
                     if (issued.isNotEmpty() && issued.getOrNull(index - 1) != id || id in draft.originals ||
                         matched.any { (n, seen) -> (n == index) != (seen == id) }) return null
+                    if (depth == 0 && issued.isNotEmpty()) independent = true
                 }
                 matched[index] = id
             }
             else -> if (piece != next) return null
         }
-        if (depth == 0 && piece.kind in setOf("text", "image", "face", "code") || depth == 0 && piece.kind == "upload" && issued.isNotEmpty() && !captionOnly) independent = true
+        if (depth == 0 && piece.kind in setOf("text", "image", "face", "code")) independent = true
         position++
     }
-    return BodyMatch(matched.size, !captionOnly && !unverifiedOriginal && issued.size == draft.files && matched.size == draft.files, unverifiedOriginal)
+    return BodyMatch(matched.size, unnumbered.isEmpty() && issued.size == draft.files && matched.size == draft.files, unverifiedOriginal)
         .takeIf { independent && position == actual.size && depth == 0 }
 }
 

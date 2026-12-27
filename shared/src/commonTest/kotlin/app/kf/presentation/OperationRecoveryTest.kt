@@ -33,6 +33,47 @@ class OperationRecoveryTest {
     private val editNote = "[ 此帖被甲在2026-03-08 17:32重新编辑 ]"
     private val editFooter = "<div id=edit33 style='color:gray'>$editNote</div>"
 
+    @Test fun locateEditedTextAfterRestartUsesOnlyTheRemainingReadForTheOriginalAccount() = runTest {
+        val draft = Draft(editTarget, " ", "晚霞中的村庄 [attachment=6]", originals = listOf(6), files = 1)
+        val check = EditCheck(listOf("png"), receipt = true, awaitingBody = true)
+        val pending = Attempt("edit", editTarget, draft, state = ResultState.Partial, origin = "1.2.1", submittedAt = 1,
+            editOrder = 1, checks = 2, editCheck = check)
+        val legacy = Json.decodeFromString<EditCheck>("""{"extensions":["png"],"receipt":true}""")
+        assertFalse(pending.copy(editCheck = legacy).awaitingEdit)
+        assertFalse(pending.copy(editCheck = check.copy(receipt = false)).awaitingEdit)
+        val store = Store(AccountData(1, historyOfActions = listOf(pending)))
+        var reads = 0
+        val updated = kotlinx.coroutines.CompletableDeferred<Unit>()
+        for (owner in listOf(72L, 71L, 71L)) {
+            store.records = Json.decodeFromString(Json.encodeToString(store.records))
+            val scope = CoroutineScope(backgroundScope.coroutineContext + Job())
+            val engine = MockEngine { req ->
+                assertEquals(71L, owner)
+                assertEquals(HttpMethod.Get, req.method)
+                assertEquals(PageKey.Read(topic).address(), req.url.toString())
+                reads++
+                respond(editedPage("晚霞中的村庄<img src='attachment/a.png'><img src='attachment/b.png'>$editFooter"))
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(owner)
+                val library = Library(scope, store) { fail() }
+                OperationRecovery(scope, library, api, ForumRepository(scope, store, { fail() }), { false }, { fail() },
+                    { _, _ -> fail("edit must not navigate") }) { assertTrue(updated.complete(Unit)) }
+                if (owner == 71L) updated.await()
+                advanceTimeBy(600_000)
+                scope.cancel()
+                if (owner == 72L) assertEquals(pending, store.records.operations.single())
+            }
+        }
+        val saved = store.records.operations.single()
+        assertEquals(1, reads)
+        assertEquals(3, saved.checks)
+        assertContains(saved.reason, "原楼正文已核实")
+        assertEquals(ResultState.Partial, saved.state)
+        assertFalse(saved.editCheck!!.awaitingBody)
+        assertTrue(saved.blocks(draft))
+    }
+
     @Test fun locateEditedTextNeverTreatsMalformedOrRepeatedAttachmentsAsMissingIds() {
         val caption = "日落后的夜色"
         val draft = Draft(editTarget, " ", "$caption [attachment=6]", files = 1, originals = listOf(6))

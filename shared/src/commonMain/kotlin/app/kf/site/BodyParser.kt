@@ -165,8 +165,9 @@ private class Body(private val level: Int, private val sales: MutableList<Post.S
                 }
                 else -> {
                     flush()
-                    val attachment = if (url.local()) node.attr("data-aid").toLongOrNull()?.takeIf { it > 0 } else null
-                    blocks.add(Block.Picture(url.toString(), attachment))
+                    val numbered = url.local() && node.hasAttr("data-aid")
+                    val attachment = if (numbered) node.attr("data-aid").toLongOrNull()?.takeIf { it > 0 } else null
+                    blocks.add(Block.Picture(url.toString(), attachment, invalidAttachmentId = numbered && attachment == null))
                 }
             }
             return

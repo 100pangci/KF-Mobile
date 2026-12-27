@@ -103,7 +103,7 @@ internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Lon
                     post.sales.isNotEmpty() || blocks.firstOrNull() != Block.Text(text)) return@mapNotNull null
                 val images = blocks.drop(1)
                 if (images.size != draft.originals.size + draft.files || images.distinct().size != images.size || images.any {
-                    it !is Block.Picture || it.attachmentId != null || it.source.imageSource()?.local() != true
+                    it !is Block.Picture || it.invalidAttachmentId || it.attachmentId != null || it.source.imageSource()?.local() != true
                 }) return@mapNotNull null
                 return@mapNotNull Resolution(row, ResultState.Partial, "原楼正文已核实，原附件和标题未核实，缺少本次上传的对应编号。")
             }

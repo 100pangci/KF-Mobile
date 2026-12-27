@@ -602,8 +602,9 @@ internal class ForumClient(
             currentCoroutineContext().ensureActive()
             if (owner != uid) throw ForumFailure(Problem.Expired)
             checkAutomatic(uid)
-            if (before != null) prepared.replyCheck = replyCheck(before, uid, null, extras, prepared,
-                prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) })
+            fun replyAt(link: PostLink?) = before?.let { replyCheck(it, uid, link, extras, prepared,
+                prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) }) }
+            prepared.replyCheck = replyAt(null)
             if (op == Operation.Edit && draft.files > 0) prepared.editCheck = EditCheck(extras.uploads.map { it.extension })
             measure(RequestPhase.Persist) { beforeSend() }
             currentCoroutineContext().ensureActive()
@@ -612,14 +613,14 @@ internal class ForumClient(
             var returned: PostLink? = null
             var invalidDestination = false
             var destinations = 0
-            var independentEdit = false
-            var lastPageHint = false
+            var missingLocation = false
+            var hint: PostLink? = null
             fun destination(location: String?) {
                 if (!op.post) return
                 destinations++
                 val next = location?.writeDestination(draft)
-                independentEdit = next == null && prepared.editCheck != null && location?.permitsIndependentEdit(draft.target) == true
-                lastPageHint = next == null && (before != null || prepared.editCheck != null) && location?.isLastPageHint(draft.target) == true
+                missingLocation = location == ""
+                hint = if (next == null && (before != null || prepared.editCheck != null)) location?.lastPageHint(draft.target) else null
                 if (next == null || returned != null && returned != next) invalidDestination = true
                 returned = next
             }
@@ -640,18 +641,17 @@ internal class ForumClient(
             }
             // A single non-conflicting hint adds no evidence. Use the authenticated receipt and
             // pre-dispatch page only. In particular never dispatch the site's page=e URL.
-            val genericSuccess = result == Receipt.Confirmed && destinations == 1 && lastPageHint
+            val genericSuccess = result == Receipt.Confirmed && destinations == 1 && hint != null
             if (invalidDestination && !genericSuccess || returned != null && result is Receipt.Rejected) {
                 // An unusable redirect supplies no evidence. Keep only the independently verified
                 // pre-send boundary for a later read. Never relax a specific or conflicting claim.
                 val independent = destinations == 1 && returned == null && result == Receipt.Unknown
-                if (independent) prepared.independentCheck = prepared.replyCheck
+                if (independent) prepared.independentCheck = if (hint?.post != null) replyAt(hint) else prepared.replyCheck
                 prepared.replyCheck = null
-                if (!independent || !independentEdit) prepared.editCheck = null
+                if (!independent || !missingLocation && hint == null) prepared.editCheck = null
                 return@withLock Receipt.Unknown
             }
-            if (before != null) prepared.replyCheck = replyCheck(before, uid, returned, extras, prepared,
-                prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) })
+            prepared.replyCheck = replyAt(returned ?: hint)
             prepared.currentOnly = op == Operation.Move || op == Operation.Edit && result != Receipt.Confirmed
             var fallback = result
             if (result == Receipt.Confirmed && op.post) {
