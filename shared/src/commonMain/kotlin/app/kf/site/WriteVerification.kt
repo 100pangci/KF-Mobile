@@ -124,28 +124,43 @@ private class Semantics {
 
 internal data class BodyMatch(val attachments: Int, val bound: Boolean)
 
+internal fun Draft.independentEditBody(faces: Map<Int, String>): Boolean {
+    val semantics = Semantics()
+    if (!semantics.expected(submittedBody(), faces, files)) return false
+    var depth = 0
+    return semantics.pieces.any {
+        if (it.kind == "quote") depth++
+        if (it.kind == "/quote") depth--
+        depth == 0 && it.kind in setOf("text", "image", "face", "code")
+    }
+}
+
 internal fun ForumPage.Reading.matchEdit(draft: Draft, uid: Long, faces: Map<Int, String>,
                                         extensions: List<String> = emptyList(), issued: List<Long> = emptyList()): MatchedPost? {
     val target = draft.target
     val post = target.post ?: return null
-    if (target.member?.uid != uid || target.topic?.id != source?.topic?.id || target.board != controls.replyBoard ||
+    if (target.operation != Operation.Edit || target.member?.uid != uid || target.topic == null || target.topic.id != source?.topic?.id ||
+        source.page != target.page || target.board == null || target.board != controls.replyBoard ||
+        draft.files > 0 && (target.floor == null || !EditCheck(extensions, issued).validFor(draft)) ||
+        draft.originals.distinct().size != draft.originals.size || !draft.originals.containsAll(draft.removed) ||
         posts.count { it.id == post } != 1 || post == PostId.Original && title != draft.title ||
         post != PostId.Original && draft.title.isNotBlank()) return null
     val match = listOf(this).uniquePost(draft, uid, post, null, faces, extensions, issued) ?: return null
-    if (match.post.number != null && target.floor != null && match.post.number != target.floor) return null
+    if (target.floor != null && match.post.number != target.floor) return null
+    if (!match.body.bound && !draft.independentEditBody(faces)) return null
     return match
 }
 
 internal class MatchedPost(val page: ForumPage.Reading, val post: Post, val body: BodyMatch) {
     val link get() = PostLink(page.source, post.id)
 
-    fun partial(files: Int, packet: Boolean = false): String? {
+    fun partial(files: Int, packet: Boolean = false, edit: Boolean = false): String? {
         val notes = buildList {
             if (body.attachments != files) add("仅找到 ${body.attachments} / $files 个附件")
             else if (!body.bound) add("附件数量一致，但缺少本次上传的对应编号")
             if (packet) add("红包是否发放尚不确定")
         }
-        return if (notes.isEmpty()) null else "正文已发表，" + notes.joinToString("，") + "。"
+        return if (notes.isEmpty()) null else (if (edit) "原楼正文已核实，" else "正文已发表，") + notes.joinToString("，") + "。"
     }
 }
 

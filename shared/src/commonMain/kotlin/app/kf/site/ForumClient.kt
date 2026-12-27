@@ -18,6 +18,7 @@ import app.kf.domain.Operation
 import app.kf.domain.Target
 import app.kf.domain.Receipt
 import app.kf.domain.ReplyCheck
+import app.kf.domain.EditCheck
 import app.kf.domain.TopicRef
 import app.kf.domain.PostId
 import app.kf.domain.PostLink
@@ -604,6 +605,7 @@ internal class ForumClient(
             checkAutomatic(uid)
             if (before != null) prepared.replyCheck = replyCheck(before, uid, null, extras, prepared,
                 prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) })
+            if (op == Operation.Edit && draft.files > 0) prepared.editCheck = EditCheck(extras.uploads.map { it.extension })
             measure(RequestPhase.Persist) { beforeSend() }
             currentCoroutineContext().ensureActive()
             if (owner != uid) throw ForumFailure(Problem.UnknownOwner)
@@ -640,21 +642,34 @@ internal class ForumClient(
                     prepared.independentCheck = prepared.replyCheck
                 }
                 prepared.replyCheck = null
+                prepared.editCheck = null
                 return@withLock Receipt.Unknown
             }
             if (before != null) prepared.replyCheck = replyCheck(before, uid, returned, extras, prepared,
                 prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) })
             prepared.currentOnly = op == Operation.Move || op == Operation.Edit && result != Receipt.Confirmed
+            var fallback = result
             if (result == Receipt.Confirmed && op.post) {
-                if (draft.files > 0 || draft.originals.isNotEmpty() || extras.packet.isNotBlank()) prepared.partial = "正文已发表，" + listOfNotNull(
+                prepared.editCheck?.let { pending ->
+                    val bound = pending.copy(issued = prepared.attachmentIds, receipt = true)
+                    if (!bound.validFor(draft)) {
+                        prepared.editCheck = null
+                        return@withLock Receipt.Unknown
+                    }
+                    prepared.editCheck = bound
+                    // A pure upload has no independently confirmed text. Checkpoint IDs before reading.
+                    if (!draft.independentEditBody(prepared.faces?.used.orEmpty())) fallback = Receipt.Unknown
+                }
+                if (fallback == Receipt.Confirmed && (draft.files > 0 || draft.originals.isNotEmpty() || extras.packet.isNotBlank()))
+                    prepared.partial = (if (op == Operation.Edit) "已收到编辑回执，" else "正文已发表，") + listOfNotNull(
                     "附件仍未核实".takeIf { draft.files > 0 }, "红包是否发放尚不确定".takeIf { extras.packet.isNotBlank() },
                     "原附件保留和删除情况仍未核实".takeIf { draft.originals.isNotEmpty() }
                 ).joinToString("，") + "。"
-                received(result)
+                received(fallback)
                 if (returned == null && draft.files == 0 && op != Operation.Edit && !reply) return@withLock result
             } else if (result == Receipt.Paid || result == Receipt.Accepted && draft.saveCopy) received(result)
             else if (result != Receipt.Unknown) return@withLock result
-            if (automaticPaused || op.evidence == Evidence.DirectOnly) return@withLock result
+            if (automaticPaused || op.evidence == Evidence.DirectOnly) return@withLock fallback
             // After crossing the network boundary even a malformed verification page means unknown.
             try {
                 val verified = confirmState(draft, extras, uid, returned, sentBefore, before, prepared)
@@ -664,10 +679,10 @@ internal class ForumClient(
                         prepared.partial = (prepared.partial ?: "操作已完成") + "。本机登录状态未能保存"
                     }
                     if (op == Operation.Mail && !draft.saveCopy) Receipt.Accepted else Receipt.Confirmed
-                } else result
+                } else fallback
             } catch (e: ForumFailure) {
                 if (e.problem == Problem.Expired) throw e
-                result
+                fallback
             }
         }
     }
@@ -703,7 +718,7 @@ internal class ForumClient(
                     if (page.title.isNullOrBlank() || page.title != (title ?: draft.title) &&
                         page.title != draft.resource?.title(prepared.defaults.resourceDate.orEmpty(), draft.title, true)) return false
                 }
-                prepared.partial = match.partial(draft.files, extras.packet.isNotBlank())
+                prepared.partial = match.partial(draft.files, extras.packet.isNotBlank(), edit = op == Operation.Edit)
                 prepared.verifiedPost = match.link
                 prepared.verifiedPage = match.page
                 true

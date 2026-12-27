@@ -22,6 +22,99 @@ import kotlin.time.Duration.Companion.seconds
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class OperationRecoveryTest {
+    private val editTarget = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
+    private val edited = Draft(editTarget, body = "补上山路的照片", originals = listOf(5, 6), removed = setOf(5), files = 2)
+    private val uploadProof = EditCheck(listOf("png", "jpg"), listOf(7L, 8L), receipt = true)
+    private fun image(id: Int, extension: String = "png") = "<img data-aid=$id src='attachment/photo.$extension'>"
+    private fun editedPage(content: String) = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+        <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+        <div class=k_flr_body>$content</div></div>"""
+
+    @Test fun roundFiveEditEvidenceSeparatesBodyFromIssuedImages() {
+        val photos = image(6) + image(7) + image(8, "jpg")
+        val html = editedPage(edited.body + photos)
+        val row = Attempt("e", editTarget, edited, state = ResultState.Checking, editCheck = uploadProof)
+        fun match(text: String = html, record: Attempt = row, uid: Long = 71): Resolution? {
+            val page = ForumParser.parse(PageKey.Read(topic), text) as ForumPage.Reading
+            return matchReading(listOf(record), page, uid, text).singleOrNull()
+        }
+        assertEquals(ResultState.Completed, match()?.state)
+        assertNull(match()?.proof)
+        assertEquals(ResultState.Satisfied, match(record = row.copy(editCheck = uploadProof.copy(receipt = false)))?.state)
+        assertEquals(ResultState.Partial, match(editedPage(edited.body + image(6)))?.state)
+        val unbound = row.copy(editCheck = uploadProof.copy(issued = emptyList(), receipt = false))
+        assertEquals(ResultState.Partial, match(record = unbound)?.state)
+        val pure = edited.copy(body = "")
+        assertEquals(ResultState.Completed, match(editedPage(photos), row.copy(creation = pure))?.state)
+        assertFalse(unbound.copy(creation = pure).canRead())
+        assertNull(match(editedPage(photos), unbound.copy(creation = pure)))
+        assertNull(match(editedPage(image(6) + image(7)), row.copy(creation = pure)))
+        assertNull(match(uid = 72))
+        for (bad in listOf(html.replace("fid=1", "fid=3"), html.replace("uid=71", "uid=72"), html.replace("pid33", "pid32"),
+            html.replace("data-no=2", "data-no=1"), html.replace("data-no=2", ""), html.replace(edited.body, "另一条正文"),
+            html.replace(image(6), ""), html.replace(image(6), image(5) + image(6)), html.replace("aid=7", "aid=9"),
+            html.replace("aid=7", "aid=8"), html.replace(photos, image(6) + image(8, "jpg") + image(7)),
+            html.replace("photo.jpg", "photo.gif"), html.replace("aid=7", "title=7"))) assertNull(match(bad))
+        for (bad in listOf(null, uploadProof.copy(issued = listOf(7, 7)), uploadProof.copy(issued = listOf(5, 7)),
+            uploadProof.copy(issued = listOf(7)), uploadProof.copy(extensions = listOf("png")))) {
+            assertNull(match(record = row.copy(editCheck = bad)))
+        }
+    }
+
+    @Test fun roundFivePartialEditKeepsThreeRoundsAcrossOfflineThrottleAndRestart() = runTest {
+        val first = Attempt("e", editTarget, edited, origin = "1.2.1", editCheck = uploadProof, state = ResultState.Partial,
+            submittedAt = 1, editOrder = 1, reason = "待核实新增图片")
+        val store = Store(AccountData(1, historyOfActions = listOf(first)))
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val reads = mutableListOf<Long>()
+        var limits = ReadLimits()
+        for (pass in 0..3) {
+            val scope = CoroutineScope(backgroundScope.coroutineContext + Job())
+            val library = Library(scope, store) { fail() }
+            val engine = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                assertEquals("/read.php", req.url.encodedPath)
+                reads += testScheduler.currentTime
+                when (reads.size) {
+                    1 -> respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "90"))
+                    2 -> throw kotlinx.io.IOException("offline")
+                    else -> respond(editedPage(edited.body + image(6)))
+                }
+            }
+            ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { api ->
+                api.bindOwner(if (pass == 0) 72 else 71)
+                api.limits.value = limits
+                val repo = ForumRepository(scope, store, { fail() })
+                val composer = Composer(scope, library, repo, api, { fail() }, { fail() })
+                OperationRecovery(scope, library, api, repo, { false }, { fail() }) { fail("unverified page refreshed") }
+                if (pass == 0) advanceTimeBy(200_000) else {
+                    if (pass == 2) { advanceTimeBy(89_000); assertEquals(1, reads.size) }
+                    library.data.first { it.operations.singleOrNull()?.let { row -> row.checks == pass && !row.checkingNow } == true }
+                }
+                if (pass == 3) advanceTimeBy(600_000)
+                assertEquals(pass, reads.size)
+                assertNull(composer.message.value)
+                limits = api.limits.value
+                scope.cancel()
+                store.records = Json.decodeFromString(Json.encodeToString(store.records))
+            }
+        }
+        assertTrue(reads[1] - reads[0] >= 90_000 && reads[2] - reads[1] >= 300_000)
+        val pending = store.records.historyOfActions.single()
+        assertTrue(pending.checksStopped && pending.blocks(edited))
+        assertEquals(ResultState.Partial, pending.state)
+        val library = Library(backgroundScope, store) { fail() }
+        val replacement = edited.copy(body = "另一版山路照片", files = 0)
+        val next = Attempt("next", editTarget, replacement, origin = "1.2.1")
+        library.begin(next, replacement)
+        library.finish(next)
+        val done = store.records
+        library.resolve(listOf(Resolution(first, ResultState.Completed, "旧回调")))
+        library.finish(first)
+        assertEquals(done, store.records)
+        assertNull(done.duplicate(edited, Extras()))
+    }
+
     @Test fun roundFiveReturnAfterLostMoveAndConfirmedReplacement() = runTest {
         val target = Target(Operation.Move, topic = topic)
         val store = Store(AccountData(1))

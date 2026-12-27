@@ -29,6 +29,7 @@ internal class Prepared internal constructor(
     var attemptId: String? = null
     var currentOnly = false
     var replyCheck: ReplyCheck? = null
+    var editCheck: EditCheck? = null
     var independentCheck: ReplyCheck? = null
     var faces: FaceProof? = null
     var mailCheck: MailCheck? = null
@@ -486,10 +487,10 @@ internal object WriteForms {
                 if (node.invisible() || node.parents().any { it.invisible() }) return Receipt.Unknown
                 node.attr("data-aid").toLongOrNull()?.takeIf { it > 0 } ?: return Receipt.Unknown
             }
+            if (ids.distinct().size != ids.size) return Receipt.Unknown
             attachments(ids)
             doc.select(".k_msgbox a[href]").mapNotNull { a -> a.attr("href").takeIf { it.route("read.php") != null } }
                 .distinct().forEach(destination)
-            if (ids.distinct().size != ids.size) return Receipt.Unknown
             return Receipt.Confirmed
         }
         // Mixed responses (e.g. a successful post followed by an error) must not release a lock.

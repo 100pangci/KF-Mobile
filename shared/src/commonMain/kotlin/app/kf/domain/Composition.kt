@@ -73,6 +73,14 @@ internal data class ReplyCheck(
 }
 
 @Serializable
+internal data class EditCheck(val extensions: List<String>, val issued: List<Long> = emptyList(), val receipt: Boolean = false) {
+    fun validFor(draft: Draft) = draft.files in 1..5 && extensions.size == draft.files &&
+        extensions.all { it in setOf("png", "jpg", "jpeg", "gif", "torrent") } &&
+        (issued.isEmpty() || issued.size == draft.files && issued.distinct().size == issued.size &&
+            issued.all { it > 0 && it !in draft.originals })
+}
+
+@Serializable
 internal data class MailCheck(val viewer: Long, val previous: List<Long>, val complete: Boolean) {
     override fun toString() = "MailCheck"
 }

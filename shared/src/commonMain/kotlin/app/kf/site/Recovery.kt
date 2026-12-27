@@ -1,6 +1,7 @@
 package app.kf.site
 
 import app.kf.data.Attempt
+import app.kf.data.canRead
 import app.kf.data.ResultState
 import app.kf.data.evidenceId
 import app.kf.data.intentDigest
@@ -91,8 +92,15 @@ internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Lon
         val draft = row.creation?.takeIf { it.target == target } ?: return@mapNotNull null
         if (target.board == null || page.controls.replyBoard != target.board) return@mapNotNull null
         if (target.operation == Operation.Edit) {
-            if (row.checksStopped || draft.files > 0 || page.matchEdit(draft, uid, row.faceMap(cache)) == null) return@mapNotNull null
-            return@mapNotNull Resolution(row, ResultState.Satisfied, "本人原楼当前正文符合编辑内容")
+            if (row.checksStopped || row.superseded || !row.canRead()) return@mapNotNull null
+            val check = row.editCheck
+            val match = page.matchEdit(draft, uid, row.faceMap(cache), check?.extensions.orEmpty(), check?.issued.orEmpty())
+                ?: return@mapNotNull null
+            val partial = match.partial(draft.files, edit = true)
+            if (partial != null) return@mapNotNull if (row.state == ResultState.Partial) null
+                else Resolution(row, ResultState.Partial, partial)
+            return@mapNotNull if (check?.receipt == true) Resolution(row, ResultState.Completed, "编辑已完成，原楼正文和附件已核实")
+                else Resolution(row, ResultState.Satisfied, "本人原楼当前内容符合编辑，未取得独立编辑回执")
         }
         matchReply(row, listOf(page), uid, cache, contenders)
     }

@@ -2,6 +2,7 @@ package app.kf.data
 
 import app.kf.domain.*
 import app.kf.domain.Target
+import app.kf.site.independentEditBody
 import kotlinx.serialization.Serializable
 import okio.ByteString.Companion.encodeUtf8
 import kotlin.time.Clock
@@ -104,7 +105,9 @@ internal fun Attempt.canRead() = !missingFaces() && when (target.operation) {
     Operation.Reply, Operation.Quote -> replyCheck != null && creation?.target == target && target.topic?.id == replyCheck.page.topic.id &&
         replyCheck.page.page > 0 && target.board != null
     Operation.Edit -> target.topic != null && target.post != null && target.member != null && target.board != null &&
-        target.page > 0 && creation?.target == target && creation.files == 0
+        target.page > 0 && creation?.target == target && (creation.files == 0 || target.floor != null &&
+            editCheck?.validFor(creation) == true && (editCheck.issued.isNotEmpty() ||
+                state != ResultState.Partial && creation.independentEditBody(faces?.used.orEmpty())))
     Operation.Buy -> target.topic != null && target.post != null && target.floor != null && target.page > 0
     Operation.Favorite, Operation.Unfavorite -> target.topic != null
     Operation.Folder -> origin == "1.2.1" && digest?.matches(Regex("[0-9a-f]{64}")) == true
@@ -122,6 +125,7 @@ internal fun Attempt.missingReason() = when {
     target.operation == Operation.Mail -> "缺少唯一发送凭据，同名消息不能证明送达"
     target.operation == Operation.Buy && !canRead() -> "原主题或楼层不完整，不能判断是否付款"
     target.operation == Operation.Claim -> if (submittedAt == null) "缺少当时的领取周期和发放凭据" else "未收到明确领取回执，无法确认奖励是否发放"
+    target.operation == Operation.Edit -> "缺少原楼或新增附件的对应依据，已保留编辑内容和防重保护"
     target.operation.post && replyCheck == null -> "缺少可信的新楼编号或提交前边界，保留创作内容"
     else -> "缺少唯一业务凭据，不能根据当前余额或次数推断结果"
 }
@@ -194,6 +198,9 @@ internal fun AccountData.purchaseFor(target: Target): Attempt? {
 internal val Attempt.awaitingFloor get() = (state == ResultState.Completed || state == ResultState.Partial) &&
     evidenceId == null && replyCheck != null && (target.operation == Operation.Reply || target.operation == Operation.Quote) && canRead()
 
+internal val Attempt.awaitingEdit get() = target.operation == Operation.Edit && state == ResultState.Partial &&
+    !checksStopped && !superseded && editCheck != null && canRead()
+
 internal fun AccountData.pendingBookmark(topic: Long, add: Boolean): Attempt? {
     val operation = if (add) Operation.Favorite else Operation.Unfavorite
     return attempts.firstOrNull { it.target.operation == operation && it.target.topic?.id == topic }
@@ -213,7 +220,7 @@ internal fun AccountData.duplicate(draft: Draft, extras: Extras, moveLabel: Stri
 
 internal fun Attempt.afterCheck(): Attempt {
     val exhausted = checks >= 3 && state == ResultState.Checking && !paid
-    return copy(checkingNow = false, archived = archived || exhausted,
+    return copy(checkingNow = false, archived = archived || exhausted, checksStopped = checksStopped || checks >= 3 && awaitingEdit,
         state = if (exhausted) ResultState.Unverifiable else state,
         reason = when {
             exhausted -> "只读核验预算已用完，仍无唯一证据。原操作不会重发"
@@ -239,7 +246,7 @@ internal fun AccountData.replaceRecord(before: Attempt, after: Attempt, move: Ve
     if (after.target.operation != Operation.Edit || after.state !in setOf(ResultState.Completed, ResultState.Satisfied)) return updated
     fun retire(old: Attempt) = if (!old.superseded && old.state in setOf(ResultState.Checking, ResultState.Unknown,
         ResultState.Unverifiable, ResultState.Partial) && after.confirmsLaterEdit(old)) {
-        if (old.state == ResultState.Partial) old.copy(superseded = true, checksStopped = true)
+        if (old.state == ResultState.Partial) old.copy(superseded = true, checksStopped = true, checkingNow = false)
         else old.copy(archived = true, checksStopped = true, superseded = true, checkingNow = false,
             state = ResultState.Unverifiable, reason = "已确认后续编辑，无法用当前正文核实旧版本")
     } else old

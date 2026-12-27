@@ -58,7 +58,7 @@ internal class Composer(
     }
 
     private fun Attempt.waitingForResult() = !checksStopped && (checks < 3 || checkingNow) && canRead() &&
-        (state == ResultState.Checking || state == ResultState.Refresh)
+        (state == ResultState.Checking || state == ResultState.Refresh || awaitingEdit)
 
     private fun Attempt.unconfirmed(): String {
         val action = when (target.operation) {
@@ -87,7 +87,9 @@ internal class Composer(
                 when (final.state) {
                     ResultState.Unverifiable -> announce(final.unconfirmed())
                     ResultState.Refresh -> announce("已付款，正文暂未恢复，不会再次扣款")
-                    ResultState.Partial, ResultState.Accepted, ResultState.Satisfied -> announce(final.reason)
+                    ResultState.Partial -> if (row.state != ResultState.Partial) announce(final.reason)
+                    ResultState.Completed -> if (final.target.operation == Operation.Edit) announce(final.reason)
+                    ResultState.Accepted, ResultState.Satisfied -> announce(final.reason)
                     else -> Unit
                 }
             } finally { watching.remove(row.id) }
@@ -273,7 +275,7 @@ internal class Composer(
             val localIssues = mutableListOf<String>()
             var durable: Receipt? = null
             suspend fun record(result: Receipt): Attempt {
-                val value = library.finish(attempt.copy(replyCheck = form.replyCheck ?: form.independentCheck), result,
+                val value = library.finish(attempt.copy(replyCheck = form.replyCheck ?: form.independentCheck, editCheck = form.editCheck), result,
                     active.draft.takeIf { result is Receipt.Rejected }, form.partial,
                     form.verifiedPost?.takeUnless { target.operation == Operation.Edit }?.evidenceId() ?: form.trackingProof,
                     form.currentOnly, form.verifiedMove)
@@ -285,7 +287,8 @@ internal class Composer(
                 api.submit(form, active.draft, extras, received = { result ->
                     try { record(result) } catch (e: Exception) { currentCoroutineContext().ensureActive() }
                 }) {
-                    attempt = attempt.copy(submittedAt = nowMillis(), replyCheck = form.replyCheck, mailCheck = form.mailCheck, faces = form.faces)
+                    attempt = attempt.copy(submittedAt = nowMillis(), replyCheck = form.replyCheck, editCheck = form.editCheck,
+                        mailCheck = form.mailCheck, faces = form.faces)
                     if (form.dailyReward) attempt = attempt.copy(dailyRewardOwner = api.viewer ?: throw ForumFailure(Problem.UnknownOwner))
                     if (target.operation == Operation.Allocate) {
                         val owner = api.viewer ?: throw ForumFailure(Problem.UnknownOwner)
@@ -404,7 +407,10 @@ internal class Composer(
                 }
                 if (localIssues.isNotEmpty()) announce("$status。${localIssues.joinToString("、")}。")
                 else (form.partial ?: notice)?.let(::announce)
-                if (publication == null) confirmed(target, form.verifiedPost, form.verifiedPage, form.verifiedMailbox)
+                val edit = library.data.value.operations.singleOrNull { it.id == id && it.awaitingEdit }
+                if (edit != null) watch(edit, progress = false)
+                if (publication == null && (edit == null || form.verifiedPage != null))
+                    confirmed(target, form.verifiedPost, form.verifiedPage, form.verifiedMailbox)
             } else if (localIssues.isNotEmpty()) announce(localIssues.joinToString("、"))
         }
     }

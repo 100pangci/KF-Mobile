@@ -16,6 +16,87 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
+    @Test fun roundFiveEditCheckpointsTheReceiptBeforeReadingAndPreservesTheNextDraft() = runTest {
+        val target = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
+        val extras = Extras(uploads = listOf(Upload("png", byteArrayOf(1, 2, 3))))
+        val revised = "补上山路的照片"
+        val html = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>$revised<img data-aid=7 src='attachment/b.png'></div></div>"""
+        for (case in listOf("immediate", "delayed", "missing", "pure", "denied", "conflict")) {
+            val store = Store()
+            var writes = 0
+            var reads = 0
+            val issued = case !in setOf("missing", "pure")
+            val image = if (issued) "<i data-aid=7></i>" else ""
+            val engine = MockEngine { req -> when {
+                req.method == HttpMethod.Post -> {
+                    writes++
+                    val intent = store.records.attempts.single()
+                    assertEquals(EditCheck(listOf("png")), intent.editCheck)
+                    assertEquals(1L, intent.editOrder)
+                    assertEquals(intent.creation!!.intentDigest(extras, intent.id), intent.digest)
+                    if (case == "denied") respond("验证码错误") else respond(viewerMenu +
+                        "<div class=k_msgbox><div class=k_msgbox_txt>编辑成功</div>$image</div>" +
+                        if (case == "conflict") "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;sf=abc#pid45'>" else "")
+                }
+                req.url.encodedPath == "/post.php" -> respond(editExample)
+                else -> {
+                    reads++
+                    val saved = store.records.operations.single()
+                    assertEquals(if (issued) listOf(7L) else emptyList(), saved.editCheck?.issued)
+                    assertTrue(saved.editCheck?.receipt == true)
+                    if (case != "pure") assertEquals(ResultState.Partial, saved.state)
+                    respond(when (case) {
+                        "delayed" -> html.substringBefore("<img") + "</div></div>"
+                        "pure" -> html.replace(revised, "")
+                        else -> html
+                    })
+                }
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val library = Library(backgroundScope, store) { fail() }
+                val editor = Composer(backgroundScope, library, ForumRepository(backgroundScope, store, { fail() }), api,
+                    { fail() }, { fail() })
+                editor.open(target)
+                val draft = editor.ready().draft.copy(body = if (case == "pure") "" else revised, files = 1)
+                editor.edit(draft, extras); editor.send(); editor.send()
+                val active = editor.state.first { it?.sending != true }
+                assertEquals(1, writes, case)
+                assertEquals(if (case in setOf("conflict", "denied")) 0 else 1, reads)
+                if (case == "denied") {
+                    assertEquals(draft, active?.draft)
+                    assertEquals(draft, store.records.drafts.single())
+                    assertEquals(ResultState.Rejected, store.records.operations.single().state)
+                    return@use
+                }
+                assertNull(active)
+                val saved = store.records.operations.single()
+                assertNull(saved.evidenceId)
+                assertEquals(when (case) {
+                    "immediate" -> ResultState.Completed
+                    "pure", "conflict" -> ResultState.Unverifiable
+                    else -> ResultState.Partial
+                }, saved.state, case)
+                assertEquals(case != "immediate", store.records.duplicate(draft, extras) != null)
+                assertEquals(case == "delayed", saved.awaitingEdit)
+                if (case == "delayed") {
+                    assertContains(editor.nextMessage(), "附件")
+                    editor.open(target)
+                    editor.edit(editor.ready().draft.copy(body = "下一篇要保留的创作"))
+                    val matching = ForumParser.parse(PageKey.Read(target.topic!!), html) as ForumPage.Reading
+                    val results = matchReading(listOf(saved), matching, 71, html)
+                    repeat(2) { library.resolve(results) }
+                    assertContains(editor.nextMessage(), "编辑已完成")
+                    assertNull(editor.message.value)
+                    assertEquals("下一篇要保留的创作", editor.state.value?.draft?.body)
+                    assertEquals(1, writes)
+                }
+            }
+        }
+    }
+
     @Test fun roundFiveEditWithNewImageAfterLostReceipt() = editAfterRestart(false)
     @Test fun roundFiveEditWithNewImageAfterPartialReceipt() = editAfterRestart(true)
 

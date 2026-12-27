@@ -129,7 +129,7 @@ internal class OperationRecovery(
         api.recoveryRows = { library.data.value.operations.filter { row ->
             when (row.state) {
                 ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable -> true
-                ResultState.Partial -> row.replyCheck != null
+                ResultState.Partial -> row.replyCheck != null || row.awaitingEdit
                 ResultState.Completed -> row.awaitingFloor
                 else -> false
             }
@@ -167,7 +167,7 @@ internal class OperationRecovery(
     }
 
     private fun Attempt.eligible() = !checkingNow && !checksStopped && checks < 3 &&
-        (state == ResultState.Checking || state == ResultState.Refresh && canRead() || awaitingFloor && valid())
+        (state == ResultState.Checking || state == ResultState.Refresh && canRead() || (awaitingFloor || awaitingEdit) && valid())
 
     private fun Attempt.valid() = canRead() && (replyCheck == null || replyCheck.viewer == uid) &&
         (target.operation != Operation.Move || moveOwner == null || moveOwner == uid) &&
@@ -313,7 +313,8 @@ internal class OperationRecovery(
                         if (uid != api.viewer) return
                         val resolved = library.data.value.historyOfActions.any { saved ->
                             saved.state != ResultState.Refresh && reserved.any { row ->
-                                row.id == saved.id && (!row.awaitingFloor || saved.evidenceId != null)
+                                row.id == saved.id && !saved.superseded && (!row.awaitingFloor || saved.evidenceId != null) &&
+                                    (!row.awaitingEdit || saved.state in setOf(ResultState.Completed, ResultState.Satisfied))
                             }
                         }
                         if (resolved) {
