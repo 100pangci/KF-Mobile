@@ -1558,7 +1558,14 @@ class OperationRecoveryTest {
             api.bindOwner(71)
             if (cached) { api.emoticons(root); assertEquals(listOf(0L to "faces"), paths); paths.clear() }
             val library = Library(backgroundScope, store) { fail() }
-            val recovery = OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            // The final GET can set refillAt before the batch has returned from Default.
+            // Observe the next planning pass after its cooldown before advancing virtual time.
+            val replanned = CompletableDeferred<Unit>()
+            val recovery = OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), {
+                if (library.data.value.recoveryWindow.remaining == 0 && paths.isNotEmpty() &&
+                    testScheduler.currentTime >= paths.last().first + 10_000) replanned.complete(Unit)
+                false
+            }, { fail() }) {}
             val prefix = spent.indices.map { 2_000L + it * 10_000L to "${10 + it}:1" }
             library.data.first { data -> spent.all { row -> data.historyOfActions.any { it.id == row.id } } }
             assertEquals(prefix, paths)
@@ -1579,6 +1586,7 @@ class OperationRecoveryTest {
             // batch, wait for the durable deadline before jumping to one millisecond before it.
             if (availableAt != readyAt) {
                 library.data.first { it.recoveryWindow.refillAt > 0 }
+                if (explicit || remaining == 0) replanned.await()
                 repeat(3) { recovery.connected() }
                 advanceTimeBy(availableAt - testScheduler.currentTime - 1)
                 runCurrent()
