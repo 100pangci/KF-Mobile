@@ -29,6 +29,38 @@ internal const val resultExample = viewerMenu + """<table class=k_thlist><tr><td
     <div class=pages><a href='search.php?searchid=sample&page=2'>下一页</a></div>"""
 
 class VerificationTest {
+    @Test fun roundFiveSiteEditMayReadOnlyItsPreparedFloorAfterAGenericTopicRedirect() = runTest {
+        val target = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
+        val page = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>这些山景很漂亮<br><img src='attachment/a.png'><img src='attachment/b.png'></div></div>"""
+        val allowed = listOf("read.php?tid=2#a", "read.php?tid=2#pid33", "read.php?tid=2&sf=abc&page=1#a")
+        for (location in allowed + listOf("read.php?tid=2#pid34", "read.php?tid=2&sf=abc#pid34", "read.php?tid=2&page=2#a",
+            "read.php?tid=3#a", "read.php?tid=2&action=delete#a", "read.php?tid=2&tid=2#a", "https://example.org/read.php?tid=2#a")) {
+            val engine = MockEngine { request -> when {
+                request.method == HttpMethod.Post -> respond("", HttpStatusCode.SeeOther, headersOf(HttpHeaders.Location, location))
+                request.url.encodedPath == "/post.php" -> respond(imageEditExample)
+                else -> {
+                    assertEquals(PageKey.Read(requireNotNull(target.topic)).address(), request.url.toString())
+                    respond(page)
+                }
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine) { followRedirects = false }).use { api ->
+                api.bindOwner(71)
+                val form = api.prepare(target)
+                val edited = form.defaults.draft.copy(body = "这些山景很漂亮 [attachment=6]", files = 1)
+                val result = api.submit(form, edited, Extras(listOf(Upload("png", byteArrayOf(1)))))
+                val valid = location in allowed
+                assertEquals(if (valid) Receipt.Confirmed else Receipt.Unknown, result, location)
+                assertEquals(if (valid) 4 else 3, engine.requestHistory.size)
+                assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
+                assertEquals(valid, form.partial != null)
+                assertEquals(valid, form.editCheck != null)
+                assertEquals(if (valid) target.post else null, form.verifiedPost?.post)
+            }
+        }
+    }
+
     private fun client(engine: MockEngine) = ForumClient(Session(), {}, HttpClient(engine) { followRedirects = false }).apply { bindOwner(71) }
     private val topic = TopicRef(2, "abc")
     private val draft = Draft(Target(Operation.New, board = 1), "星空", "山顶的星星非常亮", category = "2")
