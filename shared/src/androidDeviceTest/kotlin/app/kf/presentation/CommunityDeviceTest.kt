@@ -23,7 +23,9 @@ class CommunityDeviceTest {
     @Test fun roundFiveSiteUnusableLocationStillUpdatesOnlyTheEditedFloor() = delayedPhotoEdit(false, opaque = true)
     @Test fun locateEditedTextInPlaceAfterSuccessWithNoPhotoId() = delayedPhotoEdit(false, received = true)
 
-    private fun delayedPhotoEdit(numbered: Boolean, opaque: Boolean = false, received: Boolean = false) {
+    @Test fun roundSixKeepOriginalAndRefreshTextWithoutPickingAFile() = delayedPhotoEdit(false, received = true, keepOnly = true)
+
+    private fun delayedPhotoEdit(numbered: Boolean, opaque: Boolean = false, received: Boolean = false, keepOnly: Boolean = false) {
         val original = "山顶原来的文字"
         val revised = "补上山路的照片"
         val marker = if (numbered) "" else " [attachment=6]"
@@ -50,7 +52,7 @@ class CommunityDeviceTest {
                 <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div>
                 <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
                 <div class=k_floormenu><a href='post.php?action=modify&fid=1&tid=2&pid=33&article=2'>修改</a></div>
-                <div class=k_flr_body>${if (updated) revised else original}$oldImage${if (updated) newImage else ""}${if (updated && (opaque || received)) footer else ""}</div></div>""" +
+                <div class=k_flr_body>${if (updated) revised else original}$oldImage${if (updated && !keepOnly) newImage else ""}${if (updated && (opaque || received)) footer else ""}</div></div>""" +
                 if (received && updated) "<div class=k_flr id=pid34><div class=k_flr_no data-no=3></div><div class=k_flr_body>后来的一层</div></div>" else ""
         }
         val reader = open { _, receive -> receive(Upload("png", fixturePng("/dusk.png"))) }
@@ -60,7 +62,12 @@ class CommunityDeviceTest {
         ui.onAllNodesWithContentDescription("楼层操作").onLast().performClick()
         ui.onNodeWithText("编辑帖子").performScrollTo().performClick(); editor(reader)
         ui.onNode(hasSetTextAction() and hasText(original + marker)).performScrollTo().performTextReplacement(revised + marker)
-        ui.onNodeWithText("添加附件").performScrollTo().performClick()
+        if (!keepOnly) ui.onNodeWithText("添加附件").performScrollTo().performClick()
+        else {
+            val edit = assertNotNull(reader.composer.state.value)
+            assertEquals(listOf(6L), edit.draft.originals)
+            assertTrue(edit.draft.removed.isEmpty() && edit.extras.uploads.isEmpty())
+        }
         ui.onNodeWithText("提交").assertIsEnabled().performClick()
         ui.waitUntil(12_000) { reader.composer.state.value == null }
         ui.onNodeWithContentDescription("快捷回复").assertIsDisplayed()
@@ -77,6 +84,12 @@ class CommunityDeviceTest {
         assertNull(saved.evidenceId)
         assertEquals(1, saved.checks)
         assertEquals(if (numbered) listOf(7L) else emptyList(), saved.editCheck?.issued)
+        if (keepOnly) {
+            assertEquals(0, saved.creation?.files)
+            assertEquals(listOf(6L), saved.creation?.originals)
+            ui.onNodeWithText(original).assertDoesNotExist()
+            ui.onNodeWithText("后来的一层").assertExists()
+        }
         if (!numbered) {
             assertTrue(saved.checksStopped)
             assertEquals(revised + marker, saved.creation?.body)
@@ -829,6 +842,58 @@ class CommunityDeviceTest {
         assertEquals(1, requests.count { it == "receivebox" })
         assertEquals(2, requests.count { it == "scout" })
         assertEquals(0, forum.detailReads.get())
+    }
+
+    @Test fun roundSixLocalReceiptSummaryDoesNotExposeInputOrStealFocus() {
+        val marker = "SYNTHETIC_PRIVATE_47"
+        val caption = "雨后的山路 $marker"
+        val first = app.kf.site.viewerMenu + """<h1 class=k_head_title>山景$marker</h1>
+            <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>旧楼</div></div>"""
+        val reply = """<div class=k_flr id=pid7821439><div class=k_flr_no data-no=1></div>
+            <a class=k_flr_name href='profile.php?action=show&uid=71'>甲$marker</a><div class=k_flr_body>$caption</div></div>"""
+        forum.customPage = { _, _ -> first + if (forum.submissions.get() == 0) "" else reply }
+        forum.postReceipt = app.kf.site.viewerMenu + """<div class=k_msgbox title='$marker'><div class=k_msgbox_txt>回复成功</div></div>
+            <meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=e#pid7821439'>"""
+        val reader = open()
+        fun diagnostics() {
+            ui.onNodeWithText("设置").performClick()
+            ui.onNodeWithText("回执诊断").performScrollTo().performClick()
+        }
+        ui.onNodeWithText("我的").performClick()
+        diagnostics()
+        ui.onNodeWithText("开启诊断").assertIsDisplayed().performClick()
+        ui.onNodeWithText("关闭").performClick()
+        ui.onNodeWithContentDescription("返回").performClick()
+        assertTrue(forum.readRequests.isEmpty())
+        ui.runOnIdle { reader.open(forum.topic) }
+        ui.waitUntil(12_000) { reader.reading.state.value.value != null }
+        ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
+        ui.onNodeWithText("正文").performTextInput(caption)
+        ui.onNodeWithText("发送").performClick()
+        ui.waitUntil(15_000) { reader.composer.state.value == null && ui.onNodeWithText(caption).isDisplayed() }
+        ui.onNodeWithText("1 楼").assertIsDisplayed()
+        assertEquals(1, forum.submissions.get())
+        assertEquals(listOf(1, 1, 1), forum.readRequests.toList())
+        assertEquals("2/7821439", reader.library.data.value.historyOfActions.single().evidenceId)
+        // The located post can have a return point in the same topic. Account for that
+        // navigation separately, only after the text is actually visible.
+        ui.runOnIdle {
+            reader.back()
+            if (reader.navigation.value.topic != null) reader.back()
+        }
+        ui.onNodeWithText("我的").assertIsSelected()
+        val beforeInspection = forum.readRequests.toList()
+        diagnostics()
+        ui.onNodeWithText("新楼进入视口", substring = true).assertExists()
+        for (secret in listOf(marker, "7821439", "read.php", "pid782", "k_msgbox", "profile.php", "雨后的山路")) {
+            ui.onAllNodesWithText(secret, substring = true, useUnmergedTree = true).assertCountEquals(0)
+        }
+        ui.onNodeWithText("停止并清除").performClick()
+        ui.onNodeWithText("开启诊断").assertExists()
+        ui.onNodeWithText("新楼进入视口", substring = true).assertDoesNotExist()
+        assertEquals(1, forum.submissions.get())
+        assertEquals(beforeInspection, forum.readRequests.toList())
     }
 
     @Test fun shortcutsRetainTheReturnTabAndSelectTheRequestedLibrary() {

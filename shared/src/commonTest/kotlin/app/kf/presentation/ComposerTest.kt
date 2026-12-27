@@ -7,6 +7,7 @@ import app.kf.site.*
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.toByteArray
 import io.ktor.http.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -16,6 +17,97 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
+    @Test fun roundSixKeepReceiptBeforeText() = keepPhotos(success = true, hint = false)
+    @Test fun roundSixKeepLastPageHintBeforeText() = keepPhotos(success = true, hint = true)
+    @Test fun roundSixKeepOnlyHintWithoutReceipt() = keepPhotos(success = false, hint = true)
+    @Test fun roundSixKeepNumberedImmediate() = keepPhotos(success = false, hint = false, numbered = true)
+    @Test fun roundSixKeepUnnumberedImmediate() = keepPhotos(success = true, hint = false, immediate = true)
+
+    private fun keepPhotos(success: Boolean, hint: Boolean, numbered: Boolean = false, immediate: Boolean = numbered) = runTest {
+        val topic = TopicRef(2, "abc")
+        val target = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(33), 2)
+        val row = imageEditExample.substringAfter("<div class=katt_list>").substringBefore("</div></div>") + "</div>"
+        val form = imageEditExample.replace("<input name=atc_title>", "<input name=atc_title value=' '>")
+            .replace(row, row + row.replace("6", "8")).replace("</textarea>", " [attachment=8]</textarea>")
+        val words = "下山时云散了"
+        val photos = listOf(6, 8).joinToString("") { "<img src='attachment/$it.png'" + if (numbered) " data-aid=$it>" else ">" }
+        val footer = "<div id=edit33 style='color:gray'>[ 此帖被甲在2026-03-08 17:32重新编辑 ]</div>"
+        fun page(body: String) = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>$body$photos$footer</div></div>"""
+        val receipt = viewerMenu + (if (success) "<div class=k_msgbox><div class=k_msgbox_txt>编辑成功</div></div>" else "") +
+            if (hint) "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=e#pid33'>" else ""
+        val store = Store()
+        val calls = mutableListOf<String>()
+        var visible = immediate
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> {
+                calls += "edit"
+                val wire = req.body.toByteArray().decodeToString()
+                assertFalse("filename=" in wire || "attachment_1" in wire || "[upload=" in wire)
+                assertContains(wire, "$words [attachment=6] [attachment=8]")
+                fun fields(key: String) = wire.split("Content-Disposition:").filter { it.substringBefore("\r\n").trimEnd('"').endsWith(key) }
+                    .map { it.substringAfter("\r\n\r\n").substringBefore("\r\n") }
+                assertEquals(listOf(" "), fields("atc_title"))
+                assertEquals(listOf("6", "8"), fields("keep[]"))
+                for (id in listOf(6, 8)) {
+                    assertEquals(listOf("0"), fields("downrvrc[$id]"))
+                    assertEquals(listOf(""), fields("attdesc[$id]"))
+                }
+                respond(receipt)
+            }
+            req.url.encodedPath == "/post.php" -> { calls += "form"; respond(form) }
+            else -> {
+                assertEquals(PageKey.Read(topic).address(), req.url.toString())
+                calls += if (visible) "new" else "old"
+                respond(page(if (visible) words else "山顶原来的文字"))
+            }
+        } }
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(nowMillis() + 20_000 + testScheduler.currentTime) }
+        ForumClient(Session(clock, pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            val repo = ForumRepository(backgroundScope, store, { fail() })
+            val refreshed = CompletableDeferred<ForumPage.Reading>()
+            val editor = Composer(backgroundScope, library, repo, api, { fail() }, { fail() }) { _, _, page, _ ->
+                if (page != null) assertTrue(refreshed.complete(page))
+            }
+            editor.open(target)
+            val original = editor.ready().draft
+            assertEquals(listOf(6L, 8L), original.originals)
+            assertEquals(0, original.files)
+            val draft = original.copy(body = original.body.replace("山顶原来的文字", words))
+            editor.edit(draft); editor.send(); editor.send(); editor.awaitBackgroundResult()
+            val expected = listOf("form", "form", "edit")
+            val pending = store.records.operations.single()
+            assertEquals(when { immediate -> expected + "new"; !success && hint -> expected; else -> expected + "old" }, calls, "${pending.state}")
+            if (!immediate) {
+                assertEquals(if (success) ResultState.Partial else ResultState.Checking, pending.state, calls.toString())
+                assertEquals(success, pending.awaitingEdit, "$calls ${pending.state}")
+                assertTrue(pending.blocks(draft))
+                assertFalse(refreshed.isCompleted)
+                visible = true
+                OperationRecovery(backgroundScope, library, api, repo, { false }, { fail() }) { assertTrue(refreshed.complete(it)) }
+                library.data.first { it.operations.single().let { row -> row.checks > 0 && !row.checkingNow } }
+            }
+            val saved = store.records.operations.single()
+            assertEquals(if (numbered) ResultState.Satisfied else ResultState.Partial, saved.state, calls.toString())
+            assertNull(saved.evidenceId)
+            assertFalse(saved.awaitingEdit)
+            assertEquals(if (immediate) 0 else 1, saved.checks)
+            if (!numbered) {
+                assertContains(saved.reason, "原楼正文已核实")
+                assertContains(saved.reason, "原附件")
+                assertFalse("本次上传" in saved.reason)
+                assertEquals(draft, saved.creation)
+                assertTrue(saved.blocks(draft))
+            }
+            assertEquals(words, (refreshed.await().posts.single().content.first() as Block.Text).value)
+            assertEquals(1, calls.count { it == "edit" })
+            assertEquals(1, calls.count { it == "new" })
+        }
+    }
+
     @Test fun locateEditedTextAfterReceiptWithoutUploadIdAndStaleFirstRead() = locatePhoto(edit = true)
     @Test fun locateReplyAfterReceiptWithAnUnnumberedPhotoOnThePage() = locatePhoto(edit = false, issued = true)
     @Test fun locateReplyAfterReceiptAndGenericLastPageHint() = locatePhoto(edit = false, hint = true)

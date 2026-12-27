@@ -33,9 +33,37 @@ class OperationRecoveryTest {
     private val editNote = "[ 此帖被甲在2026-03-08 17:32重新编辑 ]"
     private val editFooter = "<div id=edit33 style='color:gray'>$editNote</div>"
 
-    @Test fun locateEditedTextAfterRestartUsesOnlyTheRemainingReadForTheOriginalAccount() = runTest {
-        val draft = Draft(editTarget, " ", "晚霞中的村庄 [attachment=6]", originals = listOf(6), files = 1)
-        val check = EditCheck(listOf("png"), receipt = true, awaitingBody = true)
+    @Test fun roundSixKeepOriginalsIgnoreOnlyTheAuthorsSeparateFooter() {
+        val words = "山顶现在能看清了"
+        val draft = Draft(editTarget, " ", "$words [attachment=6] [attachment=8]", originals = listOf(6, 8))
+        val a = "<img src='attachment/a.png'>"
+        val b = "<img src='attachment/b.png'>"
+        fun match(body: String, footer: String = editFooter, value: Draft = draft) =
+            (ForumParser.parse(PageKey.Read(topic), editedPage(body + footer)) as ForumPage.Reading).matchEdit(value, 71, emptyMap())
+        val found = assertNotNull(match(words + a + b))
+        assertEquals(Block.Text(editNote), found.post.content.last())
+        assertFalse(found.body.bound)
+        assertContains(assertNotNull(found.partial(0, edit = true)), "原附件")
+        assertTrue(assertNotNull(match(words + image(6) + image(8))).body.bound)
+        for (bad in listOf(a + a, b, a + image(8), image(6) + b, image(8) + image(6), image(6) + image(7),
+            a + b.replace("<img", "<img data-aid=0"), a + b.replace("attachment/", "https://example.org/"))) {
+            assertNull(match(words + bad), bad)
+        }
+        assertNull(match(words + a + b, editFooter.replace("甲", "乙")))
+        assertNull(match(words + a + b, editFooter + "附言"))
+        assertNull(match(words + a + b, value = draft.copy(removed = setOf(6))))
+        assertNull(match(words + a + b, value = draft.copy(target = editTarget.copy(floor = 3))))
+        assertNull(match(words + a + b, value = draft.copy(target = editTarget.copy(member = MemberRef(72)))))
+        assertNull(match("旧正文$a$b"))
+    }
+
+    @Test fun roundSixKeepRestartHonorsOneRemainingRead() = lastEditRead(keepOnly = true)
+    @Test fun locateEditedTextAfterRestartUsesOnlyTheRemainingReadForTheOriginalAccount() = lastEditRead(keepOnly = false)
+
+    private fun lastEditRead(keepOnly: Boolean) = runTest {
+        val draft = Draft(editTarget, " ", "晚霞中的村庄 [attachment=6]", originals = listOf(6), files = if (keepOnly) 0 else 1)
+        val check = EditCheck(if (keepOnly) emptyList() else listOf("png"), receipt = true, awaitingBody = true)
+        assertTrue(check.validFor(draft))
         val pending = Attempt("edit", editTarget, draft, state = ResultState.Partial, origin = "1.2.1", submittedAt = 1,
             editOrder = 1, checks = 2, editCheck = check)
         val legacy = Json.decodeFromString<EditCheck>("""{"extensions":["png"],"receipt":true}""")
@@ -52,7 +80,8 @@ class OperationRecoveryTest {
                 assertEquals(HttpMethod.Get, req.method)
                 assertEquals(PageKey.Read(topic).address(), req.url.toString())
                 reads++
-                respond(editedPage("晚霞中的村庄<img src='attachment/a.png'><img src='attachment/b.png'>$editFooter"))
+                val extra = if (keepOnly) "" else "<img src='attachment/b.png'>"
+                respond(editedPage("晚霞中的村庄<img src='attachment/a.png'>$extra$editFooter"))
             }
             ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
                 api.bindOwner(owner)
@@ -1374,6 +1403,149 @@ class OperationRecoveryTest {
             assertEquals(1, resolved.checks)
             assertEquals(if (direct) 3 else 2, reads)
             assertEquals(1, posts)
+        }
+    }
+
+    @Test fun roundSixReserveBothPagesBeforeTheLastRound() = runTest(timeout = 20.seconds) {
+        val draft = reply.copy(category = "2")
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val edge = text.substringBefore("<div class=k_flr id=pid41>")
+        val link = "<div class=pages><a href='read.php?tid=2&sf=abc&page=2'>下一页</a></div>"
+        val store = Store(AccountData(1))
+        val calls = mutableListOf<String>()
+        val times = mutableListOf<Long>()
+        val base = nowMillis() + 20_000
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(base + testScheduler.currentTime) }
+        val engine = MockEngine { req -> when {
+            req.method == HttpMethod.Post -> { calls += "submit"; respond(viewerMenu) }
+            req.url.encodedPath == "/post.php" -> { calls += "form"; respond(form) }
+            else -> {
+                val page = req.url.parameters["page"]?.toInt() ?: 1
+                assertEquals(PageKey.Read(topic, page).address(), req.url.toString())
+                val n = store.records.operations.singleOrNull()?.checks ?: 0
+                calls += "$n:$page"
+                if (n > 0) times += testScheduler.currentTime
+                respond(when {
+                    page == 2 && n == 3 -> text.replace("pid40", "pid42")
+                    page == 2 -> edge.replace("pid40", "pid42")
+                    n >= 2 -> edge + link
+                    else -> edge
+                })
+            }
+        } }
+        ForumClient(Session(clock, pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            val repo = ForumRepository(backgroundScope, store, { fail() })
+            val session = ReadingSession(Destination(Topic(topic, "山景"), PageKey.Read(topic)), Recording.Normal)
+            val jumps = mutableListOf<PostId?>()
+            val composer = Composer(backgroundScope, library, repo, api, { fail() }, { fail() }, readingSession = { session }) { _, link, _, _ -> jumps += link?.post }
+            composer.open(draft.target); composer.state.first { it?.defaults != null }
+            composer.edit(draft); composer.send(); composer.send()
+            assertNull(composer.state.first { it == null || !it.sending })
+            val start = listOf("form", "0:1", "submit", "0:1")
+            assertEquals(start, calls)
+            val recovery = OperationRecovery(backgroundScope, library, api, repo, { false }, { fail() }, composer::replyResolved) {}
+            suspend fun done(n: Int) = library.data.first { it.operations.single().let { row -> row.checks == n && !row.checkingNow } }.operations.single()
+            assertEquals(ResultState.Checking, done(1).state)
+            assertEquals(start + "1:1", calls)
+            val second = done(2)
+            assertEquals(ResultState.Checking, second.state)
+            assertEquals(start + listOf("1:1", "2:1", "2:2"), calls)
+            assertEquals(listOf(2_000L, 32_000L, 32_000L), times)
+            repeat(3) { recovery.connected() }
+            val saved = done(3)
+            runCurrent()
+            assertEquals(start + listOf("1:1", "2:1", "2:2", "3:1", "3:2"), calls, "${saved.state}, archived=${saved.archived}, times=$times")
+            assertEquals(listOf(632_000L, 632_000L), times.takeLast(2))
+            assertEquals(ResultState.Completed, saved.state)
+            assertEquals("2/41", saved.evidenceId)
+            assertEquals(listOf(PostId.Reply(41)), jumps)
+            assertEquals(1, calls.count { it == "submit" })
+        }
+    }
+
+    @Test fun roundSixEmptyWindowDoesNotStartTheThirdCheck() = reserveTail(remaining = 0)
+    @Test fun roundSixOneGetCanServeAnExplicitPageWhileTheTailWaits() = reserveTail(remaining = 1, explicit = true)
+    @Test fun roundSixTwoGetsServeBothRecordsOnTheSameTail() = reserveTail(remaining = 2)
+    @Test fun roundSixTwoGetsWithCachedFacesNeedNoExtraWindow() = reserveTail(remaining = 2, faces = true, cached = true)
+    @Test fun roundSixTwoGetsCannotStartAnUncachedThreeGetRound() = reserveTail(remaining = 2, faces = true)
+
+    private fun reserveTail(remaining: Int, explicit: Boolean = false, faces: Boolean = false, cached: Boolean = false) = runTest(timeout = 20.seconds) {
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val root = "0000000000"
+        val script = "face[10]=['em/em01.gif',''];\nface[11]=['em/em02.gif',''];"
+        val icon = if (faces) "<img src='${parseEmoticons(root, script).getValue(10)}'>" else ""
+        val edge = text.substringBefore("<div class=k_flr id=pid41>")
+        val link = "<div class=pages><a href='read.php?tid=2&sf=abc&page=2'>下一页</a></div>"
+        val draft = if (faces) reply.copy(body = "远山和树。\n[s:10]") else reply
+        val tail = old.copy(creation = draft, state = ResultState.Checking, checks = 2, origin = "1.2.0", nextAt = 1,
+            replyCheck = old.replyCheck!!.copy(smileRoot = root.takeIf { faces }))
+        val neighbor = tail.copy(id = "neighbor", creation = draft.copy(body = "另一条回复"))
+        fun single(n: Int): Attempt {
+            val ref = TopicRef(n.toLong(), "abc")
+            val target = reply.target.copy(topic = ref)
+            return tail.copy(id = "single-$n", target = target, creation = reply.copy(target = target), nextAt = 0,
+                replyCheck = ReplyCheck(71, PageKey.Read(ref), PostId.Reply(40), expected = PostId.Reply(41)))
+        }
+        val spent = List(4 - remaining) { single(10 + it) }
+        val extra = if (explicit) listOf(single(20).copy(nextAt = 1)) else emptyList()
+        val store = Store(AccountData(1, attempts = spent + tail + neighbor + extra))
+        val paths = mutableListOf<Pair<Long, String>>()
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            if (req.url.encodedPath.endsWith("face.js")) {
+                paths += testScheduler.currentTime to "faces"
+                respond(script)
+            } else {
+                val id = req.url.parameters["tid"]!!.toInt()
+                val page = req.url.parameters["page"]?.toInt() ?: 1
+                assertEquals(PageKey.Read(TopicRef(id.toLong(), "abc"), page).address(), req.url.toString())
+                paths += testScheduler.currentTime to "$id:$page"
+                respond(when {
+                    id != 2 -> text.replace("tid=2&", "tid=$id&")
+                    page == 1 -> edge + link
+                    else -> {
+                        val last = text.replace("pid40", "pid42")
+                        (if (faces) last.replace("<img src='https://example.org/a.png'>", icon) else last) +
+                            """<div class=k_flr id=pid43><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+                            <div class=k_flr_body>另一条回复</div></div>"""
+                    }
+                })
+            }
+        }
+        ForumClient(Session(clock, pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            if (cached) { api.emoticons(root); assertEquals(listOf(0L to "faces"), paths); paths.clear() }
+            val library = Library(backgroundScope, store) { fail() }
+            val recovery = OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            val prefix = spent.indices.map { 2_000L + it * 10_000L to "${10 + it}:1" }
+            library.data.first { data -> spent.all { row -> data.historyOfActions.any { it.id == row.id } } }
+            assertEquals(prefix, paths)
+            val readyAt = 2_000L + spent.size * 10_000L
+            val availableAt = when {
+                remaining == 0 -> prefix.last().first + 300_000
+                explicit || faces && !cached -> readyAt + 300_000
+                else -> readyAt
+            }
+            val before = if (explicit) prefix + (readyAt to "20:1") else prefix
+            if (explicit) {
+                library.data.first { data -> data.operations.count { !it.checkingNow && it.checks == 3 } > spent.size }
+                assertEquals(before, paths, "a single-page task must not wait for the adjacent page budget")
+            }
+            repeat(3) { recovery.connected() }
+            advanceTimeBy(availableAt - testScheduler.currentTime - 1)
+            runCurrent()
+            assertEquals(before, paths)
+            assertEquals(tail, store.records.attempts.single { it.id == tail.id })
+            assertEquals(neighbor, store.records.attempts.single { it.id == neighbor.id })
+            val done = library.data.first { data -> data.operations.all { it.checks == 3 && !it.checkingNow } }
+            val required = if (faces && !cached) listOf("faces", "2:1", "2:2") else listOf("2:1", "2:2")
+            assertEquals(before + required.map { availableAt to it }, paths)
+            assertEquals("2/41", done.historyOfActions.single { it.id == tail.id }.evidenceId)
+            assertEquals("2/43", done.historyOfActions.single { it.id == neighbor.id }.evidenceId)
+            assertTrue(done.attempts.isEmpty())
+            assertEquals(1, engine.requestHistory.count { it.url.parameters["tid"] == "2" && it.url.parameters["page"] == "2" })
         }
     }
 
