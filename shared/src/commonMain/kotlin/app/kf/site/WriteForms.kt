@@ -545,6 +545,17 @@ internal fun String.permitsIndependentEdit(target: Target): Boolean {
     return url.parameters["page"] == "e" && url.editDestination(target, lastPage = true) != null
 }
 
+// A success message can carry a generic last-page link. It cannot override a specific floor.
+internal fun String.isLastPageHint(target: Target): Boolean {
+    val url = route("read.php") ?: return false
+    if (url.parameters["page"] != "e") return false
+    if (target.operation == Edit) return url.editDestination(target, lastPage = true) != null
+    val topic = target.topic ?: return false
+    return target.operation in setOf(Reply, Quote) && url.fragment in setOf("", "a") &&
+        url.parameters.names().all { it in setOf("tid", "sf", "page") && url.parameters.getAll(it)?.size == 1 } &&
+        url.number("tid") == topic.id && ("sf" !in url.parameters || url.parameters["sf"] == topic.locator)
+}
+
 private fun Url.editDestination(target: Target, lastPage: Boolean = false): PostLink? {
     val topic = target.topic ?: return null
     val keys = parameters.names()

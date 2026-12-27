@@ -270,7 +270,8 @@ internal class Library(
                 if (current.target.operation == Operation.Edit && data.attempts.any {
                     it.covers(current.target) && it.editOrder > current.editOrder && it.state != ResultState.Prepared
                 }) continue
-                val supplement = current.awaitingEdit && proof == null && state in setOf(ResultState.Completed, ResultState.Satisfied) ||
+                val supplement = current.awaitingEdit && proof == null && (state in setOf(ResultState.Completed, ResultState.Satisfied) ||
+                    state == ResultState.Partial && current.editCheck?.awaitingBody == true) ||
                     proof != null && (current.state == ResultState.Partial && (current.evidenceId == null || current.evidenceId == proof) ||
                     current.awaitingFloor && state == ResultState.Completed && proof == reply?.link?.evidenceId())
                 if (current.copy(archived = row.archived) != row || !supplement && current.state !in setOf(ResultState.Checking, ResultState.Refresh, ResultState.Unverifiable)) continue
@@ -278,6 +279,7 @@ internal class Library(
                     state == ResultState.Partial && current.target.operation == Operation.Edit && current.editCheck?.issued.isNullOrEmpty()
                 data = data.replaceRecord(current, current.copy(state = state, reason = reason, checkedAt = nowMillis(), evidenceId = proof,
                     archived = current.archived || stopped, checksStopped = stopped, checkingNow = false, partition = null,
+                    editCheck = current.editCheck?.copy(awaitingBody = false),
                     creation = row.creation.takeIf { stopped || row.origin != "1.2.1" || state == ResultState.Partial }), move)
             }
             data

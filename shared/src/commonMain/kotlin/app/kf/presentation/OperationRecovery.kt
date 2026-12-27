@@ -7,6 +7,7 @@ import app.kf.site.MatchedPost
 import app.kf.site.readKey
 import app.kf.site.matchTracking
 import app.kf.site.matchReply
+import app.kf.site.canContinueFrom
 import app.kf.site.Resolution
 import app.kf.site.ReadPermit
 import app.kf.site.verifyCategory
@@ -314,7 +315,8 @@ internal class OperationRecovery(
                         val resolved = library.data.value.historyOfActions.any { saved ->
                             saved.state != ResultState.Refresh && reserved.any { row ->
                                 row.id == saved.id && !saved.superseded && (!row.awaitingFloor || saved.evidenceId != null) &&
-                                    (!row.awaitingEdit || saved.state in setOf(ResultState.Completed, ResultState.Satisfied))
+                                    (!row.awaitingEdit || saved.state in setOf(ResultState.Completed, ResultState.Satisfied) ||
+                                        saved.state == ResultState.Partial && row.editCheck?.awaitingBody == true && saved.editCheck?.awaitingBody == false)
                             }
                         }
                         if (resolved) {
@@ -324,7 +326,7 @@ internal class OperationRecovery(
                         val next = page.next
                         if (remaining > 0 && next != null && next.topic.id == key.topic.id && next.page == key.page + 1 &&
                             !busy() && !api.automaticPaused && reserved.any { row -> row.replyCheck?.let { check ->
-                                check.expected == null && row.target.board == page.controls.replyBoard && page.posts.count { it.id == check.last } == 1
+                                row.target.board == page.controls.replyBoard && check.canContinueFrom(page)
                             } == true }) {
                             val last = api.recoverReading(next, permit)
                             if (uid != api.viewer) return

@@ -245,6 +245,15 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
         if (kept != draft.originals.filterNot { it in draft.removed }) return null
     }
     val matched = mutableMapOf<Int, Long?>()
+    // Some pages omit every data-aid even when the receipt lists the uploads. In that
+    // case only an independent caption can be located. A mixed or conflicting set of
+    // numbers, a repeated image or a missing slot must not fall back to this rule.
+    val captionOnly = issued.isNotEmpty() && issued.size == draft.files && issued.all { it > 0 && it !in draft.originals } &&
+        draft.target.operation in setOf(Operation.Reply, Operation.Quote, Operation.Edit) && draft.removed.isEmpty() &&
+        sales.isEmpty() && actual.firstOrNull()?.kind == "text" && actual.size == 1 + draft.originals.size + draft.files &&
+        actual.drop(1).let { photos -> photos.distinct().size == photos.size && photos.all {
+            it.value is Block.Picture && it.value.attachmentId == null && it.value.source.imageSource()?.local() == true
+        } }
     var unverifiedOriginal = false
     var position = 0
     var depth = 0
@@ -259,7 +268,7 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
                 val original = next?.value as? Block.Picture ?: return null
                 if (original.source.imageSource()?.local() != true) return null
                 if (original.attachmentId == null) {
-                    if (issued.isNotEmpty() || draft.files == 0 || draft.removed.isNotEmpty()) return null
+                    if (issued.isNotEmpty() && !captionOnly || draft.files == 0 || draft.removed.isNotEmpty()) return null
                     unverifiedOriginal = true
                 } else if (original.attachmentId != piece.value) return null
             }
@@ -275,7 +284,7 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
                 // A local image without a number can occupy an upload slot alongside
                 // independent text. It can never bind an upload or override an issued ID.
                 if (id == null) {
-                    if (issued.isNotEmpty() || index in matched || draft.removed.isNotEmpty() ||
+                    if (issued.isNotEmpty() && !captionOnly || index in matched || draft.removed.isNotEmpty() ||
                         draft.target.operation !in setOf(Operation.Reply, Operation.Quote, Operation.Edit)) return null
                 } else {
                     if (issued.isNotEmpty() && issued.getOrNull(index - 1) != id || id in draft.originals ||
@@ -285,10 +294,10 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
             }
             else -> if (piece != next) return null
         }
-        if (depth == 0 && piece.kind in setOf("text", "image", "face", "code") || depth == 0 && piece.kind == "upload" && issued.isNotEmpty()) independent = true
+        if (depth == 0 && piece.kind in setOf("text", "image", "face", "code") || depth == 0 && piece.kind == "upload" && issued.isNotEmpty() && !captionOnly) independent = true
         position++
     }
-    return BodyMatch(matched.size, !unverifiedOriginal && issued.size == draft.files && matched.size == draft.files, unverifiedOriginal)
+    return BodyMatch(matched.size, !captionOnly && !unverifiedOriginal && issued.size == draft.files && matched.size == draft.files, unverifiedOriginal)
         .takeIf { independent && position == actual.size && depth == 0 }
 }
 

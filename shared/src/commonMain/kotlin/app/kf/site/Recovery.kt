@@ -110,7 +110,7 @@ internal fun matchReading(rows: List<Attempt>, page: ForumPage.Reading, uid: Lon
             val match = page.matchEdit(draft, uid, row.faceMap(cache), check?.extensions.orEmpty(), check?.issued.orEmpty())
                 ?: return@mapNotNull null
             val partial = match.partial(draft.files, edit = true)
-            if (partial != null) return@mapNotNull if (row.state == ResultState.Partial) null
+            if (partial != null) return@mapNotNull if (row.state == ResultState.Partial && check?.awaitingBody != true) null
                 else Resolution(row, ResultState.Partial, partial)
             return@mapNotNull if (check?.receipt == true) Resolution(row, ResultState.Completed, "编辑已完成，原楼正文和附件已核实")
                 else Resolution(row, ResultState.Satisfied, "本人原楼当前内容符合编辑，未取得独立编辑回执")
@@ -147,6 +147,11 @@ private fun MatchedPost.belongsTo(row: Attempt, check: ReplyCheck, contenders: L
     return true
 }
 
+/** Only the authenticated old tail can introduce one adjacent page. Never bypass an explicit page or a conflicting ID. */
+internal fun ReplyCheck.canContinueFrom(first: ForumPage.Reading) =
+    first.source?.cacheKey == page.cacheKey && first.posts.count { it.id == last } == 1 &&
+        (expected == null || unpagedPost && first.posts.none { it.id == expected })
+
 internal fun matchReply(row: Attempt, pages: List<ForumPage.Reading>, uid: Long,
                         cache: Pair<String, Map<Int, String>>? = null, contenders: List<Attempt> = emptyList()): Resolution? {
     val check = row.replyCheck ?: return null
@@ -158,9 +163,10 @@ internal fun matchReply(row: Attempt, pages: List<ForumPage.Reading>, uid: Long,
         pages.any { it.controls.replyBoard != row.target.board }) return null
     if (pages.size == 2) {
         val next = pages.last().source ?: return null
-        if (first.next != next || next.topic.id != key.topic.id || next.page != key.page + 1 || check.expected != null) return null
+        if (first.next != next || next.topic.id != key.topic.id || next.page != key.page + 1 || !check.canContinueFrom(first)) return null
     } else if (pages.size != 1 || check.requireNext) return null
-    if (check.expected == null && (first.posts.count { it.id == check.last } != 1 || pages.last().next != null ||
+    if (check.expected != null && pages.sumOf { page -> page.posts.count { it.id == check.expected } } != 1) return null
+    if ((check.expected == null || check.unpagedPost && pages.size == 2) && (first.posts.count { it.id == check.last } != 1 || pages.last().next != null ||
             pages.any { page -> page.links.any { it.page > key.page + pages.lastIndex } })) return null
     val high = (check.last as? PostId.Reply)?.id ?: 0L
     val match = pages.uniquePost(draft, uid, check.expected, high, row.faceMap(cache), check.extensions, check.issued) {

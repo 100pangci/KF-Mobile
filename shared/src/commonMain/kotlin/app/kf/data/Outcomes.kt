@@ -143,7 +143,7 @@ internal fun Attempt.canRead() = !missingFaces() && when (target.operation) {
         target.page > 0 && creation?.target == target && (creation.files == 0 || target.floor != null &&
             (if (editCheck == null) state == ResultState.Checking && legacyEditText() != null
             else editCheck.validFor(creation) && (editCheck.issued.isNotEmpty() ||
-                state != ResultState.Partial && creation.independentEditBody(faces?.used.orEmpty()))))
+                (state != ResultState.Partial || editCheck.awaitingBody) && creation.independentEditBody(faces?.used.orEmpty()))))
     Operation.Buy -> target.topic != null && target.post != null && target.floor != null && target.page > 0
     Operation.Favorite, Operation.Unfavorite -> target.topic != null
     Operation.Folder -> origin == "1.2.1" && digest?.matches(Regex("[0-9a-f]{64}")) == true

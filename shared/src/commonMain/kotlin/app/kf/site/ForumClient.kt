@@ -481,15 +481,14 @@ internal class ForumClient(
         val last = before.posts.mapNotNull { it.id as? PostId.Reply }.maxByOrNull { it.id }
             ?: if (before.posts.any { it.id == PostId.Original }) PostId.Original else return null
         val expected = returned?.post as? PostId.Reply
-        // A generic #a without a page refers to the previous tail, not necessarily page one.
-        val start = returned?.page?.takeUnless {
-            edge.page > 1 && it.page == 1 && !it.explicitFirst && expected == null
-        } ?: edge
+        // An omitted page is not an explicit page-one link, even with a precise post ID.
+        val unpaged = returned?.page?.let { it.page == 1 && !it.explicitFirst } == true
+        val start = if (unpaged) edge else returned?.page ?: edge
         val adjacent = expected == null && start.page != edge.page
         if (expected == null && (before.links.any { it.page > edge.page } || adjacent && start.page != edge.page + 1)) return null
         if (expected != null && last is PostId.Reply && expected.id <= last.id) return null
         return ReplyCheck(uid, if (adjacent) edge else start, last, expected, adjacent,
-            extras.uploads.map { it.extension }, prepared.attachmentIds, smileRoot)
+            extras.uploads.map { it.extension }, prepared.attachmentIds, smileRoot, unpagedPost = unpaged && expected != null)
     }
 
     suspend fun checkReply(draft: Draft, check: ReplyCheck, proof: FaceProof? = null, id: String? = null): MatchedPost? = withContext(Dispatchers.Default) {
@@ -510,8 +509,8 @@ internal class ForumClient(
         val first = readForWrite(key, uid, automatic = true)
         if (first.controls.replyBoard != target.board || owner != uid) return null
         val pages = mutableListOf(first)
-        if (check.expected == null) {
-            if (first.posts.count { it.id == check.last } != 1) return null
+        if (check.expected == null || check.unpagedPost && first.posts.none { it.id == check.expected }) {
+            if (!check.canContinueFrom(first)) return null
             val next = first.next
             if (check.requireNext && next == null) return null
             if (next != null) {
@@ -614,11 +613,13 @@ internal class ForumClient(
             var invalidDestination = false
             var destinations = 0
             var independentEdit = false
+            var lastPageHint = false
             fun destination(location: String?) {
                 if (!op.post) return
                 destinations++
                 val next = location?.writeDestination(draft)
                 independentEdit = next == null && prepared.editCheck != null && location?.permitsIndependentEdit(draft.target) == true
+                lastPageHint = next == null && (before != null || prepared.editCheck != null) && location?.isLastPageHint(draft.target) == true
                 if (next == null || returned != null && returned != next) invalidDestination = true
                 returned = next
             }
@@ -637,7 +638,10 @@ internal class ForumClient(
                     else -> Receipt.Unknown
                 }
             }
-            if (invalidDestination || returned != null && result is Receipt.Rejected) {
+            // A single non-conflicting hint adds no evidence. Use the authenticated receipt and
+            // pre-dispatch page only. In particular never dispatch the site's page=e URL.
+            val genericSuccess = result == Receipt.Confirmed && destinations == 1 && lastPageHint
+            if (invalidDestination && !genericSuccess || returned != null && result is Receipt.Rejected) {
                 // An unusable redirect supplies no evidence. Keep only the independently verified
                 // pre-send boundary for a later read. Never relax a specific or conflicting claim.
                 val independent = destinations == 1 && returned == null && result == Receipt.Unknown
@@ -652,14 +656,15 @@ internal class ForumClient(
             var fallback = result
             if (result == Receipt.Confirmed && op.post) {
                 prepared.editCheck?.let { pending ->
-                    val bound = pending.copy(issued = prepared.attachmentIds, receipt = true)
+                    val independent = draft.independentEditBody(prepared.faces?.used.orEmpty())
+                    val bound = pending.copy(issued = prepared.attachmentIds, receipt = true, awaitingBody = independent)
                     if (!bound.validFor(draft)) {
                         prepared.editCheck = null
                         return@withLock Receipt.Unknown
                     }
                     prepared.editCheck = bound
                     // A pure upload has no independently confirmed text. Checkpoint IDs before reading.
-                    if (!draft.independentEditBody(prepared.faces?.used.orEmpty())) fallback = Receipt.Unknown
+                    if (!independent) fallback = Receipt.Unknown
                 }
                 if (fallback == Receipt.Confirmed && (draft.files > 0 || draft.originals.isNotEmpty() || extras.packet.isNotBlank()))
                     prepared.partial = (if (op == Operation.Edit) "已收到编辑回执，" else "正文已发表，") + listOfNotNull(
@@ -720,6 +725,7 @@ internal class ForumClient(
                         page.title != draft.resource?.title(prepared.defaults.resourceDate.orEmpty(), draft.title, true)) return false
                 }
                 prepared.partial = match.partial(draft.files, extras.packet.isNotBlank(), edit = op == Operation.Edit)
+                prepared.editCheck = prepared.editCheck?.copy(awaitingBody = false)
                 prepared.verifiedPost = match.link
                 prepared.verifiedPage = match.page
                 true
