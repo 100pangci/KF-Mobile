@@ -51,6 +51,23 @@ internal val buyExample = viewerMenu + """<h1 class=k_head_title>示例游记</h
     <b>购买后可见本内容</b>受限段落</fieldset></div></div>"""
 
 class WritingTest {
+    @Test fun roundFiveSitePhotoEditPreservesTheOriginalBlankTitleOnTheWire() = runTest {
+        val edit = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
+        fun prepare(title: String) = WriteForms.prepare(edit,
+            imageEditExample.replace("<input name=atc_title>", "<input name=atc_title value='$title'>"), 71)
+        val extras = Extras(listOf(Upload("png", byteArrayOf(1))))
+        for ((original, title) in listOf(" " to " ", "" to "", "原题" to "", " " to "新标题")) {
+            val form = prepare(original)
+            assertEquals(original, form.defaults.draft.title)
+            val draft = form.defaults.draft.copy(title = title, body = "新文字和原图 [attachment=6]", files = 1)
+            val sent = form.replaceWith(prepare(original)).consume(draft, extras).body!!.toByteArray().decodeToString()
+            val field = sent.split("Content-Disposition:").single { "name=atc_title" in it || "name=\"atc_title\"" in it }
+            assertEquals(title, field.substringAfter("\r\n\r\n").substringBefore("\r\n"))
+            assertContains(sent, "新文字和原图 [attachment=6] [upload=1]")
+        }
+        assertFailsWith<ForumFailure> { prepare(" ").replaceWith(prepare("")) }
+    }
+
     @Test fun roundFiveSiteEditPreservesOnlyTheMatchingFreeAttachmentFields() = runTest {
         val edit = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
         fun prepare(html: String = imageEditExample) = WriteForms.prepare(edit, html, 71)
