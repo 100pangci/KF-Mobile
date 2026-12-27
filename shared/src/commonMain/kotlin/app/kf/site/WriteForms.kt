@@ -94,7 +94,11 @@ internal class Prepared internal constructor(
                     checkForm((draft.body.isNotBlank() || draft.files > 0) && (op != New || draft.title.isNotBlank()))
                     checkForm(draft.postError(defaults) == null)
                     val details = draft.resource
-                    if (details == null) append("atc_title", draft.title.ifBlank { if (op == Reply || op == Quote) defaults.draft.title else "" }) else {
+                    if (details == null) {
+                        // Editing a reply must preserve the site's single-space title verbatim.
+                        val useDefault = (op == Reply || op == Quote) && draft.title.isBlank()
+                        append("atc_title", if (useDefault) defaults.draft.title else draft.title)
+                    } else {
                         append("atc_title", details.title(defaults.resourceDate ?: changed(), draft.title))
                         if (details.recent) append("diy_xinzuo", "1")
                     }
