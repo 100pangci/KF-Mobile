@@ -87,6 +87,18 @@ internal data class Attempt(val id: String, val target: Target, val creation: Dr
 @Serializable
 internal data class CategoryProgress(val binding: String, val siblings: Int, val seen: Set<Long>)
 
+/** Per account. A refill starts once, either at exhaustion or when a due batch no
+ * longer fits. Smaller batches can still use the balance without moving the deadline. */
+@Serializable
+internal data class RecoveryWindow(val remaining: Int = 4, val refillAt: Long = 0) {
+    fun current(now: Long) = if (refillAt > 0 && now >= refillAt) RecoveryWindow() else this
+    fun waiting(now: Long) = if (refillAt > 0) this else copy(refillAt = now + 300_000)
+    fun charge(now: Long): RecoveryWindow {
+        check(remaining in 1..4)
+        return (if (remaining == 1) waiting(now) else this).copy(remaining = remaining - 1)
+    }
+}
+
 /** Separate from all evictable page data. A newer schema must never be rewritten as an empty profile. */
 @Serializable
 internal data class AccountData(
@@ -104,6 +116,7 @@ internal data class AccountData(
     val attempts: List<Attempt> = emptyList(),
     val historyOfActions: List<Attempt> = emptyList(),
     val readLimits: app.kf.site.ReadLimits = app.kf.site.ReadLimits(),
+    val recoveryWindow: RecoveryWindow = RecoveryWindow(),
 ) {
     fun migrateDrafts(): AccountData {
         if (drafts.none { it.pending || !it.target.operation.writing } && attempts.none { it.origin.isEmpty() }) return reconcileLegacyEdits()

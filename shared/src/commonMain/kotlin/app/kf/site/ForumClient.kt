@@ -194,6 +194,7 @@ internal class ForumClient(
     }
     val viewer get() = owner
     private var icons: Pair<String, Map<Int, String>>? = null
+    internal fun cachedFaces(root: String) = icons?.takeIf { it.first == root }
 
     suspend fun emoticons(folder: String): Map<Int, String> = withContext(Dispatchers.Default) {
         access.withLock {

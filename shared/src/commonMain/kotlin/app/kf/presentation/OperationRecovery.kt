@@ -8,6 +8,7 @@ import app.kf.site.readKey
 import app.kf.site.matchTracking
 import app.kf.site.matchReply
 import app.kf.site.canContinueFrom
+import app.kf.site.mayNeedNeighbor
 import app.kf.site.Resolution
 import app.kf.site.ReadPermit
 import app.kf.site.verifyCategory
@@ -36,10 +37,33 @@ internal class OperationRecovery(
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
     private var storageBlocked = false
     private var storageRetries = 0
-    private var remaining = 4
-    private var refillAt = 0L
+    private val window get() = library.data.value.recoveryWindow.current(api.now)
+    private val remaining get() = window.remaining
+
+    // A batch shares the original page, at most one neighbor and one face table.
+    // The consumer is serial: planning does not spend GETs or start any records.
+    private inner class Plan(val row: Attempt, val root: String?) {
+        val cached = root?.let(api::cachedFaces)
+        val neighbor = row.replyCheck?.mayNeedNeighbor == true
+        val need = if (row.target.operation == Operation.Move) 4 else
+            1 + (if (neighbor) 1 else 0) + (if (root != null && cached == null) 1 else 0)
+    }
+
+    private fun plans(rows: List<Attempt>): List<Plan> {
+        // Do not split a two-page batch merely because only one of its members needs
+        // the shared table. An explicit single-page lookup remains independently runnable.
+        fun Attempt.group() = readKey()?.cacheKey to replyCheck?.smileRoot
+        val tables = rows.filter { it.replyCheck?.smileRoot != null && it.faces == null &&
+            it.creation?.faceIds()?.isNotEmpty() == true }.mapTo(mutableSetOf()) { it.group() }
+        return rows.map { row ->
+            val root = row.replyCheck?.smileRoot?.takeIf { row.group() in tables &&
+                (row.replyCheck.mayNeedNeighbor || row.faces == null && row.creation?.faceIds()?.isNotEmpty() == true) }
+            Plan(row, root)
+        }
+    }
 
     private inner class Round {
+        private var unsent: RecoveryWindow? = null
         private val held = mutableListOf<Attempt>()
         private val dispatched = mutableSetOf<String>()
         val started = mutableListOf<Attempt>()
@@ -47,22 +71,24 @@ internal class OperationRecovery(
         fun permit(rows: List<Attempt>) = object : ReadPermit {
             override suspend fun reserve() {
                 if (uid != api.viewer) throw ForumFailure(Problem.UnknownOwner)
-                if (remaining == 0) throw ForumFailure(Problem.Changed)
+                val now = api.now
+                val before = library.data.value.recoveryWindow.current(now)
+                if (before.remaining == 0) throw ForumFailure(Problem.Changed)
                 val fresh = rows.filterNot { it.id in dispatched }
-                if (fresh.isEmpty()) return
-                val slots = library.reserveChecks(fresh, api.now)
+                val slots = library.reserveChecks(fresh, now)
                 held.addAll(slots)
-                if (slots.isEmpty()) throw ForumFailure(Problem.Changed)
-                started.addAll(library.startChecks(slots, api.now))
+                if (fresh.isNotEmpty() && slots.isEmpty()) throw ForumFailure(Problem.Changed)
+                started.addAll(library.startChecks(slots, now, before))
+                unsent = before
             }
 
             override fun handedOff() {
+                unsent = null
                 dispatched.addAll(started.map { it.id })
-                if (--remaining == 0) refillAt = api.now + 300_000
             }
         }
 
-        suspend fun finish() = withContext(NonCancellable) { library.finishChecks(held, dispatched) }
+        suspend fun finish() = withContext(NonCancellable) { library.finishChecks(held, dispatched, unsent) }
     }
 
     // Match salted intent against the authenticated full list. Only a category from that list can be read.
@@ -243,31 +269,41 @@ internal class OperationRecovery(
                     } catch (e: Exception) { e.problem(); storageBlocked = true }
                     continue
                 }
-                if (remaining == 0) {
-                    if (refillAt > api.now) { delay(refillAt - api.now); continue }
-                    remaining = 4
+                val now = api.now
+                val budget = library.data.value.recoveryWindow.current(now)
+                val due = plans(pending.takeWhile { it.nextAt <= now })
+                val plan = due.firstOrNull { it.need <= budget.remaining }
+                // Do not discard a usable last GET or keep moving the refill deadline on wakeup.
+                if (due.firstOrNull() !== plan && budget.refillAt == 0L) {
+                    try { library.waitForRefill(now) } catch (e: Exception) { e.problem(); storageBlocked = true }
+                    continue
                 }
-                val wait = pending.first().nextAt - api.now
-                if (wait > 0) { delay(minOf(wait, 5_000)); continue }
-                // One page per turn. Re-evaluate after yielding to foreground work.
-                val first = pending.first()
+                if (plan == null) {
+                    val next = pending.getOrNull(due.size)?.nextAt ?: Long.MAX_VALUE
+                    val refill = budget.refillAt.takeIf { it > now } ?: Long.MAX_VALUE
+                    withTimeoutOrNull(minOf(next, refill) - now) { wakeups.receive() }
+                    continue
+                }
+                val first = plan.row
                 val key = first.readKey()
                 val favorite = first.target.operation.evidence == Evidence.Membership
                 val tracking = first.target.operation == Operation.Mail
                 val allocation = first.target.operation == Operation.Allocate
                 val reward = first.target.operation == Operation.Claim
-                // At most one move per full inventory. The first GET is necessary even to
-                // reconstruct its category. Charge it once, including a lost inventory response.
-                val move = if (favorite) pending.firstOrNull { it.nextAt <= api.now && it.target.operation == Operation.Move } else null
-                val batch = pending.filter { row -> row.nextAt <= api.now && when {
-                    favorite && row.target.operation == Operation.Move -> row == move
-                    favorite -> row.target.operation.evidence == Evidence.Membership
-                    tracking -> row.target.operation == Operation.Mail
-                    allocation -> row.target.operation == Operation.Allocate
-                    reward -> row == first
-                    else -> key != null && row.readKey()?.cacheKey == key.cacheKey &&
-                        (row.faces != null || row.replyCheck?.smileRoot == first.replyCheck?.smileRoot)
-                } }.ifEmpty { listOf(first) }
+                val move = if (favorite && budget.remaining == 4) due.firstOrNull { it.row.target.operation == Operation.Move }?.row else null
+                val batch = due.filter { other ->
+                    val row = other.row
+                    when {
+                        favorite && row.target.operation == Operation.Move -> row == move
+                        favorite -> row.target.operation.evidence == Evidence.Membership
+                        tracking -> row.target.operation == Operation.Mail
+                        allocation -> row.target.operation == Operation.Allocate
+                        reward -> row == first
+                        else -> key != null && row.readKey()?.cacheKey == key.cacheKey &&
+                            (other.root == null || other.root == plan.root) &&
+                            plan.need + (if (other.neighbor && !plan.neighbor) 1 else 0) <= budget.remaining
+                    }
+                }.map { it.row }.ifEmpty { listOf(first) }
                 val round = Round()
                 val reserved = round.started
                 val permit = round.permit(batch)
@@ -297,17 +333,12 @@ internal class OperationRecovery(
                         val page = api.community(CommunityRoute(Section.Tracking), automatic = true, reserve = permit)
                         if (uid == api.viewer) library.resolve(matchTracking(api.recoveryRows(), page, uid, api.publicationRows()))
                     } else if (favorite) {
-                        if (remaining < 4 && move != null) { remaining = 0; refillAt = api.now + 300_000; continue }
                         val page = api.community(CommunityRoute(Section.Favorites), automatic = true, reserve = permit)
                         if (uid != api.viewer) return
                         library.syncBookmarks(page.rows.mapNotNull { it.topic }, page.complete)
                         resolveCategories(reserved, page, round)
                     } else if (key != null) {
-                        val root = batch.firstNotNullOfOrNull { row ->
-                            row.replyCheck?.smileRoot?.takeIf { row.faces == null && row.creation?.faceIds()?.isNotEmpty() == true }
-                        }
-                        if (root != null && remaining < 2) { remaining = 0; refillAt = api.now + 300_000; continue }
-                        val table = root?.let { api.recoverFaces(it, uid, permit) }
+                        val table = plan.cached ?: plan.root?.let { api.recoverFaces(it, uid, permit) }
                         if (remaining == 0 || api.automaticPaused) continue
                         val page = api.recoverReading(key, permit)
                         currentCoroutineContext().ensureActive()

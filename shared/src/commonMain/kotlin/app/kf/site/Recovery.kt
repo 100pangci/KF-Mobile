@@ -147,10 +147,12 @@ private fun MatchedPost.belongsTo(row: Attempt, check: ReplyCheck, contenders: L
     return true
 }
 
+internal val ReplyCheck.mayNeedNeighbor get() = expected == null || unpagedPost
+
 /** Only the authenticated old tail can introduce one adjacent page. Never bypass an explicit page or a conflicting ID. */
 internal fun ReplyCheck.canContinueFrom(first: ForumPage.Reading) =
-    first.source?.cacheKey == page.cacheKey && first.posts.count { it.id == last } == 1 &&
-        (expected == null || unpagedPost && first.posts.none { it.id == expected })
+    mayNeedNeighbor && first.source?.cacheKey == page.cacheKey && first.posts.count { it.id == last } == 1 &&
+        (expected == null || first.posts.none { it.id == expected })
 
 internal fun matchReply(row: Attempt, pages: List<ForumPage.Reading>, uid: Long,
                         cache: Pair<String, Map<Int, String>>? = null, contenders: List<Attempt> = emptyList()): Resolution? {

@@ -47,7 +47,7 @@ internal class Library(
     } }
 
     fun reload() = write {
-        if (unsettled.isNotEmpty()) settleChecks()
+        if (unsettled.isNotEmpty() || refund != null) settleChecks()
         store.read().migrateDrafts()
     }
 
@@ -196,7 +196,7 @@ internal class Library(
     }
 
     suspend fun resumeChecks() = lock.withLock {
-        if (unsettled.isNotEmpty()) settleChecks()
+        if (unsettled.isNotEmpty() || refund != null) settleChecks()
         profile.value = store.read().migrateDrafts()
     }
 
@@ -209,7 +209,11 @@ internal class Library(
             row.nextAt <= now && (row.state in setOf(ResultState.Checking, ResultState.Refresh) || row.awaitingFloor || row.awaitingEdit) && held.add(row.id) }
     }
 
-    suspend fun startChecks(rows: List<Attempt>, now: Long): List<Attempt> = lock.withLock {
+    suspend fun waitForRefill(now: Long) = lock.withLock {
+        profile.value = store.update { it.copy(recoveryWindow = it.recoveryWindow.current(now).waiting(now)) }
+    }
+
+    suspend fun startChecks(rows: List<Attempt>, now: Long, window: RecoveryWindow? = null): List<Attempt> = lock.withLock {
         val started = rows.associate { row ->
             check(row.id in held)
             row.id to row.copy(checkingNow = true, checks = row.checks + 1, checkedAt = now,
@@ -217,17 +221,22 @@ internal class Library(
         }
         profile.value = store.update { data ->
             if (!data.operations.containsAll(rows)) throw app.kf.domain.ForumFailure(Problem.Changed)
-            data.copy(attempts = data.attempts.map { started[it.id] ?: it }, historyOfActions = data.historyOfActions.map { started[it.id] ?: it })
+            // Persist one provisional GET with its records, never the maximum cost of a plan.
+            if (window != null && data.recoveryWindow.current(now) != window) throw app.kf.domain.ForumFailure(Problem.Changed)
+            data.copy(attempts = data.attempts.map { started[it.id] ?: it }, historyOfActions = data.historyOfActions.map { started[it.id] ?: it },
+                recoveryWindow = window?.charge(now) ?: data.recoveryWindow)
         }
         started.values.toList()
     }
 
-    suspend fun finishChecks(rows: List<Attempt>, handedOff: Set<String>) = lock.withLock {
+    private var refund: RecoveryWindow? = null
+    suspend fun finishChecks(rows: List<Attempt>, handedOff: Set<String>, unsent: RecoveryWindow? = null) = lock.withLock {
+        if (unsent != null) refund = unsent
         for (row in rows) {
             held.remove(row.id)
             if (profile.value.operations.any { it.id == row.id && it.checkingNow }) unsettled[row.id] = row to (row.id in handedOff)
         }
-        if (unsettled.isNotEmpty()) settleChecks()
+        if (unsettled.isNotEmpty() || refund != null) settleChecks()
     }
 
     // Keep the dispatch decision until the store acknowledges it, even after a transient failure.
@@ -238,8 +247,10 @@ internal class Library(
                 if (!row.checkingNow || previous.checks + 1 != row.checks) return row
                 return if (sent) row.afterCheck() else previous.copy(archived = row.archived)
             }
-            data.copy(attempts = data.attempts.map(::settle), historyOfActions = data.historyOfActions.map(::settle))
+            data.copy(attempts = data.attempts.map(::settle), historyOfActions = data.historyOfActions.map(::settle),
+                recoveryWindow = refund ?: data.recoveryWindow)
         }
+        refund = null
         unsettled.clear()
     }
 

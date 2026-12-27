@@ -1000,6 +1000,7 @@ class OperationRecoveryTest {
                 continue
             }
             assertTrue(requests.isEmpty(), fault)
+            assertEquals(RecoveryWindow(), store.records.recoveryWindow, fault)
             assertEquals(row, store.records.attempts.single(), fault)
             val restored = Library(backgroundScope, store) { fail() }
             val retry = MockEngine { request ->
@@ -1555,6 +1556,9 @@ class OperationRecoveryTest {
             advanceTimeBy(availableAt - testScheduler.currentTime - 1)
             runCurrent()
             assertEquals(before, paths)
+            val waiting = store.records.recoveryWindow
+            assertEquals(if (explicit) 0 else remaining, waiting.remaining)
+            assertEquals(if (readyAt == availableAt) 0L else availableAt, waiting.refillAt)
             assertEquals(tail, store.records.attempts.single { it.id == tail.id })
             assertEquals(neighbor, store.records.attempts.single { it.id == neighbor.id })
             val done = library.data.first { data -> data.operations.all { it.checks == 3 && !it.checkingNow } }
@@ -1564,6 +1568,36 @@ class OperationRecoveryTest {
             assertEquals("2/43", done.historyOfActions.single { it.id == neighbor.id }.evidenceId)
             assertTrue(done.attempts.isEmpty())
             assertEquals(1, engine.requestHistory.count { it.url.parameters["tid"] == "2" && it.url.parameters["page"] == "2" })
+        }
+    }
+
+    @Test fun roundSixThrottleAndLostTransportSpendOnlyTheDeliveredGet() = runTest(timeout = 20.seconds) {
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val first = old.copy(state = ResultState.Checking, origin = "1.2.1")
+        val store = Store(AccountData(1, attempts = listOf(first)))
+        val library = Library(backgroundScope, store) { fail() }
+        val reads = mutableListOf<Long>()
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals(PageKey.Read(topic).address(), req.url.toString())
+            reads += testScheduler.currentTime
+            when (reads.size) {
+                1 -> respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "90"))
+                2 -> throw kotlinx.io.IOException("offline")
+                else -> respond(text)
+            }
+        }
+        ForumClient(Session(clock, pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val worker = OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            for (n in 1..3) {
+                val saved = library.data.first { it.operations.single().let { row -> row.checks == n && !row.checkingNow } }
+                assertEquals(4 - n, saved.recoveryWindow.remaining)
+                assertEquals(n, reads.size)
+                repeat(3) { worker.connected() }
+            }
+            assertEquals(listOf(2_000L, 92_000L, 392_000L), reads)
+            assertEquals("2/41", store.records.historyOfActions.single().evidenceId)
         }
     }
 
