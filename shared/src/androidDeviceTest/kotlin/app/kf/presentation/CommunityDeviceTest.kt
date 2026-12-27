@@ -39,6 +39,7 @@ class CommunityDeviceTest {
             forum.loseReply = true
         }
         val expectedReads = if (opaque) listOf(1, 1) else listOf(1, 1, 1)
+        val footer = "<div id=edit33 style='color:gray'>[ 此帖被示例在2026-03-08 17:32重新编辑 ]</div>"
         forum.customPage = { _, _ ->
             val updated = forum.readRequests.size >= expectedReads.size
             app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
@@ -46,7 +47,7 @@ class CommunityDeviceTest {
                 <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div>
                 <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
                 <div class=k_floormenu><a href='post.php?action=modify&fid=1&tid=2&pid=33&article=2'>修改</a></div>
-                <div class=k_flr_body>${if (updated) revised else original}$oldImage${if (updated) newImage else ""}</div></div>"""
+                <div class=k_flr_body>${if (updated) revised else original}$oldImage${if (updated) newImage else ""}${if (updated && opaque) footer else ""}</div></div>"""
         }
         val reader = open { _, receive -> receive(Upload("png", fixturePng("/dusk.png"))) }
         ui.runOnIdle { reader.open(forum.topic) }

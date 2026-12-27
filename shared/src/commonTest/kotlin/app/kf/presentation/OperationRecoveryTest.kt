@@ -30,6 +30,29 @@ class OperationRecoveryTest {
         <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
         <div class=k_flr_body>$content</div></div>"""
 
+    private val editNote = "[ 此帖被甲在2026-03-08 17:32重新编辑 ]"
+    private val editFooter = "<div id=edit33 style='color:gray'>$editNote</div>"
+
+    @Test fun roundFiveSiteVisibleEditFooterIsNotPartOfTheSubmittedCaption() {
+        val text = "山间的晚霞"
+        val draft = Draft(editTarget, " ", "$text [attachment=6]", files = 1, originals = listOf(6))
+        val photos = "<b></b><br><img src='attachment/old.png'><b></b><br><img src='attachment/new.png'>"
+        fun page(footer: String) = ForumParser.parse(PageKey.Read(topic), editedPage("$text $photos$footer")) as ForumPage.Reading
+        fun match(footer: String) = page(footer).matchEdit(draft, 71, emptyMap(), listOf("png"))
+        val found = assertNotNull(match(editFooter))
+        assertContains(assertNotNull(found.partial(1, edit = true)), "原楼正文已核实")
+        assertFalse(found.body.bound)
+        assertEquals(Block.Text(editNote), found.post.content.last())
+        val reply = Draft(Target(Operation.Reply, 1, topic), body = text, files = 2)
+        assertNull(found.post.matchBody(reply, emptyMap(), listOf("png", "png")))
+        for (bad in listOf(editNote, editFooter.replace("甲", "乙"), editFooter.replace("17:32", "25:94"),
+            editFooter.replace("03-08", "13-35"), editFooter.replace("id=edit33", ""), editFooter.replace("style=", "title="),
+            editFooter.replace(editNote, "<span>$editNote</span>"), editFooter.replace(" ]", " 附言 ]"),
+            "<div>$editFooter</div>", "$editFooter$editFooter", "附言$editFooter", "${editFooter}附言")) {
+            assertNull(match(bad), bad)
+        }
+    }
+
     @Test fun roundFiveSiteArchivedEditCanOnlyRecoverTextAgainstItsProvenReply() = runTest {
         val target = Target(Operation.Reply, 1, topic)
         val old = Draft(target, "none", "山路上的新照片", files = 1)
@@ -66,6 +89,10 @@ class OperationRecoveryTest {
             ForumParser.parse(PageKey.Read(topic), source) as ForumPage.Reading, uid, source, contenders = account.operations)
         assertTrue(match(html, 72).isEmpty())
         assertTrue(match(html, account = migrated.copy(historyOfActions = emptyList())).isEmpty())
+        assertEquals(ResultState.Partial, match(html).single().state)
+        val visible = editedPage("$text $first$second$editFooter")
+        assertEquals(ResultState.Partial, match(visible).singleOrNull()?.state)
+        assertTrue(match(visible.replace(editNote, "其他文字")).isEmpty())
         for (bad in listOf(html.replace("uid=71", "uid=72"), html.replace("pid33", "pid32"), html.replace("data-no=2", "data-no=3"),
             html.replace("display:none", "display:block"), html.replace(text, old.body), html.replace(second, first),
             html.replace(second, ""), html.replace(second, image(7)), html.replace("attachment/b.png", "https://example.org/b.png"))) {
@@ -75,7 +102,7 @@ class OperationRecoveryTest {
         val engine = MockEngine { req ->
             assertEquals(HttpMethod.Get, req.method)
             assertEquals(PageKey.Read(topic).address(), req.url.toString())
-            respond(html)
+            respond(visible)
         }
         ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
             api.bindOwner(71)
