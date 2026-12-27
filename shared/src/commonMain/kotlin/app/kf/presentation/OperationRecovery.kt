@@ -54,13 +54,11 @@ internal class OperationRecovery(
     private fun plans(rows: List<Attempt>): List<Plan> {
         // Do not split a two-page batch merely because only one of its members needs
         // the shared table. An explicit single-page lookup remains independently runnable.
-        fun Attempt.group() = readKey()?.cacheKey to replyCheck?.smileRoot
-        val tables = rows.filter { it.replyCheck?.smileRoot != null && it.faces == null &&
-            it.creation?.faceIds()?.isNotEmpty() == true }.mapTo(mutableSetOf()) { it.group() }
+        fun Attempt.requiredRoot() = replyCheck?.smileRoot?.takeIf { faces == null && creation?.faceIds()?.isNotEmpty() == true }
+        val tables = rows.mapNotNull { row -> row.requiredRoot()?.let { row.readKey()?.cacheKey to it } }.toMap()
         return rows.map { row ->
-            val root = row.replyCheck?.smileRoot?.takeIf { row.group() in tables &&
-                (row.replyCheck.mayNeedNeighbor || row.faces == null && row.creation?.faceIds()?.isNotEmpty() == true) }
-            Plan(row, root)
+            val shared = if (row.replyCheck?.mayNeedNeighbor == true) tables[row.readKey()?.cacheKey] else null
+            Plan(row, row.requiredRoot() ?: shared)
         }
     }
 
@@ -319,6 +317,10 @@ internal class OperationRecovery(
                 }
                 val first = plan.row
                 val key = first.readKey()
+                // A plain explicit lookup can share a ready table + tail batch, but must never wait for it.
+                val batchPlan = if (key != null && plan.root == null && !plan.neighbor) due.firstOrNull {
+                    it.root != null && it.need <= budget.remaining && it.row.readKey()?.cacheKey == key.cacheKey
+                } ?: plan else plan
                 val favorite = first.target.operation.evidence == Evidence.Membership
                 val tracking = first.target.operation == Operation.Mail
                 val allocation = first.target.operation == Operation.Allocate
@@ -333,15 +335,15 @@ internal class OperationRecovery(
                         allocation -> row.target.operation == Operation.Allocate
                         reward -> row == first
                         else -> key != null && row.readKey()?.cacheKey == key.cacheKey &&
-                            (other.root == null || other.root == plan.root) &&
-                            plan.need + (if (other.neighbor && !plan.neighbor) 1 else 0) <= budget.remaining
+                            (other.root == null || other.root == batchPlan.root) &&
+                            batchPlan.need + (if (other.neighbor && !batchPlan.neighbor) 1 else 0) <= budget.remaining
                     }
                 }.map { it.row }.ifEmpty { listOf(first) }
                 if (trace.token != null) {
                     val need = when {
                         move != null -> 4
-                        !plan.neighbor && batch.any { it.replyCheck?.mayNeedNeighbor == true } -> plan.need + 1
-                        else -> plan.need
+                        !batchPlan.neighbor && batch.any { it.replyCheck?.mayNeedNeighbor == true } -> batchPlan.need + 1
+                        else -> batchPlan.need
                     }
                     trace.record(Signal.Checks, first.checks)
                     trace.record(Signal.Balance, budget.remaining)
@@ -381,7 +383,7 @@ internal class OperationRecovery(
                         library.syncBookmarks(page.rows.mapNotNull { it.topic }, page.complete)
                         resolveCategories(reserved, page, round)
                     } else if (key != null) {
-                        val table = plan.cached ?: plan.root?.let { api.recoverFaces(it, uid, permit) }
+                        val table = batchPlan.cached ?: batchPlan.root?.let { api.recoverFaces(it, uid, permit) }
                         if (remaining == 0 || api.automaticPaused) continue
                         val page = api.recoverReading(key, permit)
                         currentCoroutineContext().ensureActive()
