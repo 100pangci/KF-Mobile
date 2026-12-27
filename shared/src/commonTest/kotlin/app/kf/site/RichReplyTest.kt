@@ -10,6 +10,46 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.*
 
 class RichReplyTest {
+    @Test fun locateReplyRespectingThePostIdOnALastPageHintAndRejectConflicts() = runTest {
+        val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
+        val old = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>" +
+            "<div class=k_flr id=pid81><div class=k_flr_body>旧楼</div></div>"
+        val addition = """<div class=k_flr id=pid82><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>山顶的落日<img src='attachment/a.png'></div></div>"""
+        val hint = "read.php?tid=2&amp;sf=abc&amp;fpage=0&amp;page=e"
+        val accepted = listOf("$hint#pid82", "$hint#82", "$hint#a", "$hint#pid83")
+        val bad = listOf("$hint&amp;page=1#a", "$hint&amp;action=delete#a", "$hint&amp;toread=1#a", "$hint#pidtpc",
+            hint.replace("tid=2", "tid=4"), hint.replace("sf=abc", "sf=def"), "https://example.org/$hint", "conflict")
+        for (path in accepted + bad) {
+            var sent = false
+            val engine = MockEngine { req -> when {
+                req.method == HttpMethod.Post -> {
+                    sent = true
+                    val destinations = if (path == "conflict") listOf("$hint#a", "read.php?tid=4#a") else listOf(path)
+                    respond(viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>回复成功</div></div>" +
+                        destinations.joinToString("") { "<meta http-equiv=refresh content='0;url=$it'>" })
+                }
+                req.url.encodedPath == "/post.php" -> respond(form)
+                else -> {
+                    assertEquals(PageKey.Read(topic).address(), req.url.toString())
+                    respond(old + if (sent) addition else "")
+                }
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val ready = api.prepare(target)
+                val result = api.submit(ready, Draft(target, body = "山顶的落日", category = "2", files = 1),
+                    Extras(listOf(Upload("png", byteArrayOf(1)))))
+                assertEquals(if (path in accepted) Receipt.Confirmed else Receipt.Unknown, result, path)
+                assertEquals(if (path in accepted && path != "$hint#pid83") PostId.Reply(82) else null, ready.verifiedPost?.post, path)
+                if (path == "$hint#pid83") assertEquals(PostId.Reply(83), ready.replyCheck?.expected)
+                if (path in bad) { assertNull(ready.replyCheck); assertNull(ready.independentCheck) }
+                assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
+                assertEquals(if (path in accepted) 2 else 1, engine.requestHistory.count { it.url.encodedPath == "/read.php" })
+            }
+        }
+    }
+
     @Test fun locateReplyWithOnlyAPostIdFromTheOriginalTailAndItsNewNeighbor() = runTest {
         val form = newExample.replace("value=new", "value=reply").replace("name=tid value=0", "name=tid value=2")
         val header = viewerMenu + "<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>"

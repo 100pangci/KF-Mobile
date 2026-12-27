@@ -33,6 +33,21 @@ class OperationRecoveryTest {
     private val editNote = "[ 此帖被甲在2026-03-08 17:32重新编辑 ]"
     private val editFooter = "<div id=edit33 style='color:gray'>$editNote</div>"
 
+    @Test fun locateEditedTextNeverTreatsMalformedOrRepeatedAttachmentsAsMissingIds() {
+        val caption = "日落后的夜色"
+        val draft = Draft(editTarget, " ", "$caption [attachment=6]", files = 1, originals = listOf(6))
+        val original = "<img src='attachment/old.png'>"
+        val photo = "<img src='attachment/new.png'>"
+        for (issued in listOf(listOf(7L), emptyList())) {
+            for (extra in listOf("data-aid=0", "data-aid=-1", "data-aid=''", "data-aid=abc", "duplicate")) {
+                val second = if (extra == "duplicate") original else photo.replace("<img ", "<img $extra ")
+                val page = ForumParser.parse(PageKey.Read(topic), editedPage(caption + original + second)) as ForumPage.Reading
+                assertNull(page.matchEdit(draft, 71, emptyMap(), listOf("png"), issued), extra)
+                assertEquals(2, page.posts.single().content.filterIsInstance<Block.Picture>().size)
+            }
+        }
+    }
+
     @Test fun locateReplyAndEditUsingTextOnlyWhenEveryPhotoNumberIsAbsent() {
         val caption = "山间的落日"
         val first = "<img src='attachment/old.png'>"

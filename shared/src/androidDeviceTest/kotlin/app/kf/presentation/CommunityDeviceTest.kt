@@ -625,17 +625,21 @@ class CommunityDeviceTest {
     @Test fun imageReplyFindsNewPostAndDoesNotDownloadVerifiedBodyAgain() = photoReply(true)
     @Test fun roundFiveSiteReplyFollowsOneNewFloorWhenLocalImageHasNoNumber() = photoReply(false)
     @Test fun locateReplyBeyondTheViewportWithAnIdOnlyOnTheReceipt() = photoReply(false, received = true)
+    @Test fun locateReplyThenEditTheSamePhotoPostWithTwoDelayedPages() = photoReply(false, editAfter = true)
 
-    private fun photoReply(numbered: Boolean, received: Boolean = false) {
+    private fun photoReply(numbered: Boolean, received: Boolean = false, editAfter: Boolean = false) {
+        val offscreen = received || editAfter
+        val caption = if (editAfter) "山间的日落，远处的云层映出晚霞。".repeat(6).take(88) else "山间的日落"
         val first = app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
             <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
             <div class=k_flr id=pidtpc><div class=k_flr_no data-no=0></div><div class=k_flr_body>山路上的风景</div></div>""" +
-            if (received) (1..10).joinToString("") { n ->
+            if (offscreen) (1..10).joinToString("") { n ->
                 "<div class=k_flr id=pid${n+30}><div class=k_flr_no data-no=$n></div><div class=k_flr_body>此前的回复 $n</div></div>"
             } else ""
-        val reply = """<div class=k_flr id=pid43><div class=k_flr_no data-no=${if (received) 11 else 1}></div>
+        val menu = if (editAfter) "<div class=k_floormenu><a href='post.php?action=modify&fid=1&tid=2&pid=43&article=11'>修改</a></div>" else ""
+        val reply = """<div class=k_flr id=pid43><div class=k_flr_no data-no=${if (offscreen) 11 else 1}></div>
             <a class=k_flr_name href='profile.php?action=show&uid=71'>示例</a>
-            <div class=k_flr_body>山间的日落<img src='attachment/2026/43.png' data-aid='73'></div></div>"""
+            $menu<div class=k_flr_body>$caption<img src='attachment/2026/43.png' data-aid='73'></div></div>"""
         forum.customPage = { _, _ -> when {
             forum.submissions.get() == 0 -> first
             numbered -> first + reply
@@ -646,11 +650,11 @@ class CommunityDeviceTest {
         if (received) forum.postReceipt = app.kf.site.viewerMenu +
             "<div class=k_msgbox><div class=k_msgbox_txt>回复成功</div><i data-aid=73></i></div>" +
             "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=e#a'>"
-        val reader = open { _, receive -> receive(Upload("png", fixturePng("/dusk.png"))) }
+        val reader = open { _, receive -> receive(Upload("png", fixturePng(if (forum.submissions.get() == 0) "/dusk.png" else "/night.png"))) }
         ui.runOnIdle { reader.open(forum.topic) }
         ui.waitUntil(12_000) { reader.reading.state.value.value != null }
         ui.onNodeWithContentDescription("快捷回复").performClick(); editor(reader)
-        ui.onNodeWithText("正文").performTextInput("山间的日落")
+        ui.onNodeWithText("正文").performTextInput(caption)
         ui.onNodeWithContentDescription("完整编辑").performClick()
         ui.onNodeWithText("添加附件").performScrollTo().performClick()
         ui.onNodeWithContentDescription("附件 1 预览").performScrollTo().assertIsDisplayed()
@@ -660,23 +664,58 @@ class CommunityDeviceTest {
             ui.onNodeWithText("发送").performClick()
             ui.waitUntil(12_000) { reader.composer.state.value == null }
             ui.onNodeWithContentDescription("快捷回复").assertIsDisplayed()
-            ui.waitUntil(30_000) { ui.onAllNodesWithText("山间的日落").fetchSemanticsNodes().isNotEmpty() }
+            ui.waitUntil(30_000) { ui.onAllNodesWithText(caption).fetchSemanticsNodes().isNotEmpty() }
             val row = reader.library.data.value.operations.single()
             assertEquals(ResultState.Partial, row.state)
             assertEquals("2/43", row.evidenceId)
             assertEquals(1, row.checks)
-            if (received) {
-                assertEquals(listOf(73L), row.replyCheck?.issued)
-                ui.onNodeWithText("11 楼").assertIsDisplayed()
-            }
+            if (received) assertEquals(listOf(73L), row.replyCheck?.issued)
+            if (offscreen) ui.onNodeWithText("11 楼").assertIsDisplayed()
         }
         ui.waitUntil(20_000) { reader.composer.state.value?.sending != true && !reader.reading.state.value.busy }
         assertEquals(1, forum.submissions.get())
         assertEquals(PostId.Reply(43), reader.journey.session?.destination?.position?.post)
-        ui.onNodeWithText("山间的日落").assertIsDisplayed()
+        ui.onNodeWithText(caption).assertIsDisplayed()
         assertEquals(if (numbered) 3 else 4, forum.readRequests.size)
         assertNull(reader.composer.state.value)
         assertTrue(reader.library.data.value.drafts.isEmpty())
+        if (editAfter) editLocatedPhoto(reader, caption, first + reply.replace(" data-aid='73'", ""))
+    }
+
+    private fun editLocatedPhoto(reader: Reader, caption: String, page: String) {
+        val revised = caption + "入夜以后又拍下了同一座山和山脚下渐渐亮起来的灯火，风也停了。".take(29)
+        assertEquals(117, revised.length)
+        val session = reader.journey.session
+        forum.editForm = app.kf.site.imageEditExample.replace("山顶原来的文字", caption)
+            .replace("name=pid value=33", "name=pid value=43").replace("name=article value=2", "name=article value=11")
+            .replace("<input name=atc_title>", "<input name=atc_title value=' '>")
+        forum.loseReply = false
+        forum.postReceipt = "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=e#a'>"
+        val later = "<div class=k_flr id=pid44><div class=k_flr_no data-no=12></div><div class=k_flr_body>山脚下的灯光</div></div>"
+        val addition = "<img src='attachment/2026/44.png'><div id=edit43 style='color:gray'>[ 此帖被示例在2026-03-08 17:32重新编辑 ]</div>"
+        forum.customPage = { _, _ -> page.replace(caption, revised).replace("43.png'>", "43.png'>$addition") + later }
+        ui.onAllNodesWithContentDescription("楼层操作").onLast().performClick()
+        ui.onNodeWithText("编辑帖子").performScrollTo().performClick(); editor(reader)
+        ui.onNode(hasSetTextAction() and hasText("$caption [attachment=6]")).performScrollTo().performTextReplacement("$revised [attachment=6]")
+        ui.onNodeWithText("添加附件").performScrollTo().performClick()
+        ui.onNodeWithText("提交").assertIsEnabled().performClick()
+        ui.waitUntil(12_000) { reader.composer.state.value == null }
+        ui.onNodeWithContentDescription("快捷回复").assertIsDisplayed()
+        ui.onNodeWithText(caption).assertIsDisplayed()
+        ui.waitUntil(30_000) { ui.onAllNodesWithText(revised).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(revised).assertIsDisplayed()
+        ui.onNodeWithText("11 楼").assertIsDisplayed()
+        assertSame(session, reader.journey.session)
+        val records = runBlocking { app.kf.data.AccountRecords(forum.files, forum.files.accountSlot(71)).read() }.operations
+        assertEquals(2, records.size)
+        assertTrue(records.all { it.state == ResultState.Partial && it.checks == 1 })
+        assertEquals("2/43", records.single { it.target.operation == Operation.Reply }.evidenceId)
+        val edit = records.single { it.target.operation == Operation.Edit }
+        assertNull(edit.evidenceId)
+        assertEquals(PostId.Reply(43), edit.target.post)
+        assertEquals("$revised [attachment=6]", edit.creation?.body)
+        assertEquals(2, forum.submissions.get())
+        assertEquals(List(5) { 1 }, forum.readRequests.toList())
     }
 
     @Test fun delayedExternalImageReplyIsLocatedWithoutAnotherGestureOrResending() = delayedImageReply(false)
