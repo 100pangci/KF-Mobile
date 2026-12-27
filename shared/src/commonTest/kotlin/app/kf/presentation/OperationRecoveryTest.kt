@@ -44,7 +44,8 @@ class OperationRecoveryTest {
         assertEquals(Block.Text(editNote), found.post.content.last())
         assertFalse(found.body.bound)
         assertContains(assertNotNull(found.partial(0, edit = true)), "原附件")
-        assertTrue(assertNotNull(match(words + image(6) + image(8))).body.bound)
+        assertTrue(assertNotNull(match(words + image(6) + image(8).replace("photo.", "other."))).body.bound)
+        assertNull(match(words + image(6) + image(8)), "one source must not occupy two original slots")
         for (bad in listOf(a + a, b, a + image(8), image(6) + b, image(8) + image(6), image(6) + image(7),
             a + b.replace("<img", "<img data-aid=0"), a + b.replace("attachment/", "https://example.org/"))) {
             assertNull(match(words + bad), bad)
@@ -1501,7 +1502,11 @@ class OperationRecoveryTest {
     @Test fun roundSixTwoGetsWithCachedFacesNeedNoExtraWindow() = reserveTail(remaining = 2, faces = true, cached = true)
     @Test fun roundSixTwoGetsCannotStartAnUncachedThreeGetRound() = reserveTail(remaining = 2, faces = true)
 
-    private fun reserveTail(remaining: Int, explicit: Boolean = false, faces: Boolean = false, cached: Boolean = false) = runTest(timeout = 20.seconds) {
+    @Test fun roundSixPlainNeighborSharesFaceBatchWithoutRoot() = reserveTail(2, faces = true, plain = true)
+    @Test fun roundSixExplicitFirstSharesThreeAvailableReads() = reserveTail(3, faces = true, explicitFirst = true)
+
+    private fun reserveTail(remaining: Int, explicit: Boolean = false, faces: Boolean = false, cached: Boolean = false,
+                            plain: Boolean = false, explicitFirst: Boolean = false) = runTest(timeout = 20.seconds) {
         val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
         val root = "0000000000"
         val script = "face[10]=['em/em01.gif',''];\nface[11]=['em/em02.gif',''];"
@@ -1511,7 +1516,10 @@ class OperationRecoveryTest {
         val draft = if (faces) reply.copy(body = "远山和树。\n[s:10]") else reply
         val tail = old.copy(creation = draft, state = ResultState.Checking, checks = 2, origin = "1.2.0", nextAt = 1,
             replyCheck = old.replyCheck!!.copy(smileRoot = root.takeIf { faces }))
-        val neighbor = tail.copy(id = "neighbor", creation = draft.copy(body = "另一条回复"))
+        val neighbor = tail.copy(id = "neighbor", creation = draft.copy(body = "另一条回复"),
+            replyCheck = if (plain) old.replyCheck else tail.replyCheck)
+        val first = if (!explicitFirst) emptyList() else listOf(tail.copy(id = "first", creation = reply.copy(body = "明确的回复"),
+            replyCheck = ReplyCheck(71, PageKey.Read(topic), PostId.Reply(38), expected = PostId.Reply(39))))
         fun single(n: Int): Attempt {
             val ref = TopicRef(n.toLong(), "abc")
             val target = reply.target.copy(topic = ref)
@@ -1520,7 +1528,7 @@ class OperationRecoveryTest {
         }
         val spent = List(4 - remaining) { single(10 + it) }
         val extra = if (explicit) listOf(single(20).copy(nextAt = 1)) else emptyList()
-        val store = Store(AccountData(1, attempts = spent + tail + neighbor + extra))
+        val store = Store(AccountData(1, attempts = spent + first + tail + neighbor + extra))
         val paths = mutableListOf<Pair<Long, String>>()
         val engine = MockEngine { req ->
             assertEquals(HttpMethod.Get, req.method)
@@ -1534,7 +1542,9 @@ class OperationRecoveryTest {
                 paths += testScheduler.currentTime to "$id:$page"
                 respond(when {
                     id != 2 -> text.replace("tid=2&", "tid=$id&")
-                    page == 1 -> edge + link
+                    page == 1 -> if (!explicitFirst) edge + link else edge.replace("<div class=k_flr id=pid40>",
+                        """<div class=k_flr id=pid39><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+                        <div class=k_flr_body>明确的回复</div></div><div class=k_flr id=pid40>""") + link
                     else -> {
                         val last = text.replace("pid40", "pid42")
                         (if (faces) last.replace("<img src='https://example.org/a.png'>", icon) else last) +
@@ -1555,7 +1565,7 @@ class OperationRecoveryTest {
             val readyAt = 2_000L + spent.size * 10_000L
             val availableAt = when {
                 remaining == 0 -> prefix.last().first + 300_000
-                explicit || faces && !cached -> readyAt + 300_000
+                explicit || faces && !cached && remaining < 3 -> readyAt + 300_000
                 else -> readyAt
             }
             val before = if (explicit) prefix + (readyAt to "20:1") else prefix
@@ -1577,6 +1587,7 @@ class OperationRecoveryTest {
             assertEquals(before + required.map { availableAt to it }, paths)
             assertEquals("2/41", done.historyOfActions.single { it.id == tail.id }.evidenceId)
             assertEquals("2/43", done.historyOfActions.single { it.id == neighbor.id }.evidenceId)
+            if (explicitFirst) assertEquals("2/39", done.historyOfActions.single { it.id == "first" }.evidenceId)
             assertTrue(done.attempts.isEmpty())
             assertEquals(1, engine.requestHistory.count { it.url.parameters["tid"] == "2" && it.url.parameters["page"] == "2" })
         }
