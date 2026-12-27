@@ -132,4 +132,4 @@ Android 文件选择与导出位于 [AttachmentPicker](../shared/src/androidMain
 
 ## Android 基准隔离
 
-仅当显式传入允许的 `-PkfBenchmark` 参数时，[Gradle 设置](../settings.gradle.kts)加入 `benchApp` 与 `benchmark`。`--release-upgrade` 配对 `baseline4` 和 `v5`，从 `13ae43e` 取出 v1.0.0 源码。同组前后两个版本在同一个独立包名下运行，拥有自己的 Android UID、Keystore 和 SQLite 文件。[基准宿主](../benchApp/src/main/kotlin/app/kf/bench/BenchActivity.kt)只接收进程内的虚构响应，清单移除了联网权限。另一个包通过 UI Automator 操作实际界面。常规客户端和共享库不依赖这两个模块。构建方法和计量范围见[基准说明](../benchmark/README.md)。
+仅当显式传入允许的 `-PkfBenchmark` 参数时，[Gradle 设置](../settings.gradle.kts)加入 `benchApp` 与 `benchmark`。[基准脚本](../benchmark/run.py) 的 `--v12` 配对 `baseline5` 与 `v6`，[构建配置](../benchApp/build.gradle.kts) 从 `1b07d07` 提取 v1.1.0 源码与当前工作区比较。`--new-first` 只交换测量顺序，升级仍从旧版到新版。复测 v1.1.0 开发时的对照时，`--release-upgrade` 配对 `baseline4` 和 `v5`，从 `13ae43e` 取出 v1.0.0 源码。同组前后两个版本在同一个独立包名下运行，拥有自己的 Android UID、Keystore 和 SQLite 文件。[基准宿主](../benchApp/src/main/kotlin/app/kf/bench/BenchActivity.kt)只接收进程内的虚构响应，清单移除了联网权限。另一个包通过 UI Automator 操作实际界面。常规客户端和共享库不依赖这两个模块。构建方法和计量范围见[基准说明](../benchmark/README.md)。

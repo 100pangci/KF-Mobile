@@ -6,6 +6,18 @@ Android [v1.1.0](https://github.com/100pangci/KF-Mobile/releases/tag/v1.1.0) 使
 
 Android [v1.0.0](https://github.com/100pangci/KF-Mobile/releases/tag/v1.0.0) 使用 PR #2 合入的应用代码。发布版本为 `1.0.0`（5），签名与升级限制见 [README](../README.md#安装与升级)。开发阶段的 [0.4.0-dev 验证](PHASE_4I.md)和[模拟器对照](PHASE_4H.md)保留当时的版本、测试环境和测量数据。站内操作的实测范围见 [0.3 记录](PHASE_3G.md)和[功能矩阵](FEATURE_MATRIX.md)。[持续集成](PHASE_3A.md)说明如何定位构建和设备报告。真机基准与七天连续试用仍待完成。
 
+## 持续集成报告
+
+[Android CI](../.github/workflows/ci.yml) 和 [Apple 工作流](../.github/workflows/apple.yml) 分开上传报告。在对应运行页选择与构建编号匹配的附件。以下是工作流的检查范围，具体结果以当次运行日志和报告为准。
+
+| 附件前缀 | 包含内容 | 可核查的范围 |
+|---|---|---|
+| `checks-` | Android 主机测试、Lint、R8 JSON 索引 | 共享逻辑和优化包的静态检查 |
+| `device-` | 连接设备测试报告、`device-smoke/smoke.json`、测试 APK | API 36 模拟器上从 v1.1 升级到本次 R8 包，离线读取合成收藏，运行设备测试 |
+| `apple-` | `iosSimulatorArm64Test` 报告 | 共享库在 iOS 模拟器上的测试，当前没有 iOS 应用宿主 |
+
+这些报告的保留期设为 7 天。Android CI 对独立基准模块执行构建检查，性能计时需按[离线对照说明](../benchmark/README.md)单独执行。
+
 ## Phase 1 历史记录
 
 本文记录 v0.1.0 交付包。开发分支的账号与缓存变更见 [v0.2 B 阶段验证](PHASE_2B.md)，分页和刷新复测见 [v0.2 C 阶段验证](PHASE_2C.md)，第 328 楼断网冷启动、跳转和返回实测见 [v0.2 D 阶段验证](PHASE_2D.md)，正文混排和图片预览见 [v0.2 E 阶段验证](PHASE_2E.md)，阅读设置、独立清理与截图对照见 [v0.2 F 阶段验证](PHASE_2F.md)。
