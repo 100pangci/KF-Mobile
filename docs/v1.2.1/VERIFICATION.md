@@ -1,5 +1,11 @@
 # 复现与覆盖升级
 
+## 图文定位补测
+
+在 `36371b5` 使用 `:shared:testAndroidHostTest --tests '*locateReply*' --tests '*locateEdited*'` 复现首批 8 个失败。在 `1035bf2` 再用 `--tests '*locateReplyRespecting*' --tests '*locateEditedTextNever*'` 复现另外 2 个失败。最终实现另有一项旧记录、切号和重启后剩余次数的回归。模拟传输只返回虚构的主题、表单、回执和图片。
+
+原生回放使用 `CommunityDeviceTest` 的 `locateReplyBeyondTheViewportWithAnIdOnlyOnTheReceipt`、`locateEditedTextInPlaceAfterSuccessWithNoPhotoId` 和 `locateReplyThenEditTheSamePhotoPostWithTwoDelayedPages`。每次提交后只等待阅读控件及对应文字自行出现，不操作记录、不刷新、不查楼。连续回放须等第 11 楼及其正文已在屏幕内，才从这一楼发起独立的编辑。回放请求数、预期状态与证据边界见[图文定位记录](LOCATION.md)。
+
 ## 第五轮复现与覆盖方法
 
 [第五轮](ROUND5.md)先在 `0e25d58` 运行 `:shared:testAndroidHostTest --tests '*roundFive*'`，收藏 1 项、编辑 2 项均按预期失败。测试数据来自模拟传输。`3c585ea` 加入两项 `CommunityDeviceTest`，一项在回执丢失后从原生界面更换分类并移回，另一项从本人原楼编辑，保留一张图片再添加一张，提交后不再点击。自动更新前后分别核对阅读会话、正文、历史状态和请求计数。
