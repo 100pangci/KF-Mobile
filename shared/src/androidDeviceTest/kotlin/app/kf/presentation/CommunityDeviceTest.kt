@@ -20,8 +20,9 @@ import kotlin.test.*
 class CommunityDeviceTest {
     @Test fun roundFiveDelayedEditKeepsTheOriginalAndUpdatesWithoutAnotherGesture() = delayedPhotoEdit(true)
     @Test fun roundFiveSiteEditLocatesNewTextWithoutClaimingEitherImage() = delayedPhotoEdit(false)
+    @Test fun roundFiveSiteUnusableLocationStillUpdatesOnlyTheEditedFloor() = delayedPhotoEdit(false, opaque = true)
 
-    private fun delayedPhotoEdit(numbered: Boolean) {
+    private fun delayedPhotoEdit(numbered: Boolean, opaque: Boolean = false) {
         val original = "山顶原来的文字"
         val revised = "补上山路的照片"
         val marker = if (numbered) "" else " [attachment=6]"
@@ -30,12 +31,16 @@ class CommunityDeviceTest {
         if (numbered) {
             forum.editForm = app.kf.site.editExample.replace("</form>", "<input type=checkbox checked name='keep[]' value=6></form>")
             forum.postReceipt = app.kf.site.viewerMenu + "<div class=k_msgbox><div class=k_msgbox_txt>编辑成功</div><i data-aid=7></i></div>"
+        } else if (opaque) {
+            forum.editForm = app.kf.site.imageEditExample.replace("<input name=atc_title>", "<input name=atc_title value=' '>")
+            forum.postReceipt = "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=e#a'>"
         } else {
             forum.editForm = app.kf.site.imageEditExample
             forum.loseReply = true
         }
+        val expectedReads = if (opaque) listOf(1, 1) else listOf(1, 1, 1)
         forum.customPage = { _, _ ->
-            val updated = forum.readRequests.size >= 3
+            val updated = forum.readRequests.size >= expectedReads.size
             app.kf.site.viewerMenu + """<h1 class=k_head_title>示例主题</h1>
                 <div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
                 <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div>
@@ -62,7 +67,7 @@ class CommunityDeviceTest {
         ui.onNodeWithText(revised).assertIsDisplayed()
         assertSame(session, reader.journey.session)
         assertEquals(1, forum.submissions.get())
-        assertEquals(listOf(1, 1, 1), forum.readRequests.toList())
+        assertEquals(expectedReads, forum.readRequests.toList())
         val saved = runBlocking { app.kf.data.AccountRecords(forum.files, forum.files.accountSlot(71)).read() }.operations.single()
         assertNull(saved.evidenceId)
         assertEquals(1, saved.checks)
@@ -70,6 +75,7 @@ class CommunityDeviceTest {
         if (!numbered) {
             assertTrue(saved.checksStopped)
             assertEquals(revised + marker, saved.creation?.body)
+            if (opaque) assertEquals(" ", saved.creation?.title)
             assertContains(saved.reason.orEmpty(), "原附件")
         }
     }

@@ -16,6 +16,70 @@ import kotlinx.serialization.json.Json
 import kotlin.test.*
 
 class ComposerTest {
+    @Test fun roundFiveSiteOpaqueEditRedirectMustNotEraseThePreparedOriginalFloor() = runTest {
+        val target = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
+        val extras = Extras(uploads = listOf(Upload("png", byteArrayOf(1, 2))))
+        val form = imageEditExample.replace("<input name=atc_title>", "<input name=atc_title value=' '>")
+        val revised = "山顶原来的文字，补上夜景。"
+        val page = viewerMenu + """<div class=k_head_acts><a href='post.php?action=reply&tid=2&fid=1'>回复</a></div>
+            <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
+            <div class=k_flr_body>$revised<br><img src='attachment/a.png'><img src='attachment/b.png'></div></div>"""
+        val unknown = listOf("read.php?tid=2&page=e#a", "")
+        for (location in unknown + listOf("read.php?tid=2#pid45", "read.php?tid=3&page=e#a", "read.php?tid=2&action=delete#a",
+            "read.php?tid=2&page=2#a", "read.php?tid=2&tid=2#a", "https://example.org/read.php?tid=2#a")) {
+            val store = Store()
+            val engine = MockEngine { request -> when {
+                request.method == HttpMethod.Post -> respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, location))
+                request.url.encodedPath == "/post.php" -> respond(form)
+                else -> {
+                    assertEquals(HttpMethod.Get, request.method)
+                    assertEquals(PageKey.Read(requireNotNull(target.topic)).address(), request.url.toString())
+                    respond(page)
+                }
+            } }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine) { followRedirects = false }).use { api ->
+                api.bindOwner(71)
+                val editor = backgroundScope.editor(store, api)
+                editor.open(target)
+                val draft = editor.ready().draft.copy(body = "$revised [attachment=6]", files = 1)
+                editor.edit(draft, extras)
+                editor.send(); editor.send()
+                editor.awaitBackgroundResult()
+                store.records = Json.decodeFromString(Json.encodeToString(store.records))
+                val saved = store.records.operations.single()
+                assertEquals(draft, saved.creation)
+                assertTrue(saved.blocks(draft, extras))
+                assertEquals(3, engine.requestHistory.size)
+                assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
+                if (location !in unknown) {
+                    assertEquals(ResultState.Unverifiable, saved.state, location)
+                    assertFalse(saved.canRead())
+                    return@use
+                }
+                assertEquals(ResultState.Checking, saved.state, location)
+                assertEquals(EditCheck(listOf("png")), saved.editCheck)
+                val start = nowMillis()
+                val clock = object : kotlin.time.Clock {
+                    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                    override fun now() = kotlin.time.Instant.fromEpochMilliseconds(start + testScheduler.currentTime)
+                }
+                val library = Library(backgroundScope, store) { fail() }
+                ForumClient(Session(clock) {}, {}, HttpClient(engine)).use { worker ->
+                    worker.bindOwner(71)
+                    OperationRecovery(backgroundScope, library, worker, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+                    val row = library.data.first { it.historyOfActions.isNotEmpty() }.historyOfActions.single()
+                    assertEquals(ResultState.Partial, row.state)
+                    assertTrue(row.checksStopped && row.blocks(draft, extras))
+                    assertEquals(1, row.checks)
+                    assertEquals(draft, row.creation)
+                    assertNull(row.evidenceId)
+                    assertEquals(4, engine.requestHistory.size)
+                    assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
+                }
+            }
+        }
+    }
+
     @Test fun roundFiveEditCheckpointsTheReceiptBeforeReadingAndPreservesTheNextDraft() = runTest {
         val target = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
         val extras = Extras(uploads = listOf(Upload("png", byteArrayOf(1, 2, 3))))

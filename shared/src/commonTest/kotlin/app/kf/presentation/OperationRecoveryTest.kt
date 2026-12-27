@@ -30,6 +30,72 @@ class OperationRecoveryTest {
         <div class=k_flr id=pid33><div class=k_flr_no data-no=2></div><a class=k_flr_name href='profile.php?action=show&uid=71'>甲</a>
         <div class=k_flr_body>$content</div></div>"""
 
+    @Test fun roundFiveSiteArchivedEditCanOnlyRecoverTextAgainstItsProvenReply() = runTest {
+        val target = Target(Operation.Reply, 1, topic)
+        val old = Draft(target, "none", "山路上的新照片", files = 1)
+        val proof = ReplyCheck(71, PageKey.Read(topic), PostId.Reply(32), extensions = listOf("png"))
+        val reply = Attempt("r", target, old, state = ResultState.Partial, submittedAt = 1, origin = "1.2.1",
+            checks = 3, archived = true, replyCheck = proof, evidenceId = "2/33")
+        val text = old.body + "，也拍了一张晚霞。"
+        val draft = Draft(editTarget, " ", "$text [attachment=6]", files = 1, originals = listOf(6))
+        val extras = Extras(listOf(Upload("png", byteArrayOf(1, 2))))
+        val row = Attempt("e", editTarget, draft, state = ResultState.Unverifiable, archived = true,
+            editOrder = 1, origin = "1.2.1", submittedAt = 2, checkedAt = 3, checks = 2, digest = draft.intentDigest(extras, "e"))
+        val before = AccountData(1, attempts = listOf(row), historyOfActions = listOf(reply))
+        fun restart(data: AccountData) = Json.decodeFromString<AccountData>(Json.encodeToString(data)).migrateDrafts()
+        val migrated = restart(before)
+        val pending = migrated.attempts.single()
+        assertEquals(ResultState.Checking, pending.state)
+        assertEquals(2, pending.checks)
+        assertTrue(pending.canRead() && pending.blocks(draft, extras))
+        assertEquals(migrated, restart(migrated))
+        for (bad in listOf(row.copy(checks = 3), row.copy(submittedAt = null), row.copy(editOrder = 0),
+            row.copy(checksStopped = true), row.copy(superseded = true), row.copy(digest = null),
+            row.copy(creation = draft.copy(body = "[attachment=6]")), row.copy(creation = draft.copy(removed = setOf(6))),
+            row.copy(creation = draft.copy(body = old.body + " [attachment=6]")))) {
+            assertEquals(bad, restart(before.copy(attempts = listOf(bad))).attempts.single())
+        }
+        for (bad in listOf(emptyList(), listOf(reply.copy(evidenceId = "2/34")), listOf(reply.copy(replyCheck = proof.copy(viewer = 72))),
+            listOf(reply, reply.copy(id = "other")), listOf(reply, row.copy(id = "later", editOrder = 2, state = ResultState.Partial)))) {
+            assertEquals(row, restart(before.copy(historyOfActions = bad)).attempts.single())
+        }
+        val first = "<b></b><br><img src='attachment/a.png'>"
+        val second = "<b></b><br><img src='attachment/b.png'>"
+        val html = editedPage("$text $first$second<div id=edit style='display:none'>本帖最后编辑时间</div>")
+        fun match(source: String, uid: Long = 71, account: AccountData = migrated) = matchReading(listOf(pending),
+            ForumParser.parse(PageKey.Read(topic), source) as ForumPage.Reading, uid, source, contenders = account.operations)
+        assertTrue(match(html, 72).isEmpty())
+        assertTrue(match(html, account = migrated.copy(historyOfActions = emptyList())).isEmpty())
+        for (bad in listOf(html.replace("uid=71", "uid=72"), html.replace("pid33", "pid32"), html.replace("data-no=2", "data-no=3"),
+            html.replace("display:none", "display:block"), html.replace(text, old.body), html.replace(second, first),
+            html.replace(second, ""), html.replace(second, image(7)), html.replace("attachment/b.png", "https://example.org/b.png"))) {
+            assertTrue(match(bad).isEmpty())
+        }
+        val store = Store(migrated)
+        val engine = MockEngine { req ->
+            assertEquals(HttpMethod.Get, req.method)
+            assertEquals(PageKey.Read(topic).address(), req.url.toString())
+            respond(html)
+        }
+        ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+            api.bindOwner(71)
+            val library = Library(backgroundScope, store) { fail() }
+            OperationRecovery(backgroundScope, library, api, ForumRepository(backgroundScope, store, { fail() }), { false }, { fail() }) {}
+            val data = library.data.first { it.historyOfActions.size == 2 }
+            assertEquals(reply, data.historyOfActions.last())
+            val recovered = data.historyOfActions.first()
+            assertEquals(ResultState.Partial, recovered.state)
+            assertContains(recovered.reason, "原楼正文已核实")
+            assertContains(recovered.reason, "未核实")
+            assertNull(recovered.evidenceId)
+            assertNull(recovered.editCheck)
+            assertEquals(3, recovered.checks)
+            assertTrue(recovered.checksStopped && recovered.blocks(draft, extras))
+            assertEquals(data, restart(data))
+            assertEquals(1, engine.requestHistory.size)
+        }
+    }
+
     @Test fun roundFiveSiteImagesWithoutNumbersCanOnlyLocateIndependentReplyText() {
         val target = Target(Operation.Reply, 1, topic)
         val draft = Draft(target, "none", "山路上的新照片", files = 1)
