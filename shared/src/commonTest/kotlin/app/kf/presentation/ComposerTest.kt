@@ -23,7 +23,10 @@ class ComposerTest {
     @Test fun roundSixKeepNumberedImmediate() = keepPhotos(success = false, hint = false, numbered = true)
     @Test fun roundSixKeepUnnumberedImmediate() = keepPhotos(success = true, hint = false, immediate = true)
 
-    private fun keepPhotos(success: Boolean, hint: Boolean, numbered: Boolean = false, immediate: Boolean = numbered) = runTest {
+    @Test fun roundSixKeepUnusableMetaStillChecksOnlyOriginal() = keepPhotos(success = false, hint = true, opaque = true)
+
+    private fun keepPhotos(success: Boolean, hint: Boolean, numbered: Boolean = false, immediate: Boolean = numbered,
+                           opaque: Boolean = false) = runTest {
         val topic = TopicRef(2, "abc")
         val target = Target(Operation.Edit, 1, topic, MemberRef(71), PostId.Reply(33), 2)
         val row = imageEditExample.substringAfter("<div class=katt_list>").substringBefore("</div></div>") + "</div>"
@@ -54,7 +57,7 @@ class ComposerTest {
                     assertEquals(listOf("0"), fields("downrvrc[$id]"))
                     assertEquals(listOf(""), fields("attdesc[$id]"))
                 }
-                respond(receipt)
+                respond(if (opaque) "<meta http-equiv=refresh content='0;url=read.php?tid=2&amp;page=unknown'>" else receipt)
             }
             req.url.encodedPath == "/post.php" -> { calls += "form"; respond(form) }
             else -> {
