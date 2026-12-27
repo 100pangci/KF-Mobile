@@ -57,6 +57,17 @@ class AccountDeviceTest {
         assertContentEquals(ticket, files.readSession())
         assertEquals(listOf(topic), reader.favorites.value)
         assertSame(reader, assertIs<AppState.Active>(model.state.value).reader)
+        val saved = AccountRecords(files, files.accountSlot(71)).read().readLimits
+        assertTrue(saved.challenge && saved.until > 0)
+        val next = assertIs<AppState.Active>(recreate()).reader
+        next.library.awaitWrites()
+        assertEquals(saved, next.library.data.value.readLimits)
+        assertContentEquals(ticket, files.readSession())
+        model.logout()
+        val fresh = signIn()
+        fresh.library.awaitWrites()
+        assertFalse(fresh.library.data.value.readLimits.challenge)
+        assertEquals(saved.until, fresh.library.data.value.readLimits.until)
     }
 
     @Test fun separateCacheActionsRetainQueuedPreferencesAndAccountRecords() = scenario {

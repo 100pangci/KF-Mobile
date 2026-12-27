@@ -118,6 +118,7 @@ dependencies {
     implementation(libs.coroutines.core)
     implementation(libs.json)
     implementation(libs.ktor.core)
+    implementation(libs.okio)
     implementation(libs.ktor.okhttp)
     implementation(libs.ktor.mock)
     implementation(libs.ksoup)

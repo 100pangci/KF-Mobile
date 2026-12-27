@@ -20,12 +20,12 @@ internal fun ConfirmLocalAction(
     action: LocalAction, slot: String?, active: Boolean, dismiss: () -> Unit, confirm: () -> Unit,
 ) {
     val explanation = when (action) {
-        LocalAction.Cache -> "将清除页面和图片缓存，返回首页重新加载。保留登录、收藏、历史、草稿、待核对操作、阅读进度、版块和设置。续读时需要联网。"
+        LocalAction.Cache -> "将清除页面和图片缓存，返回首页重新加载。保留登录、收藏、历史、草稿、操作记录、阅读进度、版块和设置。续读时需要联网。"
         LocalAction.Logout -> if (slot == null) "未能确认账号身份。退出会清除本次会话、缓存、临时收藏、历史、进度、版块和图片偏好，无法恢复。设备外观保留。"
-            else "将清除会话和缓存。${slot.accountLabel()} 的收藏、历史、草稿、待核对操作、进度、版块和图片偏好会加密保留，再次登录相同账号后可用。设备外观保留。"
+            else "将清除会话和缓存。${slot.accountLabel()} 的收藏、历史、草稿、操作记录、进度、版块和图片偏好会加密保留，再次登录相同账号后可用。设备外观保留。"
         LocalAction.Delete -> if (slot == null) "永久删除已隔离的旧版数据，包括未迁移的收藏。此操作无法撤销。"
             else (if (active) "将退出登录并清除缓存。" else "") +
-                "永久删除${slot.accountLabel()} 的收藏副本、尚未合并的旧版收藏、历史、草稿、待核对操作、进度、固定和最近访问的版块及账号偏好。论坛收藏和设备外观会保留。此操作无法撤销。"
+                "永久删除${slot.accountLabel()} 的收藏副本、尚未合并的旧版收藏、历史、草稿、操作记录、进度、固定和最近访问的版块及账号偏好。论坛收藏和设备外观会保留。此操作无法撤销。"
     }
     val destructive = action == LocalAction.Delete
     AlertDialog(onDismissRequest = dismiss, title = { Text("${action.label}？") },

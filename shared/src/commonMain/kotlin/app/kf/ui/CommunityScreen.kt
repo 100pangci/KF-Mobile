@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
@@ -24,13 +25,23 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.domain.*
 import app.kf.domain.Target
+import app.kf.data.Attempt
+import app.kf.data.claimBlocked
+import app.kf.data.checkingReward
+import app.kf.data.ResultState
+import app.kf.data.operations
+import app.kf.data.resultLabel
+import kotlin.time.Instant
 import app.kf.presentation.*
+import app.kf.site.pastedTopic
 import kotlinx.coroutines.flow.collectLatest
 
 @Composable
 internal fun AccountScreen(reader: Reader, settings: () -> Unit) {
     val viewer = reader.viewer
     val data by reader.library.data.collectAsStateWithLifecycle()
+    var records by remember { mutableStateOf(false) }
+    if (records) OperationHistory(reader, data.operations) { records = false }
     val list = rememberLazyListState()
     ScrollToTopOnReselect(list)
     val colors = MaterialTheme.colorScheme
@@ -65,12 +76,8 @@ internal fun AccountScreen(reader: Reader, settings: () -> Unit) {
                 Shortcut(Symbol.Settings, "设置", settings)
             }
         }
-        if (data.attempts.isNotEmpty()) {
-            item { SectionTitle("最近未完成的操作") }
-            items(data.attempts, key = { it.id }) { attempt ->
-                MenuRow(attempt.target.operation.label, if (attempt.paid) "已付款，点此加载正文" else "结果暂时不明，已防止重复提交",
-                    icon = Symbol.Warning) { reader.composer.recover(attempt) }
-            }
+        item {
+            MenuRow("操作记录", "查看结果与历史归档", icon = Symbol.History) { records = true }
         }
         val groups = listOf("论坛" to listOf(Section.Shared to Symbol.Share,
             Section.Rank to Symbol.Trophy, Section.Help to Symbol.Help),
@@ -86,6 +93,52 @@ internal fun AccountScreen(reader: Reader, settings: () -> Unit) {
         item { MenuRow("站内资料与偏好", "签名、头像、每页数量与账户信息", viewer != null, Symbol.User) { reader.composer.open(Target(Operation.Profile)) } }
         item { MenuRow("屏蔽列表", enabled = viewer != null, icon = Symbol.Ban) { reader.composer.open(Target(Operation.Block)) } }
     }
+}
+
+private fun Attempt.description(): String = listOfNotNull(target.topic?.let { "主题 ${it.id}" }
+    ?: target.board?.let { "版块 $it" }, target.floor?.let { if (it == 0) "首楼" else "第 $it 楼" },
+    target.item?.let { "项目 $it" }, createdAt?.let { Instant.fromEpochMilliseconds(it).toString().take(16).replace('T', ' ') + " UTC" }
+        ?: "旧版记录，时间未知").joinToString(" · ")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OperationHistory(reader: Reader, rows: List<Attempt>, dismiss: () -> Unit) {
+    var detail by remember { mutableStateOf<String?>(null) }
+    val selected = rows.firstOrNull { it.id == detail }
+    val ordered = remember(rows) { rows.sortedByDescending { it.createdAt ?: 0 } }
+    val counts = remember(rows) { rows.groupingBy { it.resultLabel }.eachCount() }
+    val unfiled = rows.filter { !it.archived && it.state != ResultState.Prepared }
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(.85f), contentPadding = PaddingValues(bottom = 20.dp)) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("操作记录 · ${rows.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    if (unfiled.isNotEmpty()) TextButton({ reader.library.archive(unfiled) }) { Text("全部归档") }
+                }
+                Text(if (rows.isEmpty()) "暂无操作记录" else counts.entries.joinToString("　") { "${it.key} ${it.value}" },
+                    Modifier.padding(horizontal = 20.dp, vertical = 10.dp), style = MaterialTheme.typography.bodyMedium)
+                Text("归档保留创作和防重保护，不会重新提交。", Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            items(ordered, key = { it.id }) { row ->
+                HorizontalDivider()
+                MenuRow(row.target.operation.label + " · " + row.resultLabel, row.description() + if (row.archived) " · 已归档" else "") { detail = row.id }
+            }
+        }
+    }
+    if (selected != null) AlertDialog(onDismissRequest = { detail = null }, title = { Text(selected.target.operation.label) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(selected.description())
+            Text(selected.resultLabel, style = MaterialTheme.typography.titleMedium)
+            if (selected.reason.isNotEmpty()) Text(selected.reason)
+            if (selected.superseded && selected.target.operation == Operation.Move) Text("已确认同一主题随后移到其他分类，旧记录不再阻止移回。")
+            else if (selected.superseded) Text("同一楼层已有确认的后续编辑，旧版本不再阻止回改。")
+            else if (selected.state == ResultState.Unverifiable) Text("无法确认当时是否执行。归档不会解除重复操作保护。")
+            if (selected.state == ResultState.Refresh) Text("已保留付款记录，不会再次付款。")
+            val draft = selected.creation
+            if (draft != null) SelectionContainer { Text(listOf(draft.title, draft.body).filter { it.isNotBlank() }.joinToString("\n")) }
+        } }, confirmButton = { TextButton({ detail = null }) { Text("关闭") } },
+        dismissButton = { if (!selected.archived) TextButton({ reader.library.archive(listOf(selected)); detail = null }) { Text("归档") } })
 }
 
 @Composable
@@ -294,10 +347,25 @@ internal fun CommunityScreen(reader: Reader, frame: CommunityFrame) {
                                 itemVerticalAlignment = Alignment.CenterVertically) {
                                 if (entry.priceLabel != null) Text("标价 · ${entry.priceLabel}", Modifier.weight(1f),
                                     color = MaterialTheme.colorScheme.warning, style = MaterialTheme.typography.labelLarge)
-                                for (target in entry.actions) OutlinedButton({ reader.composer.open(target) }, enabled = reader.viewer != null,
-                                    shape = MaterialTheme.shapes.medium) {
-                                    if (target.operation == Operation.Smelt) Glyph(Symbol.Warning, size = 16, tint = MaterialTheme.colorScheme.warning)
-                                    Text(target.operation.label, Modifier.padding(horizontal = 3.dp))
+                                for (target in entry.actions) {
+                                    if (target.operation == Operation.Claim) {
+                                        val records by reader.library.data.collectAsStateWithLifecycle()
+                                        if (records.claimBlocked(target)) {
+                                            val same = target.rewardPeriod != null && records.operations.any { it.target == target &&
+                                                it.state !in setOf(ResultState.Rejected, ResultState.NotSent) }
+                                            Text(when {
+                                                records.checkingReward -> "正在核验今日奖励"
+                                                same -> "本周期已有领取记录"
+                                                else -> "已有领取记录，尚未确认新周期"
+                                            }, style = MaterialTheme.typography.bodyMedium)
+                                            continue
+                                        }
+                                    }
+                                    OutlinedButton({ reader.composer.open(target) }, enabled = reader.viewer != null,
+                                        shape = MaterialTheme.shapes.medium) {
+                                        if (target.operation == Operation.Smelt) Glyph(Symbol.Warning, size = 16, tint = MaterialTheme.colorScheme.warning)
+                                        Text(target.operation.label, Modifier.padding(horizontal = 3.dp))
+                                    }
                                 }
                             }
                         }
@@ -450,19 +518,45 @@ private fun SearchBox(reader: Reader, frame: CommunityFrame, state: CommunitySta
     var forum by remember { mutableStateOf(frame.forum) }
     var author by remember { mutableStateOf(frame.author) }
     val data by reader.library.data.collectAsStateWithLifecycle()
-    val valid = value.isNotBlank() || if (forum) author.isNotBlank() else frame.route.member != null
+    val link = forum && (value.contains("://") || value.trimStart().startsWith("//"))
+    val target = remember(value, link) { if (link) value.pastedTopic() else null }
+    val valid = when {
+        link -> target != null
+        forum -> value.isNotBlank() || author.isNotBlank()
+        else -> value.isNotBlank() || frame.route.member != null
+    }
     fun submit() {
-        if (!valid || state.loading) return
+        if (!valid || state.loading || reader.navigation.value.topic != null || reader.navigation.value.panel !== frame) return
         focus.clearFocus()
-        if (forum) reader.searchForum(ForumQuery(value.trim(), author.trim(), frame.route.id)) else frame.search()
+        when {
+            target != null -> reader.open(Topic(target, "主题 ${target.id}"))
+            forum -> reader.searchForum(ForumQuery(value.trim(), author.trim(), frame.route.id))
+            else -> frame.search()
+        }
     }
     Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp)) {
         if (reader.viewer != null && frame.route.member == null) Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             TabLabel(if (frame.route.id == null) "论坛" else "版内", forum) { if (!forum) { forum = true; frame.switchSearch(true) } }
             TabLabel("本机", !forum) { if (forum) { forum = false; frame.switchSearch(false) } }
         }
-        SearchField(value, if (forum) "标题关键词" else if (frame.route.member == null) "搜索本机内容" else "筛选该作者的缓存主题", "清空关键词",
-            { value = it.take(120); frame.keyword = value }, Modifier.fillMaxWidth(), ::submit)
+        val hint = when {
+            forum -> "标题关键词或站内主题链接"
+            frame.route.member == null -> "搜索本机内容"
+            else -> "筛选该作者的缓存主题"
+        }
+        SearchField(value, hint, "清空关键词", {
+            // Preserve overlong links as invalid, never open a truncated prefix.
+            value = if (it.contains("://")) it.trim().take(257) else it.take(120)
+            frame.keyword = value
+        }, Modifier.fillMaxWidth(), ::submit)
+        if (link) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(target?.let { "主题 ${it.id}" } ?: "请粘贴包含 tid 和 sf 的绯月主题首页链接", Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium)
+                Button(::submit, enabled = !state.loading && valid) { Text("打开主题") }
+            }
+            return@Column
+        }
         if (forum) SearchField(author, "作者用户名（可选）", "清空用户名", { author = it.take(100); frame.author = author },
             Modifier.padding(top = 8.dp).fillMaxWidth(), ::submit)
         else Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

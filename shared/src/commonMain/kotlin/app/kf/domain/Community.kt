@@ -38,6 +38,10 @@ internal class CommunityPage(
     val trackingHead: Boolean = false,
     val searchNext: SearchCursor? = null,
     val content: List<Block> = emptyList(),
+    val allocation: Map<String, String>? = null,
+    val categoryPage: Long? = null,
+    val categoryChoices: Map<Long, String> = emptyMap(),
+    val claimedToday: Boolean = false,
 )
 
 /** Opaque, non-serializable. Only the issuing session can resolve this pagination handle. */

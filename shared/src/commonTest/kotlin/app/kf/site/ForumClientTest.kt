@@ -16,6 +16,21 @@ import kotlin.test.*
 import kotlin.time.TimeSource
 
 class ForumClientTest {
+    @Test fun successfulLoginPagesWithRetryAfterStopBeforeTheNextExchange() = runTest {
+        for (stop in 1..2) {
+            var requests = 0
+            val engine = MockEngine { req ->
+                val html = if (req.method == HttpMethod.Get) Samples.Login else
+                    "<meta http-equiv=refresh content='0;url=index.php'><a href='index.php'>跳转</a>"
+                respond(html, headers = if (++requests == stop) headersOf(HttpHeaders.RetryAfter, "60") else Headers.Empty)
+            }
+            client(engine).use { api ->
+                assertEquals(Problem.Busy, assertFailsWith<ForumFailure> { api.login("例", "示例") }.problem)
+                assertEquals(stop, requests)
+            }
+        }
+    }
+
     private fun client(engine: MockEngine) = ForumClient(Session(), {}, HttpClient(engine) { followRedirects = false })
 
     @Test fun loginRequiresAuthenticatedHomeAndSubmitsOnlyOnce() = runTest {

@@ -39,6 +39,11 @@ internal val editExample = newExample.replace("value=new", "value=modify").repla
     .replace("</textarea>", "山顶原来的文字</textarea>").replace("value=2>摄影", "selected value=2>摄影")
     .replace("</form>", "<input type=hidden name=pid value=33><input type=hidden name=article value=2></form>")
 
+internal val imageEditExample = editExample.replace("</textarea>", " [attachment=6]</textarea>")
+    .replace("</form>", """<div class=katt_list><div class=katt_row>
+        <input type=checkbox checked name='keep[]' value=6><input type=hidden name='downrvrc[6]' value=0>
+        <input type=hidden name='attdesc[6]' value=''></div></div></form>""")
+
 internal val buyExample = viewerMenu + """<h1 class=k_head_title>示例游记</h1><div class=k_flr id=pidtpc>
     <div class=k_flr_no data-no=0></div><div class=k_flr_body>可读段落<fieldset><legend>此帖售价 10 KFB
     <select><option>不显示购买名单</option></select><input type=button value='愿意购买,支付KFB'
@@ -46,6 +51,45 @@ internal val buyExample = viewerMenu + """<h1 class=k_head_title>示例游记</h
     <b>购买后可见本内容</b>受限段落</fieldset></div></div>"""
 
 class WritingTest {
+    @Test fun roundFiveSitePhotoEditPreservesTheOriginalBlankTitleOnTheWire() = runTest {
+        val edit = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
+        fun prepare(title: String) = WriteForms.prepare(edit,
+            imageEditExample.replace("<input name=atc_title>", "<input name=atc_title value='$title'>"), 71)
+        val extras = Extras(listOf(Upload("png", byteArrayOf(1))))
+        for ((original, title) in listOf(" " to " ", "" to "", "原题" to "", " " to "新标题")) {
+            val form = prepare(original)
+            assertEquals(original, form.defaults.draft.title)
+            val draft = form.defaults.draft.copy(title = title, body = "新文字和原图 [attachment=6]", files = 1)
+            val sent = form.replaceWith(prepare(original)).consume(draft, extras).body!!.toByteArray().decodeToString()
+            val field = sent.split("Content-Disposition:").single { "name=atc_title" in it || "name=\"atc_title\"" in it }
+            assertEquals(title, field.substringAfter("\r\n\r\n").substringBefore("\r\n"))
+            assertContains(sent, "新文字和原图 [attachment=6] [upload=1]")
+        }
+        assertFailsWith<ForumFailure> { prepare(" ").replaceWith(prepare("")) }
+    }
+
+    @Test fun roundFiveSiteEditPreservesOnlyTheMatchingFreeAttachmentFields() = runTest {
+        val edit = Target(Operation.Edit, 1, TopicRef(2, "abc"), MemberRef(71), PostId.Reply(33), 2)
+        fun prepare(html: String = imageEditExample) = WriteForms.prepare(edit, html, 71)
+        val form = prepare()
+        assertEquals(listOf(6L), form.defaults.draft.originals)
+        assertEquals(setOf(6L), form.defaults.removable)
+        val draft = form.defaults.draft.copy(body = "山路上的新照片 [attachment=6]", files = 1)
+        val extras = Extras(listOf(Upload("png", byteArrayOf(1))))
+        val sent = form.consume(draft, extras).body!!.toByteArray().decodeToString()
+        for (item in listOf("keep[]", "downrvrc[6]", "attdesc[6]", "[attachment=6]", "[upload=1]", "attachment_1")) {
+            assertEquals(2, sent.split(item).size, item)
+        }
+        val removed = prepare().consume(draft.copy(removed = setOf(6)), extras).body!!.toByteArray().decodeToString()
+        for (item in listOf("keep[]", "downrvrc[6]", "attdesc[6]", "[attachment=6]")) assertFalse(item in removed)
+        for (bad in listOf(imageEditExample.replace("downrvrc[6]", "downrvrc[9]"), imageEditExample.replace("attdesc[6]", "unexpected[6]"),
+            imageEditExample.replace("downrvrc[6]' value=0", "downrvrc[6]' value=9"), imageEditExample.replace("checked", "disabled"),
+            imageEditExample.replace("</form>", "<input type=hidden name='attdesc[6]' value=''></form>"))) {
+            assertFailsWith<ForumFailure> { prepare(bad) }
+        }
+        assertFailsWith<ForumFailure> { prepare().consume(draft.copy(body = "山路上的新照片 [attachment=7]"), extras) }
+    }
+
     private val topic = TopicRef(2, "abc")
     private val buy = Target(Operation.Buy, topic = topic, post = PostId.Original, floor = 0)
     private val create = Target(Operation.New, board = 1)
@@ -252,6 +296,7 @@ class WritingTest {
                 if (redirect != receiptTag) {
                     assertEquals(3, engine.requestHistory.size)
                     assertNull(prepared.replyCheck)
+                    if (redirect == other + receiptTag) assertNull(prepared.independentCheck)
                 }
                 assertEquals(1, engine.requestHistory.count { it.method == HttpMethod.Post })
             }
@@ -312,7 +357,8 @@ class WritingTest {
             val draft = form.defaults.draft.copy(title = "示例", body = "测试", saveCopy = true)
             assertEquals(Receipt.Unknown, api.submit(form, draft, Extras()))
             assertFailsWith<ForumFailure> { api.submit(form, draft, Extras()) }
-            assertEquals(listOf("write", "sendbox", null, "sendbox"), engine.requestHistory.map { it.url.parameters["action"] })
+            assertTrue(api.automaticPaused)
+            assertEquals(listOf("write", "sendbox", null), engine.requestHistory.map { it.url.parameters["action"] })
             assertEquals(2, engine.requestHistory.count { it.url.parameters["action"] != "sendbox" })
             val sent = engine.requestHistory.single { it.method == HttpMethod.Post }
             assertEquals("1", parseQueryString((sent.body as FormDataContent).bytes().decodeToString())["ifsave"])

@@ -19,6 +19,7 @@ import app.kf.domain.CommunityPage
 import app.kf.domain.ForumQuery
 import app.kf.domain.PostId
 import app.kf.site.ForumClient
+import app.kf.site.Signal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,6 +51,8 @@ internal class Reader(
     private val expired: () -> Unit,
 ) {
     val viewer get() = client?.viewer
+    internal val trace get() = client?.trace
+    fun enableTrace() = trace?.start(scope)
     val home = PageLoader<Home>(scope, repository, expired) { it as Home }
     val listing = PageLoader<Threads>(scope, repository, expired) { it as Threads }
     val reading = PageLoader<Reading>(scope, repository, expired) { it as Reading }
@@ -61,7 +64,9 @@ internal class Reader(
     val notice = warning.asStateFlow()
     val library = Library(scope, records, ::warn)
     val favoriteSync = FavoriteSync(scope, library, client, expired, ::warn)
-    val composer = Composer(scope, library, repository, client, expired, ::warn) { target, verified, page, mailbox ->
+    // A search or community panel can remain underneath the visible topic for Back.
+    private fun readingSession() = journey.session?.takeIf { route.value.topic?.ref?.id == it.destination.topic.ref.id }
+    val composer = Composer(scope, library, repository, client, expired, ::warn, favoriteSync::moved, ::readingSession) { target, verified, page, mailbox ->
         val current = route.value
         val profile = target.operation == Operation.Profile
         if (target.operation.post || profile) home.invalidate()
@@ -72,9 +77,15 @@ internal class Reader(
             listing.pause()
             home.pause()
             current.panel?.cancel()
+            trace?.record(Signal.Locate)
             journey.startAt(topic, key, verified.post, page)
+            if (page != null) trace?.record(if (reading.state.value.pages.any { it.data === page }) Signal.Applied else Signal.Ignored)
         } else if (current.topic != null && (current.topic.ref.id == target.topic?.id || profile)) {
-            if (page != null) reading.accept(page) else if (target.operation != Operation.Buy) reading.invalidate()
+            if (page != null) {
+                trace?.record(Signal.Refresh)
+                val applied = reading.accept(page)
+                trace?.record(if (applied) Signal.Applied else Signal.Ignored)
+            } else if (target.operation != Operation.Buy) reading.invalidate()
         }
         if (target.operation == Operation.Mail || target.operation == Operation.DeleteMail) {
             val affected = if (target.operation == Operation.Mail) setOf(Section.Outbox, Section.Tracking) else setOf(target.box)
@@ -86,7 +97,9 @@ internal class Reader(
                     if (frame === current.panel) frame.load()
                 }
             }
-        } else if (target.operation in setOf(Operation.Move, Operation.Folder, Operation.Favorite, Operation.Unfavorite)) {
+        } else if (target.operation == Operation.Claim || target.operation == Operation.Equip) {
+            current.panel?.activityCompleted(target)
+        } else if (target.operation in setOf(Operation.Folder, Operation.Favorite, Operation.Unfavorite)) {
             favoriteSync.refresh()
         } else if (current.panel?.route?.section in setOf(Section.Member, Section.Banned)) {
             current.panel?.load()
@@ -128,6 +141,21 @@ internal class Reader(
     fun forgetSearches() { library.clearSearches(); savedResults.value = null }
     val journey = ReadingJourney(scope, repository, reading, library, expired, ::warn) { topic ->
         route.value = route.value.copy(topic = topic, step = ++sequence)
+    }
+
+    private val recovery = client?.takeIf { it.viewer != null }?.let { api ->
+        OperationRecovery(scope, library, api, repository, {
+            home.state.value.busy || reading.state.value.busy || listing.state.value.busy ||
+                favoriteSync.state.value.busy || composer.state.value?.let { it.sending || it.loading } == true ||
+                route.value.panel?.state?.value?.loading == true
+        }, expired, composer::replyResolved, favoriteSync::moved, onDailyReward = { page ->
+            route.value.panel?.showDailyReward(page)
+        }) { page ->
+            trace?.record(Signal.Refresh)
+            val applied = reading.state.value.pages.any { it.key.cacheKey == page.source?.cacheKey } &&
+                !reading.state.value.busy && reading.accept(page)
+            trace?.record(if (applied) Signal.Applied else Signal.Ignored)
+        }
     }
 
     init {
@@ -331,6 +359,7 @@ internal class Reader(
     }
 
     fun recoverOfflinePages() {
+        recovery?.connected()
         reading.recoverOffline()
         listing.recoverOffline()
         home.recoverOffline()
@@ -338,7 +367,13 @@ internal class Reader(
     fun dismiss() { warning.value = null }
     fun warn(problem: Problem) { warning.value = problem }
     fun toggle(topic: Topic) = favoriteSync.change(listOf(topic), topic.ref.id !in library.data.value.confirmedBookmarks)
-    fun retryBookmarks() = library.reload()
+    fun retryBookmarks() {
+        library.reload()
+        scope.launch {
+            library.awaitWrites()
+            if (library.problem.value == null) recovery?.storageRestored()
+        }
+    }
     fun imageKey(address: String) = "$imageNamespace:$address"
 
     fun refreshEntry(topic: Topic) {

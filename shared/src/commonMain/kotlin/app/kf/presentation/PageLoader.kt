@@ -172,7 +172,7 @@ internal class PageLoader<T : ForumPage>(
             val opposite = if (backwards) pages.last() else pages.first()
             if (distance(target.page) > distance(opposite.number)) return
         }
-        extend(target)
+        extend(target, prefetch = true)
     }
 
     /** A user-requested boundary check stops after these two pages, or at the first error. */
@@ -185,8 +185,8 @@ internal class PageLoader<T : ForumPage>(
         }
     }
 
-    private fun extend(target: PageKey?) {
-        if (target != null && target.page !in failures) request(target)
+    private fun extend(target: PageKey?, prefetch: Boolean = false) {
+        if (target != null && target.page !in failures) request(target, prefetch = prefetch)
     }
 
     private fun cancel(number: Int) { requests.remove(number)?.job?.cancel() }
@@ -249,7 +249,7 @@ internal class PageLoader<T : ForumPage>(
         publish()
     }
 
-    private fun request(key: PageKey, force: Boolean = false, onSuccess: (() -> Unit)? = null) {
+    private fun request(key: PageKey, force: Boolean = false, prefetch: Boolean = false, onSuccess: (() -> Unit)? = null) {
         val number = key.page
         if (!active || number in requests) return
         val includeCached = number !in loadedRange()
@@ -259,7 +259,7 @@ internal class PageLoader<T : ForumPage>(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val token = coroutineContext.job
             try {
-                repository.snapshots(key, force, includeCached).collect { snapshot ->
+                repository.snapshots(key, force, includeCached, prefetch).collect { snapshot ->
                     if (requests[number]?.job === token) replace(LoadedPage(key, decode(snapshot.page), snapshot.savedAt))
                 }
             } catch (e: Exception) {

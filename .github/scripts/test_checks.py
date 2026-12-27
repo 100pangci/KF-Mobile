@@ -1,6 +1,8 @@
 """Offline cases for the two Android job checks, using only synthetic inputs."""
 import contextlib
 import io
+import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,6 +13,16 @@ import test_summary
 
 
 class CheckTests(unittest.TestCase):
+    def test_only_a_unique_system_anr_can_receive_wait_in_upgrade_smoke(self):
+        with patch.dict(os.environ, ANDROID_HOME='synthetic'), patch.object(sys, 'path', [str(Path(__file__).resolve().parents[2] / 'tools')] + sys.path):
+            from release_check import system_anr
+        system = 'mCurrentFocus=Window{7eda2c1 u0 Application Not Responding: com.android.systemui}'
+        app = system.replace('com.android.systemui', 'app.kf.mobile')
+        self.assertTrue(system_anr('ignored\n  ' + system))
+        for invalid in (app, system + '\n' + app, system.replace('u0', 'u1'), system[:-1],
+                        system.replace('systemui', 'systemui.other'), 'unknown'):
+            self.assertFalse(system_anr(invalid))
+
     def test_application_anr_fails_without_exposing_event_details(self):
         with patch('check_emulator.subprocess.run') as run, contextlib.redirect_stdout(io.StringIO()) as output:
             run.return_value.stdout = ('--------- beginning of events\n'

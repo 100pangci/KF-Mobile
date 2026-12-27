@@ -76,6 +76,17 @@ internal fun Url.topicRef(): TopicRef? {
 
 internal val locatorPattern = Regex("[a-zA-Z0-9_-]{1,64}")
 
+/** Only a complete first-page link can replace a title search. Never drop a page or floor. */
+internal fun String.pastedTopic(): TopicRef? {
+    if (length > 256) return null
+    val link = trim()
+    if (!link.startsWith("${ROOT}read.php?", ignoreCase = true)) return null
+    val fields = link.substringAfter('?').split('&')
+    if (fields.size != 2 || fields.any { !it.startsWith("tid=") && !it.startsWith("sf=") } ||
+        link.any { it == '%' || it == '#' }) return null
+    return link.route("read.php")?.takeIf { it.only("tid", "sf") }?.topicRef()
+}
+
 internal fun Url.only(vararg names: String) = fragment.isEmpty() && parameters.names().all {
     it in names && parameters.getAll(it)?.size == 1
 }

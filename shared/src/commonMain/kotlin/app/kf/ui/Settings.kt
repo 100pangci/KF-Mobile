@@ -80,6 +80,7 @@ internal fun SettingsScreen(model: ForumModel, reader: Reader, supportsDynamic: 
     val colors = MaterialTheme.colorScheme
     var images by remember { mutableStateOf(false) }
     var reset by remember { mutableStateOf(false) }
+    var diagnostics by remember(reader) { mutableStateOf(false) }
     val policy by reader.library.imagePolicy.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp)) {
         TypeControls(save)
@@ -123,10 +124,12 @@ internal fun SettingsScreen(model: ForumModel, reader: Reader, supportsDynamic: 
                 Glyph(Symbol.Next, size = 18)
             }
         }
+        if (reader.trace != null) TextButton({ diagnostics = true }, Modifier.fillMaxWidth()) { Text("回执诊断") }
         Section("本机缓存")
         CacheControls(model, reader)
         OutlinedButton({ reset = true }, Modifier.fillMaxWidth().padding(vertical = 20.dp)) { Text("恢复默认设置") }
     }
+    if (diagnostics) ReceiptSummary(reader) { diagnostics = false }
     if (images) ImageSettings(reader) { images = false }
     if (reset) AlertDialog(onDismissRequest = { reset = false }, title = { Text("恢复默认设置？") },
         text = { Text("设备恢复跟随系统、绯月配色、16 sp 字号和 26 sp 行高。当前账号改为按需加载图片，自动显示站内表情。历史记录开关保持不变。") },
@@ -136,6 +139,28 @@ internal fun SettingsScreen(model: ForumModel, reader: Reader, supportsDynamic: 
             save(Appearance())
             reader.library.setImages(ImagePolicy.OnDemand)
         }) { Text("确认恢复") } })
+}
+
+@Composable
+private fun ReceiptSummary(reader: Reader, dismiss: () -> Unit) {
+    val trace = reader.trace ?: return
+    var summary by remember(trace) { mutableStateOf(trace.summary()) }
+    // Only while the local dialog is visible. No polling of the forum or the account store.
+    LaunchedEffect(trace, summary != null) {
+        while (summary != null) {
+            kotlinx.coroutines.delay(1_000)
+            summary = trace.summary()
+        }
+    }
+    AlertDialog(onDismissRequest = dismiss, title = { Text("回执诊断") }, text = {
+        Text(summary ?: "仅在本机内存中记录请求类别、相对耗时和核验步骤。20 分钟后自动清除，最多保留 192 项。关闭此窗口后继续记录，切换账号或退出应用进程后清除。",
+            Modifier.verticalScroll(rememberScrollState()), style = MaterialTheme.typography.bodySmall)
+    }, dismissButton = { TextButton(dismiss) { Text("关闭") } }, confirmButton = {
+        TextButton({
+            if (summary == null) reader.enableTrace() else trace.clear()
+            summary = trace.summary()
+        }) { Text(if (summary == null) "开启诊断" else "停止并清除") }
+    })
 }
 
 internal fun Long.byteSize(): String {
@@ -187,8 +212,8 @@ private fun CacheControls(model: ForumModel, reader: Reader) {
     target?.let { choice ->
         val pages = choice == CacheTarget.Pages
         AlertDialog(onDismissRequest = { target = null }, title = { Text(if (pages) "清理页面缓存？" else "清理图片缓存？") },
-            text = { Text(if (pages) "将删除离线页面并返回首页重新加载。保留图片缓存、登录、收藏、历史、进度、草稿、待核对操作、版块和设置。"
-                else "将删除内存和磁盘中的图片缓存。表情可能需要重新下载。保留离线页面、登录、收藏、历史、进度、草稿、待核对操作、版块和设置。") },
+            text = { Text(if (pages) "将删除离线页面并返回首页重新加载。保留图片缓存、登录、收藏、历史、进度、草稿、操作记录、版块和设置。"
+                else "将删除内存和磁盘中的图片缓存。表情可能需要重新下载。保留离线页面、登录、收藏、历史、进度、草稿、操作记录、版块和设置。") },
             dismissButton = { TextButton({ target = null }) { Text("取消") } },
             confirmButton = { TextButton({
                 target = null

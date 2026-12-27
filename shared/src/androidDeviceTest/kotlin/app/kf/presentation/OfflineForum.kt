@@ -44,9 +44,11 @@ internal class OfflineForum : AutoCloseable {
     val resultPages = java.util.concurrent.atomic.AtomicInteger()
     val saved = java.util.concurrent.CopyOnWriteArraySet<Long>()
     val bookmarkWrites = java.util.concurrent.atomic.AtomicInteger()
+    @Volatile var delayBookmark = false
     val inventoryReads = java.util.concurrent.atomic.AtomicInteger()
     val copyChoices = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
     val purchases = java.util.concurrent.atomic.AtomicInteger()
+    val claims = java.util.concurrent.atomic.AtomicInteger()
     private fun savedPage() = buildString {
         append(app.kf.site.viewerMenu)
         append("<div class=k_fav><div class=k_fav_sub>收藏主题 ${saved.size} 篇</div><form method=post action='profile.php?action=favor&'>")
@@ -56,6 +58,12 @@ internal class OfflineForum : AutoCloseable {
     }
     val detailReads = java.util.concurrent.atomic.AtomicInteger()
     @Volatile var mailboxFixture: ((String?) -> String?)? = null
+    @Volatile var favoriteFixture: ((String?) -> String)? = null
+    @Volatile var loseFirstMove = false
+    @Volatile var growthFixture: String? = null
+    @Volatile var loseReply = false
+    @Volatile var postReceipt: String? = null
+    @Volatile var editForm: String? = null
     @Volatile var onMessage: suspend () -> Unit = {}
     var model = newModel()
         private set
@@ -63,6 +71,12 @@ internal class OfflineForum : AutoCloseable {
     private fun newModel() = ForumModel(scope, files) { session, persist ->
         val engine = MockEngine { request ->
             if (request.url.encodedPath == "/login.php") loginRequests.incrementAndGet()
+            if (community && request.url.encodedPath == "/kf_growup.php" && request.url.parameters["ok"] != null) {
+                check(request.method == HttpMethod.Get && request.url.parameters["ok"] == "3")
+                claims.incrementAndGet()
+                return@MockEngine respond("""<head><meta http-equiv=refresh content='2;url=kf_growup.php'></head>
+                    <body><center><div>提示信息<br><span style='color:red'>领取成功，请明天再来</span><br><a href='kf_growup.php'>如果您的浏览器没有自动跳转,请点击这里</a></div></center></body>""")
+            }
             if (community && request.url.encodedPath == "/job.php") {
                 check(request.url.parameters["action"] == "buytopic" && request.url.parameters["pid"] == "tpc")
                 purchases.incrementAndGet()
@@ -70,7 +84,7 @@ internal class OfflineForum : AutoCloseable {
             }
             if (request.url.encodedPath == "/kf_tidfavor.php") {
                 bookmarkWrites.incrementAndGet()
-                saved.add(request.url.parameters["tid"]!!.toLong())
+                if (!delayBookmark) saved.add(request.url.parameters["tid"]!!.toLong())
                 return@MockEngine respond("收藏成功")
             }
             if (!community && request.url.encodedPath == "/profile.php" && request.url.parameters["action"] == "favor") {
@@ -85,7 +99,15 @@ internal class OfflineForum : AutoCloseable {
                 return@MockEngine respond(savedPage())
             }
             if (community && request.url.encodedPath != "/login.php" && request.method == HttpMethod.Post) {
-                submissions.incrementAndGet()
+                val number = submissions.incrementAndGet()
+                if (loseFirstMove && request.url.encodedPath == "/profile.php" && number == 1) throw kotlinx.io.IOException("lost")
+                if (loseReply && request.url.encodedPath == "/post.php") throw kotlinx.io.IOException("lost")
+                if (request.url.encodedPath == "/post.php") postReceipt?.let { return@MockEngine respond(it) }
+                if (request.url.encodedPath == "/kf_fw_ig_mybpdt.php") {
+                    val fields = (request.body as io.ktor.client.request.forms.FormDataContent).formData
+                    check(fields["do"] == "4" && fields["id"] == "105")
+                    return@MockEngine respond("装备完毕<br>请刷新")
+                }
                 if (request.url.encodedPath == "/message.php") {
                     val fields = parseQueryString((request.body as io.ktor.client.request.forms.FormDataContent).bytes().decodeToString())
                     if (fields["action"] == "write") copyChoices += fields["ifsave"] != null
@@ -125,6 +147,13 @@ internal class OfflineForum : AutoCloseable {
                 }
                 else -> {
                     check(community)
+                    if (request.url.encodedPath == "/post.php" && request.url.parameters["action"] == "modify") {
+                        editForm?.let { return@MockEngine respond(it) }
+                    }
+                    if (request.url.encodedPath == "/profile.php" && request.url.parameters["action"] == "favor") {
+                        favoriteFixture?.let { inventoryReads.incrementAndGet(); return@MockEngine respond(it(request.url.parameters["type"])) }
+                    }
+                    if (request.url.encodedPath == "/kf_growup.php") growthFixture?.let { return@MockEngine respond(it) }
                     if (request.url.encodedPath == "/message.php") mailboxFixture?.invoke(request.url.parameters["action"])?.let {
                         return@MockEngine respond(it)
                     }

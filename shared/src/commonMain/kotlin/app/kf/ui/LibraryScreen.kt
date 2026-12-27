@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.data.AccountData
+import app.kf.data.pendingBookmark
 import app.kf.data.CachedPages
 import app.kf.data.ReadingPosition
 import app.kf.domain.Topic
@@ -160,8 +161,8 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
             TextButton(reader.favoriteSync::stop, enabled = !sync.stopping) { Text(if (sync.stopping) "正在停止…" else "停止剩余操作") }
         }
         if (sync.problem != null) Text(when {
-            sync.problem == app.kf.domain.Problem.Busy -> "论坛限频，已停止。稍后同步确认已处理的项目。"
-            sync.processed > 0 -> "已处理 ${sync.processed} 项。请先同步确认，再处理剩余项目。"
+            sync.problem == app.kf.domain.Problem.Busy -> "论坛限频，已停止。已提交的操作不会重复发送。"
+            sync.processed > 0 -> "已处理 ${sync.processed} 项，剩余项目已停止。"
             else -> "同步未完成，已保留上次的收藏。"
         }, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -223,7 +224,7 @@ internal fun LibraryScreen(reader: Reader, handleBack: @Composable (Boolean, () 
                         DropdownMenuItem({ Text(if (history) "删除这条历史" else if (confirmed) "取消收藏" else "合并到论坛") }, {
                             menu = false
                             if (history) remove = setOf(id) else reader.favoriteSync.change(listOf(topic), !confirmed)
-                        }, enabled = history || reader.viewer != null && !sync.busy)
+                        }, enabled = history || reader.viewer != null && !sync.busy && data.pendingBookmark(id, !confirmed) == null)
                     }
                 }
             }

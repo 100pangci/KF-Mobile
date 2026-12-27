@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kf.data.ImagePolicy
+import app.kf.data.ResultState
+import app.kf.data.purchaseFor
 import app.kf.domain.*
 import app.kf.domain.Target
 import app.kf.presentation.Reader
@@ -197,8 +199,19 @@ private fun PostContent(post: Post, body: PostActions, metrics: PostGeometry, by
         if (post.content.isEmpty()) Text("此楼层暂无可显示的内容", color = colors.onSurfaceVariant)
         Blocks(post.content, body, metrics)
         post.controls.price?.let { price ->
-            OutlinedButton({ body.reader.composer.open(Target(Operation.Buy, board, topic.ref, post.member, post.id, post.number, page = page)) },
-                enabled = body.reader.viewer != null) { Text("购买前核对 · $price KFB") }
+            val target = Target(Operation.Buy, board, topic.ref, post.member, post.id, post.number, page = page)
+            val records by reader.library.data.collectAsStateWithLifecycle()
+            val purchase = records.purchaseFor(target)
+            if (purchase == null) {
+                OutlinedButton({ reader.composer.open(target) }, enabled = reader.viewer != null) { Text("购买前核对 · $price KFB") }
+            } else {
+                Text(when {
+                    purchase.paid -> "已付款，正文暂未显示，不会再次扣款。"
+                    purchase.state == ResultState.Satisfied -> "本楼曾经可读，不会再次购买。"
+                    purchase.state == ResultState.Checking -> "正在加载本楼，不会重复购买。"
+                    else -> "已保留购买记录，不会重复购买。"
+                }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }

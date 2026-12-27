@@ -237,14 +237,42 @@ internal object CommunityPages {
             Regex("""收藏主题\s*([0-9]+)\s*篇""").findAll(it.text()).singleOrNull()?.groupValues?.get(1)?.toIntOrNull()
         }
         val allItems = selectedTabs.isEmpty() || selected != null && "type" !in selected.parameters
-        val complete = route.section == Favorites && route.id == null && allItems && total == rows.size &&
+        val intact = route.section == Favorites && total == rows.size &&
             root.selectFirst(".pages,.k_fav_pages") == null && root.select("table.k_fav_tbl").size == 1 &&
+            doc.selectFirst(".error,.k_error,.k_msgbox,[role=alert],.k_flr_body,.k_msg_read_body") == null &&
+            !root.invisible() && root.parents().none { it.invisible() } &&
             rows.distinctBy { it.topic?.ref?.id }.size == rows.size && root.select(rowSelector).size == rows.size &&
             root.select(rowSelector).zip(rows).all { (row, entry) ->
-                row.select("input[name]").singleOrNull { it.attr("name") == "delid[]" }?.attr("value") == entry.topic?.ref?.id?.toString()
+                row.select(titleSelector).size == 1 && !row.invisible() && row.parents().none { it.invisible() } &&
+                    row.closest("table.k_fav_tbl") != null && row.select("input[name]").singleOrNull { it.attr("name") == "delid[]" }
+                        ?.takeUnless { it.hasAttr("disabled") }?.attr("value") == entry.topic?.ref?.id?.toString()
             }
-        return CommunityPage(rows = rows, tabs = tabs(doc, route), activeCategory = active,
-            complete = complete)
+        val tabs = tabs(doc, route)
+        val links = tabs.mapNotNull { (label, tab) -> tab.id?.let { it to label } }
+        // The site places a separate destructive link beside each custom filter. It must
+        // never become a route. Only omit its known shape for an existing positive tab.
+        val anchors = root.select(".k_fav_cate a[href]").filterNot { a ->
+            if (!a.hasClass("k_fav_catedel") || a.text() != "删除" || !a.hasAttr("onclick")) return@filterNot false
+            val url = a.attr("href").route("profile.php") ?: return@filterNot false
+            url.only("action", "job", "type") && url.parameters["action"] == "favor" && url.parameters["job"] == "deltype" &&
+                links.any { it.first > 0 && it.first == url.number("type") }
+        }
+        val distinct = links.map { it.first }.distinct().size == links.size && links.map { it.second }.distinct().size == links.size &&
+            anchors.size == tabs.size && anchors.all { !it.hasAttr("onclick") && !it.hasClass("k_fav_catedel") &&
+                !it.invisible() && it.parents().none { p -> p.invisible() } && it.text().isNotBlank() }
+        val options = root.select("form select[name=type]").singleOrNull { !it.hasAttr("disabled") }
+            ?.select("option[value]")?.filterNot { it.hasAttr("disabled") }?.mapNotNull { option ->
+                val id = option.attr("value").toLongOrNull()?.takeIf { it >= 0 && it.toString() == option.attr("value") }
+                    ?: return@mapNotNull null
+                val label = option.text()
+                // R4-007/009. The forum's value=0 has neither text nor a label attribute.
+                id to if (id == 0L && label.isEmpty() && !option.hasAttr("label") && option.children().isEmpty() &&
+                    links.singleOrNull { it.first == 0L }?.second == "默认分类") "默认分类" else label
+            }.orEmpty()
+        val choices = links.toMap().takeIf { distinct && options.size == links.size && options.toMap() == it }.orEmpty()
+        val category = route.id?.takeIf { id -> intact && distinct && (selectedTabs.isEmpty() || active == id) && links.any { it.first == id } }
+        return CommunityPage(rows = rows, tabs = tabs, activeCategory = active,
+            complete = intact && route.id == null && allItems, categoryPage = category, categoryChoices = choices)
     }
 
     private fun tabs(doc: Document, route: CommunityRoute): List<Pair<String, CommunityRoute>> {

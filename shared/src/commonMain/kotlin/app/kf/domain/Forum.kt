@@ -58,7 +58,10 @@ sealed interface Block {
     @Serializable data class Fold(val title: String, val content: List<Block>, val open: Boolean = false) : Block
     @Serializable data class Notice(val message: String) : Block
     @Serializable data class TopicLink(val label: String, val target: PostLink) : Block
-    @Serializable data class Picture(val source: String, val attachmentId: Long? = null) : Block
+    @Serializable data class Picture(
+        val source: String, val attachmentId: Long? = null,
+        @kotlinx.serialization.Transient val invalidAttachmentId: Boolean = false,
+    ) : Block
     @Serializable data class Link(val label: String, val destination: String) : Block
 }
 
@@ -106,8 +109,13 @@ data class Post(
     val controls: FloorControls = FloorControls(),
     // Only fresh verification pages need the boundaries. Cached reading uses the ordinary blocks.
     @kotlinx.serialization.Transient val sales: List<Sale> = emptyList(),
+    @kotlinx.serialization.Transient val hasEditNotice: Boolean = false,
 ) {
     data class Sale(val price: Int, val start: Int, val endExclusive: Int)
+
+    // Ephemeral and excluded from equality and serialization. No back-reference to the reader.
+    internal class Visibility(val window: kotlin.uuid.Uuid, val edit: Boolean)
+    @kotlinx.serialization.Transient internal var visibility: Visibility? = null
 }
 
 @Serializable

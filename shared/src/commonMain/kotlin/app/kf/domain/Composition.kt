@@ -1,6 +1,7 @@
 package app.kf.domain
 
 import kotlinx.serialization.Serializable
+import okio.ByteString.Companion.toByteString
 
 @Serializable
 internal enum class Operation(val label: String) {
@@ -34,7 +35,7 @@ internal data class Target(
     val operation: Operation, val board: Long? = null, val topic: TopicRef? = null,
     val member: MemberRef? = null, val post: PostId? = null, val floor: Int? = null,
     val message: Long? = null, val box: Section? = null, val page: Int = 1,
-    val item: Long? = null,
+    val item: Long? = null, val rewardPeriod: RewardPeriod? = null,
 ) {
     // Locator, referrer, optional board/author and page changes must not bypass a pending action.
     val key get() = listOf(operation.name, board.takeIf { operation == Operation.New || operation == Operation.Search },
@@ -48,17 +49,53 @@ internal data class Draft(
     val category: String = "", val recipient: String = "", val saveCopy: Boolean = false,
     val pending: Boolean = false, val files: Int = 0,
     val resource: ResourceTitle? = null,
+    val originals: List<Long> = emptyList(), val removed: Set<Long> = emptySet(),
 ) {
     override fun toString() = "Draft(${target.operation})"
 }
+
+@Serializable
+internal data class FaceProof(val root: String, val used: Map<Int, String>) {
+    override fun toString() = "FaceProof"
+}
+
+/** A dated daily entitlement printed by the authenticated site, independent of the device clock. */
+@Serializable
+internal data class RewardPeriod(val owner: Long, val day: String)
 
 @Serializable
 internal data class ReplyCheck(
     val viewer: Long, val page: PageKey.Read, val last: PostId,
     val expected: PostId.Reply? = null, val requireNext: Boolean = false,
     val extensions: List<String> = emptyList(), val issued: List<Long> = emptyList(), val smileRoot: String? = null,
+    val unpagedPost: Boolean = false,
 ) {
     override fun toString() = "ReplyCheck"
+}
+
+// Keeping the original attachments does not add upload slots. An explicit deletion
+// still needs positive evidence for each retained ID; it cannot use this fallback.
+internal val Draft.keepsOriginalsOnly get() = target.operation == Operation.Edit && files == 0 &&
+    originals.isNotEmpty() && removed.isEmpty()
+
+@Serializable
+internal data class EditCheck(
+    val extensions: List<String>, val issued: List<Long> = emptyList(), val receipt: Boolean = false,
+    // A receipt may arrive before the edited page. Older partial records do not imply a new lookup.
+    val awaitingBody: Boolean = false,
+) {
+    fun validFor(draft: Draft) = (draft.files in 1..5 || draft.keepsOriginalsOnly) && extensions.size == draft.files &&
+        draft.originals.all { it > 0 } && draft.originals.distinct().size == draft.originals.size &&
+        draft.originals.containsAll(draft.removed) &&
+        (!awaitingBody || receipt) &&
+        extensions.all { it in setOf("png", "jpg", "jpeg", "gif", "torrent") } &&
+        (issued.isEmpty() || issued.size == draft.files && issued.distinct().size == issued.size &&
+            issued.all { it > 0 && it !in draft.originals })
+}
+
+@Serializable
+internal data class MailCheck(val viewer: Long, val previous: List<Long>, val complete: Boolean) {
+    override fun toString() = "MailCheck"
 }
 
 @Serializable
@@ -80,7 +117,9 @@ internal data class ResourceTitle(
 internal fun String.forumLength() = fold(0) { n, c -> n + if (c.code > 255) 3 else 1 }
 
 internal fun Draft.submittedBody() = buildString {
-    append(body)
+    append(if (target.operation != Operation.Edit || removed.isEmpty()) body else originalTag.replace(body) {
+        if (it.groupValues[1].toLongOrNull() in removed) "" else it.value
+    })
     for (n in 1..files.coerceIn(0, 5)) if (!body.contains("[upload=$n]", ignoreCase = true)) append(" [upload=$n] ")
 }
 
@@ -97,21 +136,30 @@ internal fun Draft.postError(defaults: EditorDefaults): String? {
     if (sales.any { it.groupValues[1].toIntOrNull() !in 1..maxPrice }) return "出售金额须在 1 至 $maxPrice KFB 之间"
     if (sales.size != saleEnd.findAll(body).count()) return "请检查出售内容的起止标签"
     if (fileTag.findAll(body).any { it.groupValues[1].toIntOrNull() !in 1..files }) return "正文引用了未选择的附件"
+    if (target.operation == Operation.Edit) for (tag in originalTag.findAll(body)) {
+        val id = tag.groupValues[1].toLongOrNull()
+        if (id == null || id.toString() != tag.groupValues[1] || id !in originals) return "正文引用的原附件不属于本楼"
+    }
     return null
 }
 
 private val saleTag = Regex("""\[sell=([^]\n]*)]""", RegexOption.IGNORE_CASE)
 private val saleEnd = Regex("""\[/sell]""", RegexOption.IGNORE_CASE)
 private val fileTag = Regex("""\[upload=([^]\n]*)]""", RegexOption.IGNORE_CASE)
+private val originalTag = Regex("""\[attachment=([^]\n]*)]""", RegexOption.IGNORE_CASE)
 
 internal fun Draft.requiresConfirmation(extras: Extras): Boolean {
     val op = target.operation
     return pending || op.needsConsent || op == Operation.DeleteMail || op == Operation.Block ||
         op == Operation.Profile && (extras.newPassword.isNotEmpty() || extras.uploads.isNotEmpty()) ||
-        op.post && (extras.packetEnabled || extras.packet.isNotBlank() || keywords.isNotBlank() || saleTag.containsMatchIn(body))
+        op.post && (removed.isNotEmpty() || extras.packetEnabled || extras.packet.isNotBlank() || keywords.isNotBlank() || saleTag.containsMatchIn(body))
 }
 
-internal class Upload(val extension: String, val bytes: ByteArray)
+/** Constructed on the picker IO dispatcher after conversion. The multipart writer owns the same bytes. */
+internal class Upload(val extension: String, val bytes: ByteArray) {
+    val contentHash = bytes.toByteString().sha256().hex()
+    val wireExtension = if (extension == "jpeg") "jpg" else extension
+}
 
 /** Transient controls. Passwords, selected bytes and financial choices never enter saved drafts. */
 internal data class Extras(
@@ -128,6 +176,7 @@ internal class EditorDefaults(
     val posts: Map<String, String> = emptyMap(), val notice: String = "", val balances: Map<String, String> = emptyMap(),
     val resourceDate: String? = null, val price: Int? = null,
     val cost: Cost? = null, val pointLabels: Map<String, String> = emptyMap(), val smileRoot: String? = null,
+    val removable: Set<Long> = emptySet(),
 )
 
 internal data class Cost(val unit: String, val value: String) {

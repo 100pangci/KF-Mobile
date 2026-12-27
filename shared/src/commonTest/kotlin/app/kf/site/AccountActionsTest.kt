@@ -20,6 +20,68 @@ internal val emptyTracking = emptySentBox.replace("sendbox", "scout").replace("�
 internal val trackingRow = sentBox.replace("sendbox", "scout").replace("readsnd", "readscout").replace("发件箱", "消息跟踪")
 
 class AccountActionsTest {
+    @Test fun roundFourManagementLinkIsNeverAFilterAndEmptyZeroOptionUsesTheDefaultTab() = runTest {
+        fun fixture(containsTopic: Boolean = true): String {
+            val row = if (containsTopic) """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=2&sf=abc'>山谷</a></td>
+                <td><input type=checkbox name='delid[]' value=2></td></tr>""" else ""
+            return viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${if (containsTopic) 1 else 0} 篇</div>
+                <div class=k_fav_cate><a class=k_fav_catea href='profile.php?action=favor'>全部收藏</a>
+                <a class=k_fav_catea href='profile.php?action=favor&type=0'>默认分类</a>
+                <a class=k_fav_catea href='profile.php?action=favor&type=5'>摄影</a>
+                <a class=k_fav_catedel onclick='return false' href='profile.php?action=favor&job=deltype&type=5'>删除</a></div>
+                <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>$row</table>
+                <input type=radio name=job value=change><select name=type><option value=0></option><option value=5>摄影</option></select></form></div>"""
+        }
+        fun parse(html: String) = CommunityPages.parse(CommunityRoute(Section.Favorites), html, 71)
+        val expected = mapOf(0L to "默认分类", 5L to "摄影")
+        assertEquals(expected, parse(fixture()).categoryChoices)
+        for (bad in listOf(fixture().replace("deltype", "unknown"), fixture().replace("catedel", "catea"),
+            fixture().replace("deltype&type=5", "deltype&type=6"), fixture().replace("value=5>摄影", "value=5>"),
+            fixture().replace("value=0>", "value=0>错误"), fixture().replace("默认分类", "其他"),
+            fixture().replace("value=0>", "value=0 disabled>"), fixture().replace("value=0>", "value=0></option><option value=0>"))) {
+            assertTrue(parse(bad).categoryChoices.isEmpty())
+        }
+        for (destination in listOf("5", "0")) {
+            val target = Target(Operation.Move, topic = TopicRef(2, "abc"))
+            var writes = 0
+            val engine = MockEngine { req ->
+                assertEquals("/profile.php", req.url.encodedPath)
+                assertNull(req.url.parameters["job"])
+                if (req.method == HttpMethod.Post) {
+                    val fields = (req.body as FormDataContent).formData
+                    assertEquals("change", fields["job"]); assertEquals(destination, fields["type"])
+                    writes++; respond("操作完成")
+                } else {
+                    val type = req.url.parameters["type"]
+                    respond(fixture(type == null || (type == destination) == (writes == 1)))
+                }
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { api ->
+                api.bindOwner(71)
+                val form = api.prepare(target)
+                assertEquals(expected.mapKeys { it.key.toString() }, form.defaults.categories)
+                assertEquals(Receipt.Confirmed, api.submit(form, Draft(target, category = destination), Extras()))
+                assertTrue(form.currentOnly)
+                assertEquals(1, writes)
+                assertEquals(8, engine.requestHistory.size)
+            }
+        }
+    }
+
+    @Test fun standaloneMailCompletionRequiresBothInboxTargetsAndExactVisibleTemplate() {
+        val response = """<head><meta http-equiv=refresh content="1;url=message.php?action=receivebox"></head>
+            <body><center><div>提示信息<br><span>操作完成</span><br><a href="message.php?action=receivebox">如果您的浏览器没有自动跳转,请点击这里</a></div></center></body>"""
+        for (op in Operation.entries) assertEquals(if (op == Operation.Mail) Receipt.Accepted else Receipt.Unknown,
+            WriteForms.receipt(op, response, 71), op.name)
+        for (html in listOf(response.replaceFirst("receivebox", "sendbox"), response.replace("receivebox", "scout"),
+            response.replace("操作完成", "操作完成，发送失败"), response.replace("<span>", "<span hidden>"),
+            response.replace("<center>", "<center class=ad>"), response + response, response + "余额不足",
+            response.replace("操作完成", "操作完�"), "操作完成", response.replace("提示信息", "购买成功"))) {
+            assertEquals(Receipt.Unknown, WriteForms.receipt(Operation.Mail, html, 71))
+        }
+        assertIs<Receipt.Rejected>(WriteForms.receipt(Operation.Mail, "收件人不存在", 71))
+        assertEquals(Problem.Expired, assertFailsWith<ForumFailure> { WriteForms.receipt(Operation.Mail, viewerMenu + response, 72) }.problem)
+    }
     @Test fun pagedTrackingRequiresOneNewHeadAndTheSameDescendingPrefixWithoutOpeningMessages() = runTest {
         val pager = "<div class=k_msg_pages><a href='message.php?action=scout&amp;page=2'>下一页</a></div>"
         fun page(vararg ids: Int): String {
@@ -151,8 +213,10 @@ class AccountActionsTest {
                         }
                         !sent -> respond(favorites)
                         op == Operation.Move -> {
-                            assertEquals("5", url.parameters["type"])
-                            respond(if (verified) favorites.replace("<a href='profile", "<a aria-current=page href='profile") else favorites)
+                            if (url.parameters["type"] == null) respond(favorites) else {
+                                assertEquals("5", url.parameters["type"])
+                                respond(if (verified) favorites.replace("<a href='profile", "<a aria-current=page href='profile") else favorites)
+                            }
                         }
                         op == Operation.Unfavorite -> respond(if (verified) empty else empty.replace("0 篇", "1 篇"))
                         op == Operation.Folder -> respond(if (verified) favorites.replace("摄影</a>", "长曝光</a>") else favorites)
@@ -165,6 +229,74 @@ class AccountActionsTest {
                 }
             }
         }
+    }
+
+    @Test fun aSingleBookmarkNeedsTheOppositeMembershipBeforeAndAfterTheMove() = runTest {
+        for (destination in listOf("0", "5")) for (case in listOf("moved", "unchanged", "fallback", "renamed", "lost")) {
+            val target = Target(Operation.Move, topic = TopicRef(2, "abc"))
+            val calls = mutableListOf<String>()
+            var sent = false
+            val engine = MockEngine { request ->
+                val type = request.url.parameters["type"]
+                if (request.method == HttpMethod.Post) {
+                    assertFalse(sent); sent = true; calls += "write"
+                    return@MockEngine respond("操作完成")
+                }
+                calls += type ?: "all"
+                val moved = sent && case != "unchanged"
+                val present = type == null || (type == destination) == moved || case == "fallback"
+                val row = if (present) """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=2&sf=abc'>星空</a></td>
+                    <td><input type=checkbox name='delid[]' value=2></td></tr>""" else ""
+                val name = if (sent && case == "renamed") "改名" else "摄影"
+                val html = viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${if (present) 1 else 0} 篇</div><div class=k_fav_cate>
+                    <a class=k_fav_catea href='profile.php?action=favor&type=0'>默认</a><a class=k_fav_catea href='profile.php?action=favor&type=5'>$name</a></div>
+                    <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>$row</table>
+                    <input type=radio name=job value=change><select name=type><option value=0>默认</option><option value=5>$name</option></select></form></div>"""
+                respond(if (sent && case == "lost" && type != null && type != destination) "" else html)
+            }
+            ForumClient(Session(pause = {}), {}, HttpClient(engine)).use { client ->
+                client.bindOwner(71)
+                val form = client.prepare(target)
+                val result = client.submit(form, Draft(target, category = destination), Extras())
+                if (case == "moved") {
+                    assertEquals(Receipt.Confirmed, result)
+                    assertTrue(form.currentOnly)
+                    val source = if (destination == "0") "5" else "0"
+                    assertEquals(listOf("all", "all", destination, source, "write", destination, "all", source), calls)
+                } else assertNotEquals(Receipt.Confirmed, result, case)
+            }
+        }
+    }
+
+    @Test fun unmarkedCategoriesRejectIgnoredSelectorsMissingAndConflictingMembership() = runTest {
+        fun page(type: Long?, vararg ids: Int, invalid: String = ""): CommunityPage {
+            val rows = ids.joinToString("") { """<tr class=k_fav_r><td class=k_fav_title><a href='read.php?tid=$it&sf=abc'>星空</a></td>
+                <td><input name='delid[]' value=$it></td></tr>""" }
+            val html = viewerMenu + """<div class=k_fav><div class=k_fav_sub>收藏主题 ${ids.size} 篇</div><div class=k_fav_cate>
+                <a class=k_fav_catea href='profile.php?action=favor&type=0'>默认</a><a class=k_fav_catea href='profile.php?action=favor&type=5'>摄影</a></div>
+                <form method=post action='profile.php?action=favor'><table class=k_fav_tbl>$rows</table>
+                <input type=radio name=job value=change><select name=type><option value=0>默认</option><option value=5>摄影</option></select></form></div>"""
+            return CommunityPages.parse(CommunityRoute(Section.Favorites, id = type), when (invalid) {
+                "duplicate" -> html.replace("摄影", "默认")
+                "deleted" -> html.replace("type=5", "type=7")
+                "option" -> html.replace("value=5", "value=7")
+                "wrong" -> html.replaceFirst("class=k_fav_catea", "aria-current=page")
+                "paging" -> html.replace("<form", "<div class=pages></div><form")
+                else -> html
+            }, 71)
+        }
+        val all = page(null, 2, 3)
+        val target = page(5, 2)
+        assertNull(target.activeCategory)
+        assertTrue(all.verifyCategory(5, target) { page(0, 3) })
+        for (bad in listOf("duplicate", "deleted", "option", "wrong", "paging")) {
+            assertFalse(all.verifyCategory(5, page(5, 2, invalid = bad)) { page(0, 3) }, bad)
+        }
+        for (other in listOf(null, page(0), page(0, 2, 3), page(5, 3), page(0, 4))) {
+            assertFalse(all.verifyCategory(5, target) { other })
+        }
+        assertFalse(all.verifyCategory(5, page(5, 2, 3)) { fail("fallback") })
+        assertFalse(page(null, 2).verifyCategory(5, target) { page(0) })
     }
 
     @Test fun aSentCopyNeedsANewIdAndMatchingRecipientSubjectAndContent() = runTest {

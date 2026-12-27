@@ -33,10 +33,85 @@ internal val growthExample = viewerMenu + """<div class=dcol><div><div>当前神
     <div class=gro_divlv>每日奖励</div><a href='kf_growup.php?ok=3&safeid=example'>你可以领取 1KFB + 1经验 + 1贡献 请点击这里</a>
     </td></tr></table></div><table><tr><td>等级颜色</td></tr><tr><td>
     <a href='kf_growup.php?ok=2&safeid=example&color=2' style='color:#1188cc;font-size:18px;'>选择该颜色</a></td></tr></table></div>"""
+
+// R4-029 and R4-035. Keep the public labels and the shape of the last control only.
+internal const val todayNotice = "今天的每日奖励已经领过了，请明天继续。"
+internal const val dailyOffer = "<a href='kf_growup.php?ok=3&safeid=example'>你可以领取 1KFB + 1经验 + 0贡献 请点击这里</a>"
+internal fun dailyPage(control: String = "<a href='javascript:;'>$todayNotice</a>") = viewerMenu + buildString {
+    append("<div class=dcol><div><div>等级</div><div>进度</div><table><tr><td>每日奖励")
+    for (label in listOf("登录", "贡献", "优秀帖", "贵宾", "管理")) {
+        append("<div class=gro_divhui>${label}奖励(每日领取)<br>说明</div>")
+    }
+    append("<div>$control</div></td></tr></table></div></div>")
+}
 internal val auraExample = gameMenu + """<table class=kf_fw_ig1><tr><td>光环属性会随机变化</td></tr>
     <tr><td><a href='kf_fw_ig_halo.php?do=buy&id=11&safeid=example'>花费[0.1贡献]随机一次战力光环</a></td></tr></table>"""
 
 class ActivityTest {
+    @Test fun roundFourClaimedTodayRequiresTheVisibleStatusInTheDailyRewardCell() {
+        fun page(html: String) = CommunityPages.parse(CommunityRoute(Section.Growth), html, 71)
+        val claimed = dailyPage()
+        assertEquals("今日奖励已领取", page(claimed).rows.first().title)
+        assertTrue(page(claimed).rows.flatMap { it.actions }.none { it.operation == Operation.Claim })
+        assertEquals(Operation.Claim, page(dailyPage(dailyOffer)).rows.first().actions.single().operation)
+        assertFailsWith<ForumFailure> { prepare(Target(Operation.Claim), claimed) }
+        assertFailsWith<ForumFailure> { page(claimed.replace("uid=71", "uid=72")) }
+        for (html in listOf(dailyPage(""), claimed.replace("javascript:;", "kf_growup.php?ok=3&safeid=x"),
+            claimed.replace("<div><a", "<div hidden><a"), claimed.replace("<a href='javascript", "<a onclick='run()' href='javascript"),
+            claimed.replace("优秀帖奖励", "其他奖励"), claimed.replace(todayNotice, "$todayNotice 领取失败"),
+            claimed.replace("今天的", "昨天的"), claimed.replace(todayNotice, "<b>$todayNotice</b>"),
+            dailyPage("<a href='javascript:;'>$todayNotice</a>$dailyOffer"), claimed + "<div class=error>失败</div>",
+            claimed + "<a href='kf_growup.php?ok=3&safeid=x'>领取</a>", claimed + "<a href='javascript:;'>$todayNotice</a>")) {
+            val result = page(html)
+            assertTrue(result.rows.none { it.title == "今日奖励已领取" })
+            assertTrue(result.rows.none { row -> row.actions.any { it.operation == Operation.Claim } })
+            assertFailsWith<ForumFailure> { prepare(Target(Operation.Claim), html) }
+        }
+    }
+
+    @Test fun roundFourDailyAndHourlyRulesInTheSameCellDoNotDefineAClaimCycle() {
+        val sample = growthExample.replace("<div class=gro_divlv>每日奖励</div>",
+            "<div class=gro_divlv>登录奖励，每日领取</div><div class=gro_divlv>连续活动若干小时</div><p>")
+            .replaceFirst("</a>", "</a></p>")
+        val target = CommunityPages.parse(CommunityRoute(Section.Growth), sample, 71).rows.flatMap { it.actions }
+            .single { it.operation == Operation.Claim }
+        assertNull(target.rewardPeriod)
+        assertEquals(target, prepare(target, sample).defaults.draft.target)
+        assertFailsWith<ForumFailure> { prepare(target, sample.replace("你可以领取", "已领取")) }
+        assertFailsWith<ForumFailure> { prepare(target, sample.replace("<p>", "<p hidden>")) }
+    }
+
+    @Test fun conflictingOrHiddenRewardControlsCannotEstablishNewEligibility() {
+        val page = growthExample.replace("每日奖励", "每日奖励（领取周期：2026-12-27）")
+        fun actions(html: String) = CommunityPages.parse(CommunityRoute(Section.Growth), html, 71).rows.flatMap { it.actions }
+            .filter { it.operation == Operation.Claim }
+        val claim = actions(page).single()
+        assertEquals(RewardPeriod(71, "2026-12-27"), claim.rewardPeriod)
+        val link = page.substringAfter("</div><a href=").substringBefore("</a>")
+        for (bad in listOf(page.replaceFirst("<a href='kf_", "<a hidden href='kf_"),
+            page.replace("请点击这里", "请点击这里<span hidden>无效</span>"),
+            page.replace("请点击这里", "请点击这里，已领取"), page.replace("请点击这里</a>", "请点击这里</a><a href=$link</a>"),
+            page.replace("<div class=dcol", "<div class=error>异常</div><div class=dcol"))) {
+            assertTrue(actions(bad).isEmpty())
+            assertFailsWith<ForumFailure> { prepare(claim, bad) }
+        }
+        assertFailsWith<ForumFailure> { prepare(claim, page.replace("uid=71", "uid=72")) }
+        assertFailsWith<ForumFailure> { prepare(claim, page.replace("class=gro_divlv", "hidden class=gro_divlv")) }
+    }
+
+    @Test fun colorSelectionBindsTheCellBackgroundAndRejectsAmbiguousSwatches() {
+        val option = Target(Operation.NameColor, item = 2)
+        val html = growthExample.replace("等级颜色</td></tr><tr><td>", "等级颜色</td></tr><tr><td style='background-color:#009CFF;'>")
+            .replace("#1188cc", "#FFFFFF")
+        assertContains(html, "background-color:#009CFF")
+        val page = CommunityPages.parse(CommunityRoute(Section.Growth), html, 71)
+        assertEquals(0x009cff, page.rows.last().color)
+        val form = prepare(option, html)
+        assertContains(form.defaults.notice, "#009CFF")
+        assertFailsWith<ForumFailure> { form.replaceWith(prepare(option, html.replace("009CFF", "9966CC"))) }
+        for (bad in listOf("#009CFF;background-color:#9966CC", "#009CFF;background:red", "red", "#009CFF;display:none"))
+            assertFailsWith<ForumFailure> { prepare(option, html.replace("#009CFF", bad)) }
+    }
     private fun prepare(target: Target, html: String) = WriteForms.prepare(target, html, 71)
 
     @Test fun pointChangeKeepsReadOnlyFieldsAndRechecksLimits() {

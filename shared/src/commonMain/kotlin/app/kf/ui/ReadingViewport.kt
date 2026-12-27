@@ -10,6 +10,7 @@ import app.kf.data.ReadingPosition
 import app.kf.domain.ForumPage
 import app.kf.domain.PageKey
 import app.kf.domain.Post
+import app.kf.site.Signal
 import app.kf.presentation.*
 import kotlinx.coroutines.flow.first
 import kotlin.math.abs
@@ -39,6 +40,15 @@ internal class PostGeometry(count: Int) {
                 add(top + y to (bottom - y).coerceAtLeast(1))
                 start = i + 1
             }
+        }
+    }
+
+    fun intersectsBody(top: Int, bottom: Int): Boolean {
+        val parent = row?.takeIf { it.isAttached } ?: return false
+        return blocks.any { box ->
+            if (box == null || !box.isAttached || box.size.height == 0) return@any false
+            val y = parent.localPositionOf(box, Offset.Zero).y
+            y < bottom && y + box.size.height > top
         }
     }
 
@@ -84,8 +94,7 @@ internal class ReadingViewport(private val reader: Reader, private val owner: Re
             list.interactionSource.interactions.collect {
                 if (it is DragInteraction.Start) {
                     marker = null
-                    owner.moved = true
-                    owner.recording = Recording.Normal
+                    owner.userMoved()
                     restoring = false
                 }
             }
@@ -144,6 +153,27 @@ internal class ReadingViewport(private val reader: Reader, private val owner: Re
             // Do not subscribe to every intermediate layout while dragging or restoring.
             snapshotFlow { if (list.isScrollInProgress || restoring) null else list.layoutInfo }.collect { layout ->
                 if (layout == null || layout.totalItemsCount != keys.size) return@collect
+                // A navigation request or a lazy item composed outside the viewport is not visibility.
+                val trace = reader.trace
+                if (trace != null && reader.journey.session === owner && reader.composer.state.value == null) {
+                    trace.token?.let { window ->
+                        for (visible in layout.visibleItemsInfo) {
+                            val id = visible.key as? String ?: continue
+                            if (keys.getOrNull(visible.index) != id) continue
+                            val post = rows.firstOrNull { it.key == id }?.item ?: continue
+                            val mark = post.visibility?.takeIf { it.window == window } ?: continue
+                            val intersects = runCatching {
+                                geometry[id]?.intersectsBody(layout.viewportStartOffset - visible.offset,
+                                    layout.viewportEndOffset - visible.offset) == true
+                            }.getOrDefault(false)
+                            if (intersects) {
+                                trace.record(if (mark.edit) Signal.VisibleEdit else Signal.VisibleReply)
+                                if (highlighted == id) trace.record(Signal.Highlight)
+                                post.visibility = null
+                            }
+                        }
+                    }
+                }
                 val item = layout.visibleItemsInfo.firstOrNull { (it.key as? String) in geometry } ?: return@collect
                 val key = item.key as? String ?: return@collect
                 if (keys.getOrNull(item.index) != key) return@collect
