@@ -57,6 +57,24 @@ class OperationRecoveryTest {
         assertNull(match("旧正文$a$b"))
     }
 
+    @Test fun roundSixKeepLateChecksCannotReplaceANewerPartialEditOrOwnTheReply() = runTest {
+        val draft = Draft(editTarget, body = "旧版文字 [attachment=6]", originals = listOf(6))
+        val first = Attempt("earlier", editTarget, draft, origin = "1.2.1", state = ResultState.Checking, editOrder = 1,
+            editCheck = EditCheck(emptyList()))
+        val current = first.copy(id = "latest", creation = draft.copy(body = "后来的文字 [attachment=6]"), editOrder = 2,
+            state = ResultState.Partial, checksStopped = true)
+        val proof = old.copy(id = "owner", evidenceId = "2/33", state = ResultState.Completed)
+        val store = Store(AccountData(1, attempts = listOf(first), historyOfActions = listOf(current, proof)))
+        val library = Library(backgroundScope, store) { fail() }
+        library.awaitWrites()
+        library.resolve(listOf(Resolution(first, ResultState.Satisfied, "旧文迟到")))
+        val saved = store.records
+        assertEquals(first, saved.attempts.singleOrNull())
+        assertEquals(current, saved.historyOfActions.first())
+        assertEquals(proof, saved.operations.single { it.ownsProof("2/33") })
+        assertTrue(current.blocks(current.creation!!))
+    }
+
     @Test fun roundSixKeepRestartHonorsOneRemainingRead() = lastEditRead(keepOnly = true)
     @Test fun locateEditedTextAfterRestartUsesOnlyTheRemainingReadForTheOriginalAccount() = lastEditRead(keepOnly = false)
 
@@ -1460,7 +1478,7 @@ class OperationRecoveryTest {
             assertEquals(listOf(632_000L, 632_000L), times.takeLast(2))
             assertEquals(ResultState.Completed, saved.state)
             assertEquals("2/41", saved.evidenceId)
-            assertEquals(listOf(PostId.Reply(41)), jumps)
+            assertEquals(PostId.Reply(41), jumps.single())
             assertEquals(1, calls.count { it == "submit" })
         }
     }
@@ -1546,6 +1564,49 @@ class OperationRecoveryTest {
             assertEquals("2/43", done.historyOfActions.single { it.id == neighbor.id }.evidenceId)
             assertTrue(done.attempts.isEmpty())
             assertEquals(1, engine.requestHistory.count { it.url.parameters["tid"] == "2" && it.url.parameters["page"] == "2" })
+        }
+    }
+
+    @Test fun roundSixWaitingForRefillSurvivesAReaderRestart() = runTest(timeout = 20.seconds) {
+        val clock = object : kotlin.time.Clock { override fun now() = kotlin.time.Instant.fromEpochMilliseconds(testScheduler.currentTime) }
+        val edge = text.substringBefore("<div class=k_flr id=pid41>")
+        val link = "<div class=pages><a href='read.php?tid=2&sf=abc&page=2'>下一页</a></div>"
+        val first = old.copy(state = ResultState.Checking, origin = "1.2.1")
+        val store = Store(AccountData(1, attempts = listOf(first)))
+        val paths = mutableListOf<Pair<Long, Int>>()
+        for (restart in listOf(false, true)) {
+            val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+            val library = Library(scope, store) { fail() }
+            val engine = MockEngine { req ->
+                assertEquals(HttpMethod.Get, req.method)
+                val page = req.url.parameters["page"]?.toInt() ?: 1
+                paths += testScheduler.currentTime to page
+                respond(when {
+                    page == 2 && restart -> text.replace("pid40", "pid42")
+                    page == 2 -> edge.replace("pid40", "pid42")
+                    paths.size == 1 -> edge
+                    else -> edge + link
+                })
+            }
+            try {
+                ForumClient(Session(clock, pause = {}), {}, HttpClient(engine)).use { api ->
+                    api.bindOwner(71)
+                    val worker = OperationRecovery(scope, library, api, ForumRepository(scope, store, { fail() }), { false }, { fail() }) {}
+                    if (!restart) {
+                        library.data.first { it.attempts.singleOrNull()?.let { row -> row.checks == 2 && !row.checkingNow } == true }
+                        advanceTimeBy(350_000); runCurrent()
+                        assertEquals(listOf(2_000L to 1, 32_000L to 1, 32_000L to 2), paths)
+                        assertEquals(2, store.records.attempts.single().checks)
+                    } else {
+                        repeat(4) { worker.connected() }
+                        val saved = library.data.first { it.historyOfActions.isNotEmpty() }.historyOfActions.single()
+                        assertEquals(listOf(632_000L to 1, 632_000L to 2), paths.takeLast(2))
+                        assertEquals(3, saved.checks)
+                        assertEquals("2/41", saved.evidenceId)
+                    }
+                }
+            } finally { scope.cancel(); scope.coroutineContext[Job]!!.join() }
+            store.records = Json.decodeFromString<AccountData>(Json.encodeToString(store.records)).recoverInterrupted()
         }
     }
 
