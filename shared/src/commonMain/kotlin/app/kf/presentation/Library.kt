@@ -8,6 +8,7 @@ import app.kf.domain.Board
 import app.kf.domain.Problem
 import app.kf.domain.Topic
 import app.kf.domain.Draft
+import app.kf.domain.keepsOriginalsOnly
 import app.kf.site.canOwnTracking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -267,8 +268,9 @@ internal class Library(
                     })) continue
                 if (current.superseded) continue
                 // A read started before a subsequent edit cannot establish the current version.
-                if (current.target.operation == Operation.Edit && data.attempts.any {
-                    it.covers(current.target) && it.editOrder > current.editOrder && it.state != ResultState.Prepared
+                if (current.target.operation == Operation.Edit && data.operations.any {
+                    it.covers(current.target) && it.editOrder > current.editOrder &&
+                        it.state !in setOf(ResultState.Prepared, ResultState.NotSent, ResultState.Rejected)
                 }) continue
                 val supplement = current.awaitingEdit && proof == null && (state in setOf(ResultState.Completed, ResultState.Satisfied) ||
                     state == ResultState.Partial && current.editCheck?.awaitingBody == true) ||
@@ -299,6 +301,10 @@ internal class Library(
                        partial: String? = null, evidence: String? = null, currentOnly: Boolean = false,
                        move: VerifiedMove? = null) = lock.withLock {
         val proof = evidence.takeUnless { attempt.target.operation == Operation.Edit }
+        // New image edits always checkpoint a check before dispatch. Losing it while
+        // classifying the receipt denotes a conflict, not an old record without this field.
+        val invalidEdit = attempt.target.operation == Operation.Edit && attempt.editCheck == null &&
+            attempt.creation?.let { it.files > 0 || it.keepsOriginalsOnly } == true
         val state = when (outcome) {
             Receipt.Confirmed -> when {
                 partial != null -> ResultState.Partial
@@ -309,13 +315,12 @@ internal class Library(
             Receipt.Moderated -> ResultState.Moderated
             Receipt.Paid -> ResultState.Refresh
             is Receipt.Rejected -> ResultState.Rejected
-            Receipt.Unknown -> if (attempt.canRead()) ResultState.Checking else ResultState.Unverifiable
+            Receipt.Unknown -> if (!invalidEdit && attempt.canRead()) ResultState.Checking else ResultState.Unverifiable
         }
         val resolved = attempt.copy(state = state, checkedAt = nowMillis(), paid = attempt.paid || outcome == Receipt.Paid,
             archived = attempt.archived || state == ResultState.Unverifiable, evidenceId = proof,
-            // Keep an explicit conflict distinct from older records that lost the upload context.
-            checksStopped = attempt.checksStopped || state == ResultState.Unverifiable && attempt.target.operation == Operation.Edit &&
-                attempt.editCheck == null && (attempt.creation?.files ?: 0) > 0,
+            checksStopped = attempt.checksStopped || state == ResultState.Unverifiable && invalidEdit ||
+                state == ResultState.Partial && attempt.editCheck?.let { !it.awaitingBody && it.issued.isEmpty() } == true,
             nextAt = nowMillis() + if (attempt.dailyRewardOwner != null) 0 else 15_000,
             creation = attempt.creation.takeIf { outcome == Receipt.Unknown || attempt.origin != "1.2.1" || partial != null ||
                 outcome == Receipt.Confirmed && attempt.replyCheck != null && proof == null },
@@ -324,7 +329,7 @@ internal class Library(
                 Receipt.Accepted -> "已收到受理证据，不代表送达或已读"
                 Receipt.Moderated -> "已提交，等待版主审核"
                 is Receipt.Rejected -> outcome.reason ?: "本次操作被拒绝"
-                Receipt.Unknown -> if (attempt.canRead()) "等待只读复查" else attempt.missingReason()
+                Receipt.Unknown -> if (state == ResultState.Checking) "等待只读复查" else attempt.missingReason()
                 Receipt.Confirmed -> when {
                     attempt.target.operation == Operation.Claim -> "论坛确认本次领取成功"
                     attempt.target.operation == Operation.Equip -> "装备完毕"

@@ -145,7 +145,7 @@ internal fun ForumPage.Reading.matchEdit(draft: Draft, uid: Long, faces: Map<Int
     val post = target.post ?: return null
     if (target.operation != Operation.Edit || target.member?.uid != uid || target.topic == null || target.topic.id != source?.topic?.id ||
         source.page != target.page || target.board == null || target.board != controls.replyBoard ||
-        draft.files > 0 && (target.floor == null || !EditCheck(extensions, issued).validFor(draft)) ||
+        (draft.files > 0 || draft.keepsOriginalsOnly) && (target.floor == null || !EditCheck(extensions, issued).validFor(draft)) ||
         draft.originals.distinct().size != draft.originals.size || !draft.originals.containsAll(draft.removed) ||
         posts.count { it.id == post } != 1 || post == PostId.Original && title != draft.title) return null
     val match = listOf(this).uniquePost(draft, uid, post, null, faces, extensions, issued) ?: return null
@@ -162,7 +162,7 @@ internal class MatchedPost(val page: ForumPage.Reading, val post: Post, val body
         val notes = buildList {
             if (body.unverifiedOriginal) add("原附件和标题未核实")
             if (body.attachments != files) add("仅找到 ${body.attachments} / $files 个附件")
-            else if (!body.bound) add("附件数量一致，但缺少本次上传的对应编号")
+            else if (files > 0 && !body.bound) add("附件数量一致，但缺少本次上传的对应编号")
             if (packet) add("红包是否发放尚不确定")
         }
         return if (notes.isEmpty()) null else (if (edit) "原楼正文已核实，" else "正文已发表，") + notes.joinToString("，") + "。"
@@ -189,7 +189,8 @@ internal val Post.editedImageContent get() = if (hasEditNotice) content.dropLast
 
 internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: List<String> = emptyList(),
                             issued: List<Long> = emptyList()): BodyMatch? {
-    val blocks = if (draft.target.operation == Operation.Edit && draft.files > 0) editedImageContent else content
+    val blocks = if (draft.target.operation == Operation.Edit && (draft.files > 0 || draft.keepsOriginalsOnly))
+        editedImageContent else content
     if (blocks.isEmpty() || issued.size > draft.files || issued.distinct().size != issued.size) return null
     var raw = draft.submittedBody()
     var parts = blocks
@@ -254,8 +255,10 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
         actual.size == 1 + draft.originals.size + draft.files && actual.drop(1).all {
             it.value is Block.Picture && it.value.attachmentId == null && it.value.source.imageSource()?.local() == true
         }
-    val allowUnnumbered = draft.files > 0 && draft.removed.isEmpty() && (issued.isEmpty() || captionOnly) &&
-        draft.target.operation in setOf(Operation.Reply, Operation.Quote, Operation.Edit)
+    val allowUnnumbered = (draft.files > 0 || draft.keepsOriginalsOnly && inline == draft.originals) &&
+        draft.removed.isEmpty() && (issued.isEmpty() || captionOnly) &&
+        draft.target.operation in setOf(Operation.Reply, Operation.Quote, Operation.Edit) &&
+        actual.none { (it.value as? Block.Picture)?.attachmentId != null || it.value is BodyLink.File }
     var unverifiedOriginal = false
     var position = 0
     var depth = 0

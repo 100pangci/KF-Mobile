@@ -19,6 +19,7 @@ import app.kf.domain.Target
 import app.kf.domain.Receipt
 import app.kf.domain.ReplyCheck
 import app.kf.domain.EditCheck
+import app.kf.domain.keepsOriginalsOnly
 import app.kf.domain.TopicRef
 import app.kf.domain.PostId
 import app.kf.domain.PostLink
@@ -605,7 +606,8 @@ internal class ForumClient(
             fun replyAt(link: PostLink?) = before?.let { replyCheck(it, uid, link, extras, prepared,
                 prepared.defaults.smileRoot?.takeIf { draft.body.contains("[s:", true) }) }
             prepared.replyCheck = replyAt(null)
-            if (op == Operation.Edit && draft.files > 0) prepared.editCheck = EditCheck(extras.uploads.map { it.extension })
+            if (op == Operation.Edit && (draft.files > 0 || draft.keepsOriginalsOnly))
+                prepared.editCheck = EditCheck(extras.uploads.map { it.extension })
             measure(RequestPhase.Persist) { beforeSend() }
             currentCoroutineContext().ensureActive()
             if (owner != uid) throw ForumFailure(Problem.UnknownOwner)

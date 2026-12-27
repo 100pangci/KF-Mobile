@@ -561,7 +561,7 @@ private fun Url.boundDestination(target: Target, lastPage: Boolean = false): Pos
 internal fun String.writeDestination(draft: Draft): PostLink? {
     val target = draft.target
     val url = route("read.php") ?: return null
-    if (target.operation == Edit && draft.files > 0) return url.boundDestination(target)
+    if (target.operation == Edit && (draft.files > 0 || draft.keepsOriginalsOnly)) return url.boundDestination(target)
     val page = url.readKey() ?: run {
         // A reply receipt may identify the thread without carrying a usable navigation URL.
         // Only the already authenticated topic can supply the locator for a read-only check.

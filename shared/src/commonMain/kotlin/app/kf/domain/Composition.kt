@@ -73,13 +73,20 @@ internal data class ReplyCheck(
     override fun toString() = "ReplyCheck"
 }
 
+// Keeping the original attachments does not add upload slots. An explicit deletion
+// still needs positive evidence for each retained ID; it cannot use this fallback.
+internal val Draft.keepsOriginalsOnly get() = target.operation == Operation.Edit && files == 0 &&
+    originals.isNotEmpty() && removed.isEmpty()
+
 @Serializable
 internal data class EditCheck(
     val extensions: List<String>, val issued: List<Long> = emptyList(), val receipt: Boolean = false,
     // A receipt may arrive before the edited page. Older partial records do not imply a new lookup.
     val awaitingBody: Boolean = false,
 ) {
-    fun validFor(draft: Draft) = draft.files in 1..5 && extensions.size == draft.files &&
+    fun validFor(draft: Draft) = (draft.files in 1..5 || draft.keepsOriginalsOnly) && extensions.size == draft.files &&
+        draft.originals.all { it > 0 } && draft.originals.distinct().size == draft.originals.size &&
+        draft.originals.containsAll(draft.removed) &&
         (!awaitingBody || receipt) &&
         extensions.all { it in setOf("png", "jpg", "jpeg", "gif", "torrent") } &&
         (issued.isEmpty() || issued.size == draft.files && issued.distinct().size == issued.size &&
