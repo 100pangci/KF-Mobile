@@ -1573,9 +1573,16 @@ class OperationRecoveryTest {
                 library.data.first { data -> data.operations.count { !it.checkingNow && it.checks == 3 } > spent.size }
                 assertEquals(before, paths, "a single-page task must not wait for the adjacent page budget")
             }
-            repeat(3) { recovery.connected() }
-            advanceTimeBy(availableAt - testScheduler.currentTime - 1)
-            runCurrent()
+            // The history emission happens on Default before recoverReading returns. Advancing the
+            // test clock there can move the start of the consumer's 10 s delay by 9,999 ms.
+            // For a runnable batch, let runTest reach the next dispatch itself. For a blocked
+            // batch, wait for the durable deadline before jumping to one millisecond before it.
+            if (availableAt != readyAt) {
+                library.data.first { it.recoveryWindow.refillAt > 0 }
+                repeat(3) { recovery.connected() }
+                advanceTimeBy(availableAt - testScheduler.currentTime - 1)
+                runCurrent()
+            }
             assertEquals(before, paths)
             val waiting = store.records.recoveryWindow
             assertEquals(if (explicit) 0 else remaining, waiting.remaining)
