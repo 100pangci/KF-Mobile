@@ -91,9 +91,9 @@ Android 可从全屏预览或文件链接确认保存无需登录的静态图片
 
 在 GitHub Actions 的 CI 运行页下载 `KF-Mobile-版本-提交-debug`，解压后在同一目录执行 `sha256sum -c SHA256SUMS.txt`。内含 APK 和对应源码。CI 每次使用临时调试签名，可能无法覆盖本机开发包或上一次 CI 的安装。卸载会删除本机数据，建议使用独立模拟器，日常升级请始终使用相同密钥。详见[持续集成说明](docs/PHASE_3A.md)。
 
-**Signed Android APK** 仅在工作流允许的分支上由仓库所有者触发。该工作流生成的 `KF-Mobile-版本-提交-release` 使用固定签名，附有公开证书、对应源码与 SHA-256 校验表。签名不同的 Debug 安装无法直接升级到此包。请保留原设备数据，先在独立设备上试用。生成签名包不会发布 GitHub Release。详见[签名与核对方法](docs/PHASE_3A.md#android-正式签名)。
+[Signed Android APK](.github/workflows/signed-apk.yml) 允许仓库所有者在 `main` 或 `feature/native-community` 手动触发。开发分支推送还需提交标题以 `[sign-apk] ` 开头才会执行签名任务。该工作流生成的 `KF-Mobile-版本-提交-release` 使用固定签名，附有公开证书、对应源码与 SHA-256 校验表。签名不同的 Debug 安装无法直接升级到此包。请保留原设备数据，先在独立设备上试用。生成签名包不会发布 GitHub Release。详见[签名与核对方法](docs/PHASE_3A.md#android-正式签名)。
 
-`v1.2.0` 的 Android `versionCode` 取构建提交的完整 Git 历史计数，必须大于 134。Release 请使用完整克隆或 CI 附带 `version-code.txt` 的源码包。运行 `./gradlew :androidApp:assembleRelease` 可生成未签名的优化包。体积对照、临时签名检查和 R8 归档见[构建记录](docs/v1.2/VERIFICATION.md)。
+`v1.2.0` 的 Android `versionCode` 取构建提交的完整 Git 历史计数，必须大于 134。[构建脚本](androidApp/build.gradle.kts) 在完整克隆中运行 `git rev-list --count HEAD`，仅在没有 `.git` 时读取随 CI 源码包提供的 `version-code.txt`。浅克隆即使带有该文件也会退回 Debug 版本号 1，无法通过 Release 检查。请使用完整克隆或解压 CI 源码包后运行 `./gradlew :androidApp:assembleRelease`，未签名优化包位于 `androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk`。体积对照、临时签名检查和 R8 归档见[构建记录](docs/v1.2/VERIFICATION.md)。
 
 需要 JDK 21、Android SDK Platform 37.1、Build Tools 37.0.0 及 Platform Tools。将 `ANDROID_HOME` 指向 SDK 根目录。新版本 Android CLI 的安装命令为 `android sdk install platforms/android-37.1`。构建优化包时另用 `sdkmanager 'ndk;28.2.13676358'` 安装 AGP 9.5.3 默认的 NDK，以便去掉原生库的调试符号。Windows 下使用 PowerShell 运行以下命令。
 
@@ -104,7 +104,7 @@ Android 可从全屏预览或文件链接确认保存无需登录的静态图片
 .\gradlew.bat :androidApp:installDebug
 ```
 
-第一行运行 Android 主机测试、共享元数据编译及 Lint。第二行做包含 Apple 目标库的扩展检查。后两行分别构建和安装 Android 应用。
+第一行运行 Android 主机测试、共享元数据编译及 Lint。第二行做包含 Apple 目标库的扩展编译检查。运行 iOS 模拟器测试另需 macOS 与 Xcode，任务为 `:shared:iosSimulatorArm64Test`，可参考 [Apple 工作流](.github/workflows/apple.yml)。后两行分别构建和安装 Android 应用。
 
 macOS 或 Linux 可将 `.\gradlew.bat` 替换为 `sh gradlew`。生成的 APK 在 `androidApp/build/outputs/apk/debug/androidApp-debug.apk`。安装任务需要已连接的 Android 设备。首次构建需要下载依赖。Gradle Wrapper 已固定发行版校验和，依赖版本见 `gradle/libs.versions.toml`。
 
@@ -117,7 +117,7 @@ macOS 或 Linux 可将 `.\gradlew.bat` 替换为 `sh gradlew`。生成的 APK �
 - [实站调研](docs/SITE_RESEARCH.md) 记录页面证据与未确认行为。
 - [架构](docs/ARCHITECTURE.md) 说明站点边界、缓存和会话生命周期。
 - [产品设计](docs/PRODUCT_DESIGN.md) 说明信息架构和交互。
-- [验证记录](docs/VERIFICATION.md) 区分构建、离线测试、设备实测及已知限制。
+- [验证记录](docs/VERIFICATION.md) 区分构建、离线测试、设备实测及已知限制，列出[各类 CI 报告](docs/VERIFICATION.md#持续集成报告)。
 - [v0.4 审查](docs/PHASE_4A.md)、[页面与交互规范](docs/DESIGN.md)、[设备截图](docs/PHASE_4H.md)和[回归与性能](docs/PHASE_4I.md)记录此前的交互改版。
 - [v0.3 开发记录](docs/PHASE_3G.md) 汇总 CI、测试、[截图](docs/PHASE_3F.md)、性能和集中授权范围。也可直接查阅[只读采样结果](docs/PHASE_3B.md)、[内容发现](docs/PHASE_3C.md)、[社区互动](docs/PHASE_3D.md)和[创作与交易](docs/PHASE_3E.md)。
 - [v0.2 A 阶段审查](docs/PHASE_2A.md) 记录问题复现、模拟器读数和测试命令。连接 Android 测试设备后可运行 `.\gradlew.bat :shared:connectedAndroidDeviceTest`。
