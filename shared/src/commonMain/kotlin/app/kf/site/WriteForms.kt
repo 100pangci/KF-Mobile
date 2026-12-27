@@ -21,6 +21,7 @@ internal class Prepared internal constructor(
     private val getAction: Boolean = false, private val keep: List<String> = emptyList(),
     private val issued: TimeMark = TimeSource.Monotonic.markNow(),
     val dailyReward: Boolean = false,
+    private val attachmentFields: Map<String, String> = emptyMap(),
 ) {
     private var used = false
     private var issuer: ForumClient? = null
@@ -59,7 +60,7 @@ internal class Prepared internal constructor(
     fun replaceWith(new: Prepared): Prepared {
         checkForm(!used)
         used = true
-        checkForm(new.source == source && keep == new.keep && dailyReward == new.dailyReward && new.defaults.let {
+        checkForm(new.source == source && keep == new.keep && attachmentFields == new.attachmentFields && dailyReward == new.dailyReward && new.defaults.let {
             defaults.draft == it.draft && defaults.categories == it.categories && defaults.extras == it.extras &&
                 defaults.notice == it.notice && defaults.balances == it.balances && defaults.packet == it.packet &&
                 defaults.attachments == it.attachments && defaults.topics == it.topics && defaults.posts == it.posts &&
@@ -105,7 +106,10 @@ internal class Prepared internal constructor(
                     checkForm(words.size <= 5 && draft.keywords.length <= 75 && words.all { it.encodeToByteArray().size <= 16 })
                     append("diy_guanjianci", draft.keywords)
                     checkForm(draft.originals == defaults.draft.originals && defaults.removable.containsAll(draft.removed))
-                    keep.filterNot { it.toLong() in draft.removed }.forEach { append("keep[]", it) }
+                    keep.filterNot { it.toLong() in draft.removed }.forEach { id ->
+                        append("keep[]", id)
+                        for (key in listOf("downrvrc[$id]", "attdesc[$id]")) attachmentFields[key]?.let { append(key, it) }
+                    }
                     checkForm(draft.files == extra.uploads.size && draft.files <= 5 && (draft.files == 0 || defaults.attachments))
                     val body = draft.submittedBody()
                     for (n in 1..draft.files) {
@@ -214,6 +218,25 @@ private fun Element.preserved(allowed: Set<String>): Map<String, String> = build
     }
 }
 
+// An existing attachment can carry a hidden permission and description. Only the
+// free, unannotated pair belonging to this row may be returned with its keep[].
+private fun Element.freeAttachmentFields(controls: List<Element>): Map<String, String> = buildMap {
+    val fields = select("input[name]").filter { it.attr("name").startsWith("downrvrc[") || it.attr("name").startsWith("attdesc[") }
+    if (fields.isEmpty()) return@buildMap
+    checkForm(fields.size == controls.size * 2)
+    for (control in controls) {
+        val id = control.attr("value")
+        val row = control.closest(".katt_row") ?: changed()
+        checkForm(control.attr("type") == "checkbox" && control.hasAttr("checked"))
+        for ((name, value) in listOf("downrvrc[$id]" to "0", "attdesc[$id]" to "")) {
+            val field = fields.singleOrNull { it.attr("name") == name } ?: changed()
+            checkForm(field.closest(".katt_row") == row && field.attr("type") == "hidden" && !field.hasAttr("disabled") &&
+                field.hasAttr("value") && field.attr("value") == value)
+            put(name, value)
+        }
+    }
+}
+
 internal object WriteForms {
     /** Called only for the rows present in a fully validated all-items inventory. */
     fun removalForms(html: String, uid: Long, topics: List<TopicRef>): Map<Long, Prepared> {
@@ -306,8 +329,17 @@ internal object WriteForms {
                     if (!code.contains("diy_titlezpmc")) null else Regex("""biaotlr\s*=\s*"(\[[01][0-9]\.[0-3][0-9]])"""").find(code)?.groupValues?.get(1)
                 }.singleOrNull() ?: changed()
             } else null
+            val controls = f.select("input[name]").filter { it.attr("name") == "keep[]" }
+            val keep = controls.map {
+                checkForm(op == Edit && !it.hasAttr("disabled"))
+                it.attr("value").takeIf { v -> (v.toLongOrNull() ?: 0) > 0 && v.toLong().toString() == v } ?: changed()
+            }
+            val original = keep.map { it.toLong() }
+            checkForm(original.distinct().size == original.size)
+            val attachmentFields = f.freeAttachmentFields(controls)
             val values = f.preserved(setOf("magicname", "magicid", "verify", "atc_autourl", "atc_usesign", "atc_convert",
-                "atc_iconid", "step", "pid", "action", "fid", "tid", "article", "special", "Submit", "atc_title")) - "atc_title"
+                "atc_iconid", "step", "pid", "action", "fid", "tid", "article", "special", "Submit", "atc_title") + attachmentFields.keys) -
+                attachmentFields.keys - "atc_title"
             val action = if (op == Edit) "modify" else op.name.lowercase()
             checkForm(f.attr("enctype") == "multipart/form-data" && values["action"] == action && values["step"] == "2" &&
                 !values["verify"].isNullOrBlank() && values["fid"] == target.board.toString() && values["tid"] == (tid ?: 0).toString() &&
@@ -317,18 +349,11 @@ internal object WriteForms {
             val types = if (f.selectFirst("select[name=p_type]") != null) f.choices("p_type") else emptyMap()
             val input = blank.copy(title = f.inputValue("atc_title"), body = f.field("atc_content").wholeText(), resource = if (structured) ResourceTitle() else null,
                 keywords = f.inputValue("diy_guanjianci"), category = if (types.isNotEmpty()) f.selected("p_type") else "")
-            val controls = f.select("input[name]").filter { it.attr("name") == "keep[]" }
-            val keep = controls.map {
-                checkForm(op == Edit && !it.hasAttr("disabled"))
-                it.attr("value").takeIf { v -> (v.toLongOrNull() ?: 0) > 0 } ?: changed()
-            }
-            val original = keep.map { it.toLong() }
-            checkForm(original.distinct().size == original.size)
             val defaults = EditorDefaults(input.copy(originals = original), types, packet = op == New && f.selectFirst("input[name=packet_on]") != null,
                 removable = controls.filter { it.attr("type") == "checkbox" && it.hasAttr("checked") }.map { it.attr("value").toLong() }.toSet(),
                 attachments = doc.selectFirst(".katt_row input[name=attachment_]") != null && f.selectFirst(".katt_box") != null,
                 notice = doc.selectFirst(".ped_notice")?.text().orEmpty(), resourceDate = date, smileRoot = doc.smileRoot())
-            return Prepared(defaults, source, ROOT + "post.php", values, multipart = true, keep = keep)
+            return Prepared(defaults, source, ROOT + "post.php", values, multipart = true, keep = keep, attachmentFields = attachmentFields)
         }
         if (op == Mail || op == Block) {
             val f = doc.form("message.php")
@@ -511,6 +536,22 @@ private val refreshUrl = Regex("""[0-9]{1,3}\s*;\s*url\s*=\s*['"]?([^\s'"<>]+)['
 internal fun String.writeDestination(draft: Draft): PostLink? {
     val target = draft.target
     val url = route("read.php") ?: return null
+    if (target.operation == Edit && draft.files > 0) {
+        // The redirect is never the proof or the address to fetch. Even a generic
+        // thread anchor must agree with the independently prepared edit target.
+        val topic = target.topic ?: return null
+        val fields = url.parameters
+        val keys = fields.names()
+        if (!topic.locator.matches(locatorPattern) || target.page < 1 || target.post == null || target.floor == null ||
+            keys.any { it !in setOf("tid", "sf", "page", "fpage", "toread") || fields.getAll(it)?.size != 1 } ||
+            url.number("tid") != topic.id || "sf" in keys && fields["sf"] != topic.locator ||
+            "page" in keys && url.number("page") != target.page.toLong() || "fpage" in keys && url.number("fpage") == null ||
+            !fields["toread"].isNullOrEmpty()) return null
+        val anchor = url.fragment
+        val id = if (anchor == "a" || anchor.isEmpty()) null else anchor.postId() ?: "pid$anchor".postId() ?: return null
+        if (id != null && id != target.post) return null
+        return PostLink(PageKey.Read(topic, target.page), id)
+    }
     val page = url.readKey() ?: run {
         // A reply receipt may identify the thread without carrying a usable navigation URL.
         // Only the already authenticated topic can supply the locator for a read-only check.

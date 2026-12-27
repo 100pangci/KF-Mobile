@@ -104,7 +104,9 @@ internal data class ResourceTitle(
 internal fun String.forumLength() = fold(0) { n, c -> n + if (c.code > 255) 3 else 1 }
 
 internal fun Draft.submittedBody() = buildString {
-    append(body)
+    append(if (target.operation != Operation.Edit || removed.isEmpty()) body else originalTag.replace(body) {
+        if (it.groupValues[1].toLongOrNull() in removed) "" else it.value
+    })
     for (n in 1..files.coerceIn(0, 5)) if (!body.contains("[upload=$n]", ignoreCase = true)) append(" [upload=$n] ")
 }
 
@@ -121,12 +123,17 @@ internal fun Draft.postError(defaults: EditorDefaults): String? {
     if (sales.any { it.groupValues[1].toIntOrNull() !in 1..maxPrice }) return "出售金额须在 1 至 $maxPrice KFB 之间"
     if (sales.size != saleEnd.findAll(body).count()) return "请检查出售内容的起止标签"
     if (fileTag.findAll(body).any { it.groupValues[1].toIntOrNull() !in 1..files }) return "正文引用了未选择的附件"
+    if (target.operation == Operation.Edit) for (tag in originalTag.findAll(body)) {
+        val id = tag.groupValues[1].toLongOrNull()
+        if (id == null || id.toString() != tag.groupValues[1] || id !in originals) return "正文引用的原附件不属于本楼"
+    }
     return null
 }
 
 private val saleTag = Regex("""\[sell=([^]\n]*)]""", RegexOption.IGNORE_CASE)
 private val saleEnd = Regex("""\[/sell]""", RegexOption.IGNORE_CASE)
 private val fileTag = Regex("""\[upload=([^]\n]*)]""", RegexOption.IGNORE_CASE)
+private val originalTag = Regex("""\[attachment=([^]\n]*)]""", RegexOption.IGNORE_CASE)
 
 internal fun Draft.requiresConfirmation(extras: Extras): Boolean {
     val op = target.operation

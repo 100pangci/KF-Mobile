@@ -34,7 +34,7 @@ internal fun purchasedPage(html: String, uid: Long, target: Target, price: Int?)
     return page.takeIf { floor.controls.price == null && floor.content.isNotEmpty() }
 }
 
-private val tags = Regex("""\[(/?)(b|i|u|s|strike|font|color|backcolor|size|url|align|center|code|quote|img|list|li|fold|hide|sell|upload|hr|s:\d+)(?:=([^\[\]\r\n]{1,2048}))?]""", RegexOption.IGNORE_CASE)
+private val tags = Regex("""\[(/?)(b|i|u|s|strike|font|color|backcolor|size|url|align|center|code|quote|img|list|li|fold|hide|sell|upload|attachment|hr|s:\d+)(?:=([^\[\]\r\n]{1,2048}))?]""", RegexOption.IGNORE_CASE)
 private val spaces = Regex("[\\s\\u00a0]+")
 private fun String.normal() = replace(spaces, " ").trim()
 
@@ -79,6 +79,10 @@ private class Semantics {
                     val number = argument.toIntOrNull()?.takeIf { it in 1..files } ?: return false
                     mark("upload", number)
                 }
+                "attachment" -> {
+                    if (slash.isNotEmpty()) return false
+                    mark("original", argument.toLongOrNull()?.takeIf { it > 0 } ?: return false)
+                }
                 "quote" -> mark(slash + tag)
                 "fold", "hide" -> if (slash.isEmpty()) mark("fold", argument.ifEmpty { "折叠内容" }) else mark("/fold")
                 "sell" -> if (slash.isEmpty()) mark("sell", argument.toIntOrNull() ?: return false) else mark("/sell")
@@ -122,7 +126,7 @@ private class Semantics {
     }
 }
 
-internal data class BodyMatch(val attachments: Int, val bound: Boolean)
+internal data class BodyMatch(val attachments: Int, val bound: Boolean, val unverifiedOriginal: Boolean = false)
 
 internal fun Draft.independentEditBody(faces: Map<Int, String>): Boolean {
     val semantics = Semantics()
@@ -143,10 +147,10 @@ internal fun ForumPage.Reading.matchEdit(draft: Draft, uid: Long, faces: Map<Int
         source.page != target.page || target.board == null || target.board != controls.replyBoard ||
         draft.files > 0 && (target.floor == null || !EditCheck(extensions, issued).validFor(draft)) ||
         draft.originals.distinct().size != draft.originals.size || !draft.originals.containsAll(draft.removed) ||
-        posts.count { it.id == post } != 1 || post == PostId.Original && title != draft.title ||
-        post != PostId.Original && draft.title.isNotBlank()) return null
+        posts.count { it.id == post } != 1 || post == PostId.Original && title != draft.title) return null
     val match = listOf(this).uniquePost(draft, uid, post, null, faces, extensions, issued) ?: return null
     if (target.floor != null && match.post.number != target.floor) return null
+    if (post != PostId.Original && draft.title.isNotBlank() && !match.body.unverifiedOriginal) return null
     if (!match.body.bound && !draft.independentEditBody(faces)) return null
     return match
 }
@@ -156,6 +160,7 @@ internal class MatchedPost(val page: ForumPage.Reading, val post: Post, val body
 
     fun partial(files: Int, packet: Boolean = false, edit: Boolean = false): String? {
         val notes = buildList {
+            if (body.unverifiedOriginal) add("原附件和标题未核实")
             if (body.attachments != files) add("仅找到 ${body.attachments} / $files 个附件")
             else if (!body.bound) add("附件数量一致，但缺少本次上传的对应编号")
             if (packet) add("红包是否发放尚不确定")
@@ -214,7 +219,10 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
         }
         rendered(content.subList(start, content.size))
     }.pieces
-    if (draft.target.operation == Operation.Edit && draft.originals.isNotEmpty()) {
+    val inline = expected.pieces.filter { it.kind == "original" }.map { it.value as Long }
+    if (inline.isNotEmpty()) {
+        if (draft.target.operation != Operation.Edit || inline != draft.originals.filterNot { it in draft.removed }) return null
+    } else if (draft.target.operation == Operation.Edit && draft.originals.isNotEmpty()) {
         // Only count actual inline attachment IDs. A thumbnail or a missing keep[] cannot prove retention.
         val kept = mutableListOf<Long>()
         val iterator = actual.iterator()
@@ -233,7 +241,8 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
         }
         if (kept != draft.originals.filterNot { it in draft.removed }) return null
     }
-    val matched = mutableMapOf<Int, Long>()
+    val matched = mutableMapOf<Int, Long?>()
+    var unverifiedOriginal = false
     var position = 0
     var depth = 0
     var independent = false
@@ -243,16 +252,32 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
         if (piece.kind == "/quote") depth--
         when (piece.kind) {
             "image" -> if ((next?.value as? Block.Picture)?.source != piece.value) return null
+            "original" -> {
+                val original = next?.value as? Block.Picture ?: return null
+                if (original.source.imageSource()?.local() != true) return null
+                if (original.attachmentId == null) {
+                    if (issued.isNotEmpty() || draft.files == 0 || draft.removed.isNotEmpty()) return null
+                    unverifiedOriginal = true
+                } else if (original.attachmentId != piece.value) return null
+            }
             "upload" -> {
                 val index = piece.value as Int
                 val extension = extensions.getOrNull(index - 1)?.lowercase() ?: return null
                 val (url, id) = when (val asset = next?.value) {
-                    is Block.Picture -> (asset.source.imageSource() ?: return null) to (asset.attachmentId ?: return null)
+                    is Block.Picture -> (asset.source.imageSource() ?: return null) to asset.attachmentId
                     is BodyLink.File -> (https(asset.address) ?: return null) to (asset.attachmentId ?: return null)
                     else -> continue
                 }
-                if (!url.local() || url.encodedPath.substringAfterLast('.').lowercase().replace("jpeg", "jpg") != extension.replace("jpeg", "jpg") ||
-                    issued.isNotEmpty() && issued.getOrNull(index - 1) != id || matched.any { (n, seen) -> (n == index) != (seen == id) }) return null
+                if (!url.local() || url.encodedPath.substringAfterLast('.').lowercase().replace("jpeg", "jpg") != extension.replace("jpeg", "jpg")) return null
+                // A local image without a number can occupy an upload slot alongside
+                // independent text. It can never bind an upload or override an issued ID.
+                if (id == null) {
+                    if (issued.isNotEmpty() || index in matched || draft.removed.isNotEmpty() ||
+                        draft.target.operation !in setOf(Operation.Reply, Operation.Quote, Operation.Edit)) return null
+                } else {
+                    if (issued.isNotEmpty() && issued.getOrNull(index - 1) != id || id in draft.originals ||
+                        matched.any { (n, seen) -> (n == index) != (seen == id) }) return null
+                }
                 matched[index] = id
             }
             else -> if (piece != next) return null
@@ -260,7 +285,7 @@ internal fun Post.matchBody(draft: Draft, faces: Map<Int, String>, extensions: L
         if (depth == 0 && piece.kind in setOf("text", "image", "face", "code") || depth == 0 && piece.kind == "upload" && issued.isNotEmpty()) independent = true
         position++
     }
-    return BodyMatch(matched.size, issued.size == draft.files && matched.size == draft.files)
+    return BodyMatch(matched.size, !unverifiedOriginal && issued.size == draft.files && matched.size == draft.files, unverifiedOriginal)
         .takeIf { independent && position == actual.size && depth == 0 }
 }
 
