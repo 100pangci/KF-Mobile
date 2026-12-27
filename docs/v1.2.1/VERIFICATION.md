@@ -1,5 +1,23 @@
 # 复现与覆盖升级
 
+## 第六轮定向复现
+
+- `931ef54` 上执行 `:shared:testAndroidHostTest --tests '*roundSix*'`，看第 3 轮是否在只剩一次读取时误归档，以及保留原图且零上传的编辑能否在首次旧页后继续核验。`CommunityDeviceTest` 的 `roundSixKeepOriginalAndRefreshTextWithoutPickingAFile` 和 `roundSixLocalReceiptSummaryDoesNotExposeInputOrStealFocus` 分别覆盖原楼自动更新与诊断入口。原生测试提交后不操作，等实际正文显示后才核对记录或检查摘要。
+- `ReceiptTraceTest` 把虚构标记填进表单、响应、跳转、异常和图片路径。比较开关两侧的请求序列和回执。`roundSixTraceDistinguishesDeliveryAndResolutionFromViewport` 验证跨页完成时没有虚构视口事件。`roundSixObserveInPlaceWithoutChangingEditTraffic` 用相同原生编辑场景复查新文在原楼显示与诊断事件。
+- `RoundSixProfiles.kt` 仅用于测试。`e75428a` 的 U6、`37611c6` 的独立 241 和 `8478ae0`、`3104f74` 的 256、261 样本均由相应修订的 `AccountData` 序列化器写出并在原版读回。`RoundSixCompatibilityTest` 检查旧编辑、防重、归档、等待时点、已耗尽与另一账号，`HistoricalRecordsDeviceTest` 在独立测试 APK 中使用 Android Keystore。旧版缺少 `recoveryWindow`。261 能表达新增图片编辑已收回执仍等正文，以及回复只给楼号。空上传清单配合待核实正文和持久化补充时点只用本版回归验证。
+
+### 旧档案的跨进程对照
+
+在独立测试包中运行 `HistoricalRecordsDeviceTest.roundSixReadOldProfilesAcrossStoreReopens`。默认在未使用的随机槽位写入五份虚构输入，逐字核对加密读回结果，再重开三次。清理仅限本次成功写入并登记的槽位。真实客户端不装测试入口，不向其私库写入样本。
+
+另在原有的两个隔离用户下，分别向同一方法传 `kfProfileGroup=241` 或 `kfProfileGroup=u6`。前者使用独立 241 和 261，后者使用 U6 的两份档案和 256。对测试包和客户端在该用户下的 UID 分别阻止 IPv4、IPv6 联网。依次设置 `kfProfilePhase` 为 `seed`、`first`、`cold`、`again`、`clean`，每次执行前停止该用户的测试进程。
+
+1. `seed` 核对随机槽位为空，写入后逐字读取并登记。`first` 在本版恢复前再与原版输出逐字比对。
+2. 首次、冷启动和再次启动都用 `AccountRecords` 读回整份档案，与预期迁移及中断恢复结果比较。主机用例另逐字段断言轮数、等待时点、旧凭据、防重和附件取舍，避免只用同一个迁移函数自证正确。
+3. `clean` 核对当前内容与登记的虚构样本一致后才回收，随后撤回此次新增的测试宿主注册，清理临时阻断规则并恢复桌面。每组五个阶段单列，不相加为五次系统升级。
+
+虚构数据的反序列化、存储重开、操作系统保留数据覆盖和真实界面提交分别记录，详见[第六轮](ROUND6.md)。
+
 ## 图文定位补测
 
 在 `36371b5` 使用 `:shared:testAndroidHostTest --tests '*locateReply*' --tests '*locateEdited*'` 复现首批 8 个失败。在 `1035bf2` 再用 `--tests '*locateReplyRespecting*' --tests '*locateEditedTextNever*'` 复现另外 2 个失败。最终实现另有一项旧记录、切号和重启后剩余次数的回归。模拟传输只返回虚构的主题、表单、回执和图片。
